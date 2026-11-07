@@ -29,6 +29,7 @@ import fetch_deps  # noqa: E402
 import mkfat  # noqa: E402
 import make_initramfs  # noqa: E402
 import userland  # noqa: E402
+import sounds  # noqa: E402
 
 ROOT = env.ROOT
 BUILD = env.BUILD
@@ -267,6 +268,7 @@ def build_initramfs(variant: str, programs: dict) -> Path:
     out = BUILD / variant / "initramfs.img"
     extra = {f"system/bin/{name}": path.read_bytes() for name, path in programs.items()}
     extra.update(userland.port_data(with_tests=(variant == "test")))
+    extra["system/share/sounds/test.wav"] = sounds.test_wav()  # 0.8h
     raw = make_initramfs.pack(ROOT / "initramfs", extra)
     # 0.7: compressed ("AZIP", 64-bit size, zlib stream), inflated by the
     # kernel at boot (kernel/lib/inflate.c).

@@ -7,6 +7,7 @@
 #include "drivers/hpet.h"
 #include "drivers/pci.h"
 #include "drivers/hwinfo.h"
+#include "drivers/hda.h"
 #include "core/devnode.h"
 #include "core/boot.h"
 #include "core/log.h"
@@ -138,6 +139,7 @@ static const struct dev8_ops hwinfo_ops = { .read = hwinfo_read };
 void hw_init_late(void)
 {
     dev8_register("/dev/hwinfo", &hwinfo_ops, NULL, 0);
+    hda_init();
 #ifdef AURORA_TEST
     uint64_t pit, hp, tsc;
     time_crosscheck(500, &pit, &hp, &tsc);
