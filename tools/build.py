@@ -79,6 +79,7 @@ HOST_TEST_SOURCES = [
     "kernel/drivers/acpi_tables.c",
     "kernel/fs/gpt.c",
     "kernel/fs/fat32.c",
+    "kernel/drivers/hid_parse.c",
 ]
 
 

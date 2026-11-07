@@ -25,7 +25,7 @@ def limine_conf(cmdline="", autorun=False, kernel="boot():/boot/aurora/kernel.el
     return ("\n".join(lines) + "\n").encode()
 
 
-def build(out: Path, variant="test", cmdline="", autorun_script=None):
+def build(out: Path, variant="test", cmdline="", autorun_script=None, bios=False):
     lim = fetch_deps.LIMINE_DIR
     vdir = env.BUILD / variant
     files = {
@@ -38,5 +38,13 @@ def build(out: Path, variant="test", cmdline="", autorun_script=None):
         files["boot/aurora/autorun.sh"] = autorun_script.encode()
     out = Path(out)
     out.parent.mkdir(parents=True, exist_ok=True)
+    if bios:
+        files["boot/limine/limine-bios.sys"] = (lim / "limine-bios.sys").read_bytes()
     mkfat.build_image(files, out)
+    if bios:
+        import subprocess
+        import build as b  # tools/build.py
+        tool = b.limine_tool()
+        if not tool or subprocess.run([str(tool), "bios-install", str(out)], capture_output=True).returncode:
+            raise RuntimeError("limine bios-install failed")
     return out

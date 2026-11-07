@@ -144,7 +144,8 @@ void hw_init_late(void)
     xhci_init();
 #ifdef AURORA_TEST
     uint64_t pit, hp, tsc;
-    time_crosscheck(500, &pit, &hp, &tsc);
+    TEST_EVENT("TIMECHECK_START");
+    time_crosscheck(1000, &pit, &hp, &tsc);
     TEST_EVENT("TIMECHECK pit_us=%llu hpet_us=%llu tsc_us=%llu", (unsigned long long)pit, (unsigned long long)hp,
                (unsigned long long)tsc);
 #endif

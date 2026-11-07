@@ -100,16 +100,17 @@ void hpet_init(void)
                (unsigned long long)period_fs, (unsigned long long)(tsc_hz / 1000), tsc_invariant ? 1 : 0);
 }
 
-/* Cross-check of the three clocks over `ms` milliseconds of PIT time:
- * returns the HPET and TSC elapsed times in microseconds. */
+/* Cross-check of the three clocks over `ms` milliseconds of HPET time
+ * (PIT time without an HPET): elapsed microseconds of each. */
 void time_crosscheck(uint32_t ms, uint64_t *pit_us, uint64_t *hpet_us, uint64_t *tsc_us)
 {
-    uint64_t m = time_ms();
-    while (time_ms() == m)
-        cpu_pause();
     uint64_t p0 = time_ms(), h0 = hpet_ns(), t0 = rdtsc();
-    while (time_ms() - p0 < ms)
-        cpu_pause();
+    if (hpet)
+        while (hpet_ns() - h0 < (uint64_t)ms * 1000000ull)
+            cpu_pause();
+    else
+        while (time_ms() - p0 < ms)
+            cpu_pause();
     uint64_t p1 = time_ms(), h1 = hpet_ns(), t1 = rdtsc();
     *pit_us = (p1 - p0) * 1000;
     *hpet_us = (h1 - h0) / 1000;
