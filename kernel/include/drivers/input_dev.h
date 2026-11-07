@@ -12,5 +12,8 @@ void input_dev_close(struct file *f);
 long input_dev_read(struct process *p, struct file *f, uint64_t ubuf, uint64_t len);
 long input_dev_ioctl(struct process *p, struct file *f, uint64_t req, uint64_t arg);
 int input_dev_poll(struct file *f, int events);
+/* 0.8e: USB HID devices queue ready-made records (task context). */
+struct aurora_input_event;
+void input_usb_event(const struct aurora_input_event *e);
 
 #endif

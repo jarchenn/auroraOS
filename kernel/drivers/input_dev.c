@@ -11,6 +11,9 @@
 #include "core/time.h"
 #include "arch/cpu.h"
 #include "arch/x86_64/io.h"
+#include "drivers/usb.h"
+#include "core/spinlock.h"
+#include "core/log.h"
 #include "lib.h"
 
 static struct {
@@ -21,6 +24,36 @@ static struct {
 } I;
 
 static int input_wq;
+
+/* 0.8e: records from USB keyboards and mice, already decoded. */
+#define USB_RING 256
+static struct aurora_input_event usb_ring[USB_RING];
+static uint32_t usb_r, usb_w;
+static uint64_t usb_dropped __attribute__((unused)); /* reported in test builds */
+static DEFINE_SPINLOCK(usb_lock, "input_usb");
+
+void input_usb_event(const struct aurora_input_event *e)
+{
+    uint64_t f = spin_lock_irqsave(&usb_lock);
+    if (usb_w - usb_r < USB_RING)
+        usb_ring[usb_w++ % USB_RING] = *e;
+    else
+        usb_dropped++;
+    spin_unlock_irqrestore(&usb_lock, f);
+    TEST_EVENT("USB_INPUT type=%u code=%x down=%d dx=%d dy=%d wheel=%d buttons=%u dropped=%llu", e->type, e->code,
+               (e->flags & AURORA_INPUT_PRESSED) ? 1 : 0, e->dx, e->dy, e->wheel, e->buttons, (unsigned long long)usb_dropped);
+    input_dev_wake();
+}
+
+static bool usb_pop(struct aurora_input_event *e)
+{
+    uint64_t f = spin_lock_irqsave(&usb_lock);
+    bool ok = usb_r != usb_w;
+    if (ok)
+        *e = usb_ring[usb_r++ % USB_RING];
+    spin_unlock_irqrestore(&usb_lock, f);
+    return ok;
+}
 
 void input_dev_wake(void)
 {
@@ -50,6 +83,9 @@ struct file *input_dev_open(int *err)
         ;
     while (byte_ring_pop(ps2_mouse_ring(), &b))
         ;
+    struct aurora_input_event stale;
+    while (usb_pop(&stale))
+        ;
     return f;
 }
 
@@ -59,7 +95,11 @@ void input_dev_close(struct file *f)
         I.owner = NULL;
 }
 
-static bool pending(void) { return byte_ring_count(ps2_kbd_ring()) || byte_ring_count(ps2_mouse_ring()); }
+static bool pending(void)
+{
+    return byte_ring_count(ps2_kbd_ring()) || byte_ring_count(ps2_mouse_ring()) ||
+           __atomic_load_n(&usb_w, __ATOMIC_ACQUIRE) != __atomic_load_n(&usb_r, __ATOMIC_ACQUIRE);
+}
 
 /* Decodes queued bytes into at most `cap` records. */
 static size_t drain(struct aurora_input_event *out, size_t cap)
@@ -92,6 +132,8 @@ static size_t drain(struct aurora_input_event *out, size_t cap)
             n++;
         }
     }
+    while (n < cap && usb_pop(&out[n]))
+        n++;
     return n;
 }
 
@@ -131,9 +173,10 @@ long input_dev_ioctl(struct process *p, struct file *f, uint64_t req, uint64_t a
     switch (req) {
     case AURORA_INPUT_SET_LEDS:
         ps2_set_led_bits((uint8_t)(arg & 7));
+        usb_hid_set_leds((uint8_t)(arg & 7));
         return 0;
     case AURORA_INPUT_HAS_WHEEL:
-        return ps2_mouse_has_wheel() ? 1 : 0;
+        return ps2_mouse_has_wheel() || usb_hid_has_wheel() ? 1 : 0;
     default:
         return AE_NOTTY;
     }
