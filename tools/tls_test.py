@@ -187,9 +187,14 @@ def main():
     try:
         g.start()
         g.wait_for(r"AURORA_DESKTOP_READY", timeout=180)
+        # Dismiss Welcome only once it is focused (see network_test.py).
+        g.wait_for(r"@@FOCUS id=\d+ app=Welcome", timeout=60)
         g.key("ret")
+        g.wait_for(r"@@WIN_CLOSE id=\d+", timeout=15)
+        time.sleep(0.3)
+        s = g.mark()
         g.key("ctrl", "1")
-        g.wait_for(r"@@WIN_OPEN id=\d+ app=Terminal", timeout=20)
+        g.wait_for(r"@@WIN_OPEN id=\d+ app=Terminal", timeout=20, since=s)
         time.sleep(0.5)
         g.wait_for(r"@@NET_UP ip=10\.0\.2\.15", timeout=40, since=0)
 

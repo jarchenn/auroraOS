@@ -239,7 +239,7 @@ The 0.1–0.7 suites were re-run on the 0.9 kernel at `-smp 1` and `-smp 4`:
 | storage | 5/5 | 5/5 |
 | network | 10/10 | 10/10 |
 | smp | 8/8 | 8/8 |
-| hardening | 8/8 | 8/8 |
+| hardening | 9/9 | 9/9 |
 
 How these were reached, honestly: the first `-smp 1` pass ran at the same
 time as a 1-hour syscall-fuzzer QEMU and showed 4 timeouts (interaction
@@ -252,6 +252,22 @@ updated; at `-smp 4` its slirp-timeout steps needed 60 s instead of 20 s with
 the slower debug kernel. ASLR and SMAP changes were absorbed (the memory-isolation
 scenario now maps its own page at the peer's address; the static-PIE link
 replaced the fixed 0x400000 load address).
+
+Final run (after the 64 KiB heap-debug cap, commit `1fb3fde`): all eight
+suites at `-smp 4` passed except network `internet-dns-optional` (one key
+auto-repeated after a lost key-up: "nslookup exxxx..."); at `-smp 1`
+interaction `input-limits` timed out once, network `dhcp` and four smp
+scenarios timed out because the Welcome window took focus after the
+Terminal had opened and swallowed the typed command. `network_test.py`,
+`smp_test.py` and `tls_test.py` now wait for Welcome focus before dismissing
+it (as posix/storage already did). Re-runs: smp 8/8 and network 10/10 at
+`-smp 1`, network 10/10 at `-smp 4`, `input-limits` 3/3. That `-smp 1` smp
+run also logged one `LOCKDEP: pmm held for 216 ms (cpu 1)`; every pmm
+critical section is at most a bitmap scan (memsets run outside the lock), it
+did not recur in the re-run or in the 120 s `-smp 8` stress, and the host
+was running other QEMU instances, so it is recorded as an unexplained
+single observation, most likely a descheduled vCPU. The 1-hour syscall-fuzzer
+run predates the 64 KiB heap cap (the cap only shortens heap-lock holds).
 
 ### 0.9 acceptance matrix
 
