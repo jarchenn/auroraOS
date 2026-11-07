@@ -135,7 +135,8 @@ addition to `AURORA_PANIC` and `LOCKDEP:`.
   overflow hitting its guard page, the stack canary, heap overflow /
   use-after-free / double-free, and a UBSan report), two runs of one program
   getting different stack/heap/mmap/code bases (ASLR), `getrandom` blocking
-  until seeded, W^X (`PROT_WRITE|PROT_EXEC` and `MAP_JIT` refused), a
+  until seeded (a test op forgets the seed: a non-blocking call gets EAGAIN,
+  a blocking call waits for interrupt entropy, then 1000 calls succeed), W^X (`PROT_WRITE|PROT_EXEC` and `MAP_JIT` refused), a
   non-root fork bomb hitting `RLIMIT_NPROC` while the desktop stays
   responsive, and the OOM killer killing a hog without a panic.
 * **`make crashcheck`** (`tools/crashcheck.py`): boots the test build with
@@ -173,6 +174,7 @@ and the static-PIE relocation cases in `elf`.
 
 ## Not covered
 
-Linux/Docker builds (not executed), real hardware, kernel stack-overflow
-guard page (mapped but not deliberately triggered), and the right mouse
-button (not used by any app).
+Linux/Docker builds (not executed), real hardware, an actual overflow of an
+IST stack (its guard page is checked structurally and by a probing read; a
+task-stack overflow into its guard page is a 0.9 self-test), and the right
+mouse button (not used by any app).

@@ -186,7 +186,7 @@ widget, key-repeat timing, `Welcome` beyond opening and closing.
 * **Interactive GTK window** (`make run`): same command as the tests apart
   from the display; not automated.
 * **Real hardware**: untested and unsupported.
-* **Kernel stack guard pages**: mapped, but no test triggers an overflow.
+* **Kernel stack guard pages**: since 0.9 a self-test overflows a kernel stack into its guard page (`make hardening`); the IST guard pages are checked structurally and by a probing read, not by an actual IST overflow.
 
 ## Known limitations
 
