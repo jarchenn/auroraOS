@@ -61,17 +61,42 @@ def require(tool, path):
 # 1.0d reproducible builds: the build directory must not reach any output.
 # Every compile maps the source root to "." (debug info, __FILE__, macro
 # expansion) and records "." as the compilation directory (D-1.0-2).
+def _path_forms(p: Path):
+    s = str(p)
+    return [s] + ([s.replace("\\", "/")] if "\\" in s else [])
+
+
+def external_build() -> bool:
+    """True when AURORA_BUILD_DIR puts the build directory outside the
+    source tree (1.0e); the ROOT mapping alone then misses its paths."""
+    try:
+        BUILD.relative_to(ROOT)
+        return False
+    except ValueError:
+        return True
+
+
 def repro_flags():
-    root = str(ROOT)
-    forms = [root] + ([root.replace("\\", "/")] if "\\" in root else [])
-    return [f"-ffile-prefix-map={f}=." for f in forms] + ["-fdebug-compilation-dir=."]
+    # An external build directory is mapped to "./build", the name the
+    # default build directory gets through the ROOT mapping, so a build
+    # with AURORA_BUILD_DIR is byte-identical to one without it. The two
+    # prefixes do not overlap, so the order of the options does not matter.
+    flags = [f"-ffile-prefix-map={f}=." for f in _path_forms(ROOT)]
+    if external_build():
+        flags += [f"-ffile-prefix-map={f}=./build" for f in _path_forms(BUILD)]
+    return flags + ["-fdebug-compilation-dir=."]
 
 
 def portable(text: str) -> str:
-    """`text` with the source root replaced, for build stamps and digests
-    that must not depend on where the tree is checked out."""
-    root = str(ROOT)
-    return text.replace(root, "<ROOT>").replace(root.replace("\\", "/"), "<ROOT>")
+    """`text` with the source root (and an external build directory)
+    replaced, for build stamps and digests that must not depend on where
+    the tree is checked out or built."""
+    if external_build():
+        for f in _path_forms(BUILD):
+            text = text.replace(f, "<ROOT>/build")
+    for f in _path_forms(ROOT):
+        text = text.replace(f, "<ROOT>")
+    return text
 
 
 def source_date_epoch():

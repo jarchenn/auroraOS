@@ -101,6 +101,12 @@ def rel(p: Path) -> str:
     try:
         return str(p.relative_to(ROOT))
     except ValueError:
+        pass
+    # An external AURORA_BUILD_DIR (1.0e) is named as the default build/
+    # would be, so object names (and the build log) do not depend on it.
+    try:
+        return str(Path("build") / p.relative_to(BUILD))
+    except ValueError:
         return str(p)
 
 

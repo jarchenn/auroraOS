@@ -9,6 +9,9 @@ download, and compares every file the two builds produce.
     python tools/repro_test.py --worktree       # the working tree, incl. uncommitted changes
     python tools/repro_test.py --copy-deps      # copy the verified third_party/ instead of downloading
     python tools/repro_test.py --release        # also build and compare `build.py release` artifacts
+    python tools/repro_test.py --external-build-dir --version-tag +repro
+                                                # 1.0e knobs: build B uses an AURORA_BUILD_DIR
+                                                # outside its tree; both get AURORA_VERSION_TAG
 
 Sources are exported with `git archive` (or, with --worktree, the files
 `git ls-files` lists), so nothing from build/ or third_party/ leaks in.
@@ -84,7 +87,11 @@ def path_forms(root: Path):
     return sorted(forms, key=len, reverse=True)
 
 
-def normalise(data: bytes, root: Path) -> bytes:
+def normalise(data: bytes, root: Path, build: Path = None) -> bytes:
+    if build is not None and build != root / "build":
+        for f in path_forms(build):
+            data = data.replace(f.encode(), b"<ROOT>/build")
+            data = data.replace(f.lower().encode(), b"<ROOT>/build")
     for f in path_forms(root):
         data = data.replace(f.encode(), b"<ROOT>")
         data = data.replace(f.lower().encode(), b"<ROOT>")
@@ -149,6 +156,9 @@ def main():
     ap.add_argument("--release", action="store_true", help="also run `build.py release` and compare its artifacts")
     ap.add_argument("--keep", action="store_true", help="keep the two build directories")
     ap.add_argument("--base", help="parent directory for the two trees (default: a new temp directory)")
+    ap.add_argument("--external-build-dir", action="store_true",
+                    help="build B into an AURORA_BUILD_DIR outside its tree (1.0e); must still match build A")
+    ap.add_argument("--version-tag", default="", help="AURORA_VERSION_TAG for both builds (1.0e)")
     a = ap.parse_args()
 
     commit = git("rev-parse", "HEAD").decode().strip()
@@ -161,11 +171,18 @@ def main():
     base.mkdir(parents=True, exist_ok=True)
     # Different names and lengths, so a leaked path changes offsets as well as bytes.
     trees = [base / "a" / "src", base / "build-b-longer" / "aurora-os"]
-    for t in trees:
+    builds = [t / "build" for t in trees]
+    if a.external_build_dir:
+        builds[1] = base / "build-b-longer" / "elsewhere" / "out"
+    for t in trees + builds:
         if t.exists():
             shutil.rmtree(t)
 
-    envvars = dict(os.environ)
+    # The caller's AURORA_BUILD_DIR / AURORA_VERSION_TAG (1.0e) must not
+    # leak in: both trees would otherwise build into the same directory.
+    envvars = {k: v for k, v in os.environ.items() if k not in ("AURORA_BUILD_DIR", "AURORA_VERSION_TAG")}
+    if a.version_tag:
+        envvars["AURORA_VERSION_TAG"] = a.version_tag
     envvars.update(SOURCE_DATE_EPOCH=epoch, AURORA_BUILD_ID=build_id, AURORA_COMMIT=commit,
                    PYTHONDONTWRITEBYTECODE="1")
     steps = []
@@ -194,13 +211,16 @@ def main():
         bt.mkdir(exist_ok=True)
         # Different time zone and temporary directory per build as well.
         benv = dict(envvars, TZ=["UTC", "EST+5"][i], TMP=str(bt), TEMP=str(bt), TMPDIR=str(bt))
+        if builds[i] != t / "build":
+            benv["AURORA_BUILD_DIR"] = str(builds[i])
+            print(f"  build {'AB'[i]}: AURORA_BUILD_DIR={builds[i]}")
         ok = run_build(t, steps, log, benv)
         print(f"  build {'AB'[i]}: {'ok' if ok else 'FAILED'} in {time.time() - t0:.0f} s (log {log})")
         ok_builds.append(ok)
     if not all(ok_builds):
         sys.exit("repro: a build failed; see the logs")
 
-    fa, fb = tree_files(trees[0] / "build"), tree_files(trees[1] / "build")
+    fa, fb = tree_files(builds[0]), tree_files(builds[1])
     only_a = sorted(set(fa) - set(fb))
     only_b = sorted(set(fb) - set(fa))
     identical, differ, path_only = [], [], []
@@ -210,7 +230,7 @@ def main():
         hashes[rel] = hashlib.sha256(da).hexdigest()
         if da == db:
             identical.append(rel)
-        elif rel.endswith(PATH_BEARING_SUFFIXES) and normalise(da, trees[0]) == normalise(db, trees[1]):
+        elif rel.endswith(PATH_BEARING_SUFFIXES) and normalise(da, trees[0], builds[0]) == normalise(db, trees[1], builds[1]):
             path_only.append(rel)
         else:
             differ.append(rel)
@@ -229,7 +249,8 @@ def main():
         print(f"  only in B: {rel}")
     passed = not differ and not only_a and not only_b
     result = dict(passed=passed, commit=commit, worktree=a.worktree, dirty=dirty, source_date_epoch=epoch,
-                  build_id=build_id, variants=a.variants, release=a.release, copy_deps=a.copy_deps,
+                  build_id=build_id, external_build_dir=a.external_build_dir, version_tag=a.version_tag,
+                  builds=[str(b) for b in builds], variants=a.variants, release=a.release, copy_deps=a.copy_deps,
                   trees=[str(t) for t in trees], deps_copied=COPIED, identical=len(identical), path_only=path_only,
                   differ=differ, only_a=only_a, only_b=only_b, sha256=hashes,
                   host=dict(python=sys.version.split()[0], platform=sys.platform,
