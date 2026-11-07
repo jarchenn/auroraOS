@@ -29,6 +29,8 @@
 #include "net/net.h"
 #include "kalloc.h"
 #include "lib.h"
+#include "core/trace.h"
+#include "core/prof.h"
 
 #ifndef AURORA_VERSION
 #define AURORA_VERSION "0.7.0"
@@ -1112,10 +1114,17 @@ void syscall_dispatch(struct interrupt_frame *f)
         return;
     }
     p->syscalls++;
+    uint64_t nr = f->rax;
+    if (nr == SYS_TRACE_MARK) {
+        /* 1.8: user tracepoint, no BKL (the display server marks frames) */
+        TRACE(AURORA_TRC_USER, AURORA_TR_USER_MARK, f->rdi, f->rsi);
+        f->rax = 0;
+        return;
+    }
+    TRACE(AURORA_TRC_SYSCALL, AURORA_TR_SYS_ENTER, nr, 0);
     cpu_sti(); /* kernel code is not preempted, but IRQs keep flowing */
     bkl_lock(); /* system calls run under the big kernel lock (0.5) */
     struct task *t = sched_current();
-    uint64_t nr = f->rax;
     uint64_t a = f->rdi, b = f->rsi, c = f->rdx, d = f->r10, e = f->r8, g = f->r9;
     long r;
     switch (nr) {
@@ -1434,8 +1443,11 @@ void syscall_dispatch(struct interrupt_frame *f)
         r = copy_to_user(p, a, &k, sizeof k);
         break;
     }
+    case SYS_TRACE: r = sys_trace(p, a, b, c, d); break;
+    case SYS_PROF: r = sys_prof(p, a, b, c, d); break;
     default: r = AE_NOSYS; break;
     }
+    TRACE(AURORA_TRC_SYSCALL, AURORA_TR_SYS_EXIT, nr, r);
     r = errno_from(r);
     f->rax = (uint64_t)(int64_t)r;
     t->sys_restart = r == -AURORA_EINTR ? (uint32_t)nr + 1 : 0;

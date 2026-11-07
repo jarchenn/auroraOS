@@ -116,3 +116,58 @@ void time_crosscheck(uint32_t ms, uint64_t *pit_us, uint64_t *hpet_us, uint64_t 
     *hpet_us = (h1 - h0) / 1000;
     *tsc_us = tsc_hz ? (t1 - t0) * 1000000ull / tsc_hz : 0;
 }
+
+/* ---- 1.8: one comparator as the profiler's NMI source ----------------------- */
+
+static int nmi_timer = -1;
+static uint64_t nmi_period;
+
+/* Picks the highest timer that may be routed to an IOAPIC input in 16..23
+ * (inputs no ISA device or PCI INTx line uses on the tested machines) and
+ * returns that input, or -1. */
+int hpet_nmi_timer_setup(uint32_t hz)
+{
+    if (!hpet || !hz)
+        return -1;
+    uint64_t cap = rd(0x00);
+    int ntimers = (int)((cap >> 8) & 0x1F) + 1;
+    for (int t = ntimers - 1; t >= 0; t--) {
+        uint64_t conf = rd(0x100 + 0x20u * (unsigned)t);
+        uint32_t routes = (uint32_t)(conf >> 32);
+        klog("hpet: timer %d config %llx (route capability %08x)", t, (unsigned long long)conf, routes);
+        for (int pin = 23; pin >= 16; pin--) {
+            if (!(routes & (1u << pin)))
+                continue;
+            nmi_timer = t;
+            nmi_period = 1000000000000000ull / period_fs / hz;
+            if (nmi_period < 100)
+                nmi_period = 100;
+            /* edge triggered, one-shot, 64-bit, routed to `pin`, disabled for now */
+            wr(0x100 + 0x20u * (unsigned)t, (uint64_t)pin << 9);
+            return pin;
+        }
+    }
+    return -1;
+}
+
+void hpet_nmi_timer_arm(bool first)
+{
+    if (nmi_timer < 0)
+        return;
+    unsigned base = 0x100 + 0x20u * (unsigned)nmi_timer;
+    uint64_t now = rd(0xF0);
+    uint64_t next = first ? now + nmi_period : rd(base + 8) + nmi_period;
+    if ((int64_t)(next - now) < (int64_t)(nmi_period / 4))
+        next = now + nmi_period / 2; /* we fell behind: skip ahead */
+    wr(base + 8, next);
+    if (first)
+        wr(base, rd(base) | (1u << 2)); /* INT_ENB */
+}
+
+void hpet_nmi_timer_stop(void)
+{
+    if (nmi_timer < 0)
+        return;
+    unsigned base = 0x100 + 0x20u * (unsigned)nmi_timer;
+    wr(base, rd(base) & ~(uint64_t)(1u << 2));
+}

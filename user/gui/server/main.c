@@ -18,6 +18,7 @@
 #include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <time.h>
 
 extern char **environ;
 
@@ -1157,6 +1158,44 @@ static void read_input(void)
 
 /* ---- main ---------------------------------------------------------------------------------- */
 
+#ifdef AURORA_TEST
+/* 1.8 profiler acceptance (test builds only). /home/prof_load makes the
+ * server recompose the whole screen every frame (a compositor workload);
+ * /home/prof_hot also runs this deliberately hot function after every
+ * frame, for twice as long as the frame took plus 4 ms, so a correct
+ * profile must name it as the display server's hottest function. Checked
+ * once a second. */
+static int prof_mode;
+
+static uint64_t mono_us(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000u + (uint64_t)ts.tv_nsec / 1000u;
+}
+
+__attribute__((noinline)) uint64_t compositor_planted_hotspot(uint64_t us)
+{
+    uint64_t end = mono_us() + us;
+    volatile uint64_t x = 0x9E3779B97F4A7C15ull;
+    for (;;) {
+        for (int i = 0; i < 65536; i++)
+            x = x * 6364136223846793005ull + 1442695040888963407ull;
+        if (mono_us() >= end)
+            return x;
+    }
+}
+
+static void prof_frame(void)
+{
+    uint64_t t0 = mono_us();
+    compositor_frame();
+    uint64_t dt = mono_us() - t0;
+    if (prof_mode == 2)
+        compositor_planted_hotspot(2 * dt + 4000);
+}
+#endif
+
 int main(int argc, char **argv)
 {
     (void)argc;
@@ -1229,6 +1268,10 @@ int main(int argc, char **argv)
             timeout = (int)MAX(0, (int64_t)16 - (int64_t)(now - last_frame));
         if (repeat_sc)
             timeout = (int)MIN((int64_t)timeout, MAX(0, (int64_t)repeat_next - (int64_t)now));
+#ifdef AURORA_TEST
+        if (prof_mode)
+            timeout = (int)MIN((int64_t)timeout, MAX(0, (int64_t)16 - (int64_t)(now - last_frame)));
+#endif
         poll(pfd, (nfds_t)n, timeout);
         if (pfd[0].revents)
             accept_clients();
@@ -1245,7 +1288,22 @@ int main(int argc, char **argv)
         if (now / 1000 != last_second) {
             last_second = now / 1000;
             compositor_damage(mb_clock_rect);
+#ifdef AURORA_TEST
+            int mode = access("/home/prof_hot", F_OK) == 0 ? 2 : access("/home/prof_load", F_OK) == 0 ? 1 : 0;
+            if (mode != prof_mode)
+                TEST_EVENT("PROF_MODE %d", mode);
+            prof_mode = mode;
+#endif
         }
+#ifdef AURORA_TEST
+        if (prof_mode) {
+            compositor_damage_all();
+            if (now - last_frame >= 16) {
+                prof_frame();
+                last_frame = now;
+            }
+        }
+#endif
         layout_menubar();
         if (old_app.w != mb_app_rect.w) {
             compositor_damage(rect_make(0, 0, scr_w, MENUBAR_H));

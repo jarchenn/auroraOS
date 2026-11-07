@@ -11,7 +11,7 @@ B := $(PYTHON) tools/build.py
 MEM ?= 256M
 SMP ?= 1
 
-.PHONY: all help deps run run-bios debug test smoke integration storage network smp stress posix desktop hardware soak check clean dist
+.PHONY: all help deps run run-bios debug test smoke integration storage network smp stress posix desktop hardware observability soak check clean dist
 
 all:
 	$(B) build --variant release
@@ -69,6 +69,11 @@ desktop:
 hardware:
 	$(PYTHON) tools/build.py build --variant test
 	$(PYTHON) tools/hardware_test.py
+
+# 1.8: tracing, profiler, GDB stub, crash dumps (needs lldb, D-1.8-5)
+observability:
+	$(PYTHON) tools/build.py build --variant test
+	$(PYTHON) tools/observability_test.py
 
 soak:
 	$(B) build --variant test

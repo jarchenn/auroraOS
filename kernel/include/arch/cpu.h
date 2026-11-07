@@ -34,6 +34,8 @@ void gdt_set_kernel_stack(uint64_t rsp0);
 void idt_init(void);
 void idt_reload(void); /* loads the shared IDT on this CPU */
 void irq_install(unsigned irq, irq_handler_t h);
+struct interrupt_frame;
+void irq_install_frame(unsigned irq, void (*h)(struct interrupt_frame *f)); /* 1.8 */
 /* Unmasks an ISA IRQ on whichever controller is active (PIC or IOAPIC). */
 void irq_enable(unsigned irq);
 /* Handler for a CPU-local vector (LAPIC timer, IPIs); EOI is sent after it. */

@@ -160,6 +160,21 @@ management, Secure Boot, a second machine.
 
 Not started in this branch.
 
+## 1.8 Observability (branch `roadmap-1.8`)
+
+Built on 0.8 (`integration`), in QEMU only; see
+[observability.md](observability.md), D-1.8-1..9 and STATUS.md "1.8".
+
+* Static tracepoints (scheduler, syscalls, IRQs, page faults, block I/O,
+  network, compositor frames) into per-CPU lock-free rings; `trace
+  record/view`; Chrome trace JSON export. Done.
+* NMI sampling profiler (HPET comparator, no PMU on TCG), host-side
+  symbols for kernel and user code. Done.
+* GDB remote stub on COM2: registers, memory, breakpoints, single step,
+  one thread per CPU. Done (tested with LLDB).
+* Crash dumps as ELF cores on a GPT partition, loaded by LLDB with symbols
+  and backtrace. Done (NVMe only).
+
 ## Later items (from the 0.1 roadmap)
 
 | Item | Status |

@@ -218,7 +218,73 @@ static int nvme_flush(struct blkdev *d)
     return submit(&ioq[0], &c, NULL) ? -1 : 0;
 }
 
-static const struct blk_ops ops = { nvme_read, nvme_write, nvme_flush };
+/* ---- 1.8: polled writes for the crash dump -------------------------------------
+ * Own bounce buffer and PRP list (an interrupted command may still own the
+ * normal ones), I/O queue 1, no interrupts and no timers (the panic path
+ * runs with interrupts off): completions are polled by phase bit with an
+ * iteration bound, and completions of other commands are skipped. */
+static uint8_t *pbuf;
+static phys_addr_t pbuf_phys;
+static uint64_t *pprp;
+static phys_addr_t pprp_phys;
+
+static int panic_submit(struct sqe *c)
+{
+    struct queue *q = &ioq[0];
+    c->cdw0 = (c->cdw0 & 0xFFFF) | (uint32_t)0xFEED << 16;
+    q->sq[q->sq_tail] = *c;
+    q->sq_tail = (uint16_t)((q->sq_tail + 1) % QDEPTH);
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    doorbell(q->id, false, q->sq_tail);
+    for (uint64_t spins = 0; spins < 2000000000ull; spins++) {
+        volatile struct cqe *e = &q->cq[q->cq_head];
+        if ((e->status & 1) != q->phase) {
+            cpu_pause();
+            continue;
+        }
+        uint16_t cid = e->cid, status = (uint16_t)(e->status >> 1);
+        q->cq_head = (uint16_t)((q->cq_head + 1) % QDEPTH);
+        if (q->cq_head == 0)
+            q->phase ^= 1;
+        doorbell(q->id, true, q->cq_head);
+        if (cid == 0xFEED)
+            return status ? -1 : 0;
+    }
+    return -1;
+}
+
+static int nvme_panic_write(struct blkdev *d, uint64_t lba, uint32_t count, const void *in)
+{
+    UNUSED(d);
+    if (!pbuf || !nioq)
+        return -1;
+    struct sqe c;
+    memset(&c, 0, sizeof c);
+    c.nsid = nsid;
+    if (count == 0) {
+        c.cdw0 = 0x00; /* flush */
+        return panic_submit(&c);
+    }
+    if (count > MAX_PAGES * 8 || count > max_pages * 8)
+        return -1;
+    memcpy(pbuf, in, count * 512u);
+    uint32_t pages = (count * 512 + 4095) / 4096;
+    c.cdw0 = 0x01;
+    c.prp1 = pbuf_phys;
+    if (pages == 2) {
+        c.prp2 = pbuf_phys + 4096;
+    } else if (pages > 2) {
+        for (uint32_t i = 1; i < pages; i++)
+            pprp[i - 1] = pbuf_phys + (uint64_t)i * 4096;
+        c.prp2 = pprp_phys;
+    }
+    c.cdw10 = (uint32_t)lba;
+    c.cdw11 = (uint32_t)(lba >> 32);
+    c.cdw12 = count - 1;
+    return panic_submit(&c);
+}
+
+static const struct blk_ops ops = { nvme_read, nvme_write, nvme_flush, nvme_panic_write };
 
 static bool wait_rdy(bool want, uint32_t timeout_ms)
 {
@@ -279,6 +345,10 @@ void nvme_init(void)
     prplist = dma_alloc(1, &prplist_phys);
     if (!buf || !prplist)
         return;
+    pbuf = dma_alloc(MAX_PAGES, &pbuf_phys); /* 1.8 crash dumps; optional */
+    pprp = dma_alloc(1, &pprp_phys);
+    if (!pprp)
+        pbuf = NULL;
     w32(REG_AQA, (QDEPTH - 1) << 16 | (QDEPTH - 1));
     w64(REG_ASQ, adminq.sq_phys);
     w64(REG_ACQ, adminq.cq_phys);

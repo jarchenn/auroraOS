@@ -104,7 +104,7 @@ static int msc_flush(struct blkdev *d)
     return bot(d->priv, cb, 10, NULL, 0, false) == 0 ? 0 : -1;
 }
 
-static const struct blk_ops ops = { msc_read, msc_write, msc_flush };
+static const struct blk_ops ops = { msc_read, msc_write, msc_flush, NULL };
 
 bool usb_msc_probe(struct usb_dev *d, const uint8_t *cfg, uint16_t total)
 {

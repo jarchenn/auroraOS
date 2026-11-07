@@ -53,6 +53,10 @@ long aurora_testop(int op, long arg, void *out); /* test builds, root */
  * (AURORA_SPAWN_*): returns the pid or -1 with errno. */
 int aurora_spawn(const char *path, char *const argv[], char *const envp[], const struct aurora_spawn *attr);
 uint32_t crc32_update(uint32_t crc, const void *data, size_t len);
+/* 1.8: tracing (AURORA_TRACE_*), user tracepoints, profiler (AURORA_PROF_*); root */
+long aurora_trace(int op, uint64_t arg, void *buf, size_t len);
+void aurora_trace_mark(uint64_t id, uint64_t arg);
+long aurora_prof(int op, uint64_t arg, void *buf, size_t len);
 
 #ifdef __cplusplus
 }

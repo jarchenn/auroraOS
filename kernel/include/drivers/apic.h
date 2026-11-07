@@ -32,6 +32,10 @@ bool ioapic_route_isa(unsigned irq, bool masked);
 /* 0.8d: routes a GSI to `vector` on the boot CPU (PCI INTx fallback). */
 bool ioapic_route_gsi(uint32_t gsi, uint8_t vector, bool level, bool active_low);
 uint32_t apic_bsp_id(void);
+/* 1.8: GSI as an NMI to the boot CPU (profiler); NMI to all other CPUs (debugger
+ * stop, panic), safe from NMI context. */
+bool ioapic_route_gsi_nmi(uint32_t gsi, bool masked);
+void lapic_broadcast_nmi(void);
 uint32_t apic_timer_initial_count(void);
 void apic_timer_tick(void); /* LAPIC timer vector handler */
 

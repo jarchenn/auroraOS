@@ -14,6 +14,9 @@ struct blk_ops {
     int (*read)(struct blkdev *d, uint64_t lba, uint32_t count, void *buf);
     int (*write)(struct blkdev *d, uint64_t lba, uint32_t count, const void *buf);
     int (*flush)(struct blkdev *d);
+    /* 1.8 crash dumps: polled write usable with interrupts off and the
+     * other CPUs halted; count 0 = flush. NULL = not supported. */
+    int (*panic_write)(struct blkdev *d, uint64_t lba, uint32_t count, const void *buf);
 };
 
 #define BLK_RO 1u

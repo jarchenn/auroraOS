@@ -11,6 +11,7 @@
 #include "drivers/apic.h"
 #include "memory/virtual.h"
 #include "lib.h"
+#include "core/trace.h"
 
 void context_switch(uint64_t *save_rsp, uint64_t new_rsp);
 void task_trampoline(void);
@@ -274,6 +275,8 @@ static void switch_to(struct cpu *c, struct task *prev, struct task *next)
         fpu_restore(next->fpu);
         wrmsr(MSR_FS_BASE, next->fs_base);
     }
+    if (__builtin_expect(__atomic_load_n(&g_trace_mask, __ATOMIC_RELAXED) & AURORA_TRC_SCHED, 0))
+        trace_sched_switch(prev, next);
     bkl_sched_out(prev);
     context_switch(&prev->rsp, next->rsp);
     /* Resumes here when `prev` runs again, possibly on another CPU; the CPU
@@ -355,6 +358,7 @@ void sched_sleep_ms(uint64_t ms)
 static void wake_locked(struct task *t)
 {
     if (t->state == TASK_BLOCKED) {
+        TRACE(AURORA_TRC_SCHED, AURORA_TR_SCHED_WAKE, trace_task_id(t), 0);
         t->state = TASK_RUNNABLE;
         t->wake_ms = 0;
         if (t->on_cpu < 0)
