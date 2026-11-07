@@ -96,7 +96,16 @@ or `python tools/release.py verify DIR`. `allowed_signers` is
 make repro                                   # HEAD: release + test variants
 python tools/repro_test.py --release         # also the release artifacts
 python tools/repro_test.py --worktree        # uncommitted changes too
+python tools/repro_test.py --external-build-dir --version-tag +repro
+                                             # build B in an AURORA_BUILD_DIR outside
+                                             # its tree, both with AURORA_VERSION_TAG
 ```
+
+`repro_test.py` ignores a caller's `AURORA_BUILD_DIR` and
+`AURORA_VERSION_TAG` (the 1.0e upgrade-test knobs) unless the options
+above set them. An external build directory is mapped to `./build` in
+debug info and stamps, so such a build is byte-identical to one in the
+default `build/`.
 
 Two clean builds in different directories, with separate dependency
 downloads, different time zones and temporary directories, must produce

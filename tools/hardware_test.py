@@ -352,31 +352,86 @@ def e1000e_network():
 
 # ---- 0.8h ------------------------------------------------------------------------
 
-def audio_args(wav):
+def audio_args(wav, trace_log):
+    # QEMU traces hda-codec's "overrun": its output callback found the 8 KiB
+    # transfer buffer full and dropped all of it. That happens when QEMU's
+    # main loop stalls for more than ~40 ms (host load); the guest cannot
+    # see it. The trace lets the check below tell it from a guest fault.
     return ["-audiodev", f"wav,id=snd0,path={wav},out.frequency=48000,out.channels=2,out.format=s16",
-            "-device", "intel-hda", "-device", "hda-duplex,audiodev=snd0"]
+            "-device", "intel-hda", "-device", "hda-duplex,audiodev=snd0",
+            "-trace", "hda_audio_overrun", "-trace", "hda_audio_running", "-D", str(trace_log)]
 
 
-def locate(frames, ref):
-    idx = {}
-    probe = 16
-    for j in range(0, len(ref) - probe, 997):
-        idx[tuple(ref[j:j + probe])] = j
-    for i in range(len(frames) - probe):
+QEMU_HDA_BLOCK = 2048  # frames in hda-codec's transfer buffer (B_SIZE, 8 KiB of 16-bit stereo)
+
+
+def match_stream(frames, start, ref, probe=16):
+    """Runs (capture index, ref index, length) of `ref` in `frames` from
+    `start` on, in capture order, each bit-exact. Every frame of the test
+    sound is unique (sounds.test_samples), so a 16-frame window names its
+    position in `ref`. Stops at the first window that is not a later part
+    of `ref`."""
+    idx = {tuple(ref[j:j + probe]): j for j in range(len(ref) - probe + 1)}
+    i = start
+    while i <= len(frames) - probe and tuple(frames[i:i + probe]) not in idx:
+        i += 1
+    runs = []
+    while i <= len(frames) - probe:
         j = idx.get(tuple(frames[i:i + probe]))
-        if j is not None:
-            return i - j
-    return None
+        if j is None:
+            # silence the guest inserted (underrun), then the sound resumes
+            k = i
+            while k < len(frames) and frames[k] == (0, 0):
+                k += 1
+            if k == i or k > len(frames) - probe or idx.get(tuple(frames[k:k + probe])) is None:
+                break
+            i = k
+            continue
+        if runs and j < runs[-1][1] + runs[-1][2]:
+            break
+        n = 0
+        while i + n < len(frames) and j + n < len(ref) and frames[i + n] == ref[j + n]:
+            n += 1
+        runs.append((i, j, n))
+        i += n
+    return runs
+
+
+def check_stream(runs, ref, what):
+    """What the guest plays is `ref` in order, bit-exact, with silence
+    inserted where its ring ran empty (an underrun plays silence, by design;
+    the data is kept). QEMU's capture of that may lack whole blocks of
+    QEMU_HDA_BLOCK frames (its overruns). So between two exact runs the
+    capture holds only silence, and the frames missing from `ref` there
+    come out of k dropped blocks; when they are not exactly k blocks with
+    nothing in between, the guest must have inserted silence there.
+    Returns (exact frames, QEMU blocks needed, guest silences needed)."""
+    check(runs, f"{what}: the test sound is not in QEMU's capture")
+    blocks = silences = 0
+    if runs[0][1]:  # a drop took the start (and some of the silence before it)
+        blocks += -(-runs[0][1] // QEMU_HDA_BLOCK)
+    for (ia, ja, na), (ib, jb, nb) in zip(runs, runs[1:]):
+        missing, inserted = jb - (ja + na), ib - (ia + na)
+        k = -(-missing // QEMU_HDA_BLOCK)
+        blocks += k
+        if inserted or missing != k * QEMU_HDA_BLOCK:
+            silences += 1
+    end = runs[-1][1] + runs[-1][2]
+    if end < len(ref):
+        blocks += -(-(len(ref) - end) // QEMU_HDA_BLOCK)
+    return sum(r[2] for r in runs), blocks, silences
 
 
 @scenario
 def hda_wav_playback():
     wav = WORK / "capture.wav"
-    if wav.exists():
-        wav.unlink()
+    trace = WORK / "qemu-hda-trace.log"
+    for f in (wav, trace):
+        if f.exists():
+            f.unlink()
     script = ("sleep 1\nplay /system/share/sounds/test.wav\nplay -v 50 /system/share/sounds/test.wav\n"
               "play -s\ncat /dev/hwinfo\necho autorun-done\n")
-    g = autorun_guest("hda", script, extra=audio_args(wav))
+    g = autorun_guest("hda", script, extra=audio_args(wav, trace))
     with g:
         g.wait_for(r"@@MIXER_READY", timeout=180)
         g.wait_for(r"autorun-done", timeout=180)
@@ -387,33 +442,48 @@ def hda_wav_playback():
     check(m, "no codec path found")
     plays = re.findall(r"@@PLAY frames=(\d+) crc=(\w+)", s)
     check(len(plays) == 2 and plays[0][0] == "48000", f"play results {plays}")
+    hd = hwinfo(s).get("hda", [{}])[-1]
+    underruns = int(hd.get("underruns", 0))
     rate, ch, bits, frames = sounds.read_wav(wav)
     check(rate == 48000 and ch == 2 and bits == 16, f"capture format {rate}/{ch}/{bits}")
+    tlog = trace.read_text(errors="replace") if trace.exists() else ""
+    # hda_audio_running (stream start/stop) shows that tracing works at all.
+    check("hda_audio_running" in tlog, f"no QEMU hda trace in {trace}")
+    overruns = tlog.count("hda_audio_overrun")
     ref = sounds.test_samples()
-    p = locate(frames, ref)
-    check(p is not None and p >= 0, "the test sound is not in QEMU's capture")
-    seg = frames[p:p + len(ref)]
-    exact = sum(1 for a, b in zip(seg, ref) if a == b)
-    check(exact == len(ref), f"only {exact} of {len(ref)} frames bit-exact")
+    runs = match_stream(frames, 0, ref)
+    exact, blocks, sil = check_stream(runs, ref, "100 %")
 
     def half(v):
         return int(v * 50 / 100) if v >= 0 else -int(-v * 50 / 100)
     ref50 = [(half(l), half(r)) for l, r in ref]
-    p2 = None
-    probe = 16
-    for i in range(p + len(ref), len(frames) - probe):
-        if frames[i:i + probe] == ref50[4800:4800 + probe]:
-            p2 = i - 4800
-            break
-    check(p2 is not None, "the 50 % playback is not in the capture")
-    exact2 = sum(1 for a, b in zip(frames[p2:p2 + len(ref50)], ref50) if a == b)
-    check(exact2 == len(ref50), f"50 % volume: {exact2} of {len(ref50)} frames exact")
-    hd = hwinfo(s).get("hda", [{}])[-1]
-    # "underruns" counts every time the buffer ran empty and writing resumed
-    # (here: the gap between the two plays); both plays are bit-exact.
+    runs2 = match_stream(frames, runs[-1][0] + runs[-1][2], ref50)
+    exact2, blocks2, sil2 = check_stream(runs2, ref50, "50 % volume")
+    # Everything else in the capture is silence.
+    pos = 0
+    for i, j, n in runs + runs2 + [(len(frames), 0, 0)]:
+        bad = next((k for k in range(pos, i) if frames[k] != (0, 0)), None)
+        check(bad is None, f"capture frame {bad} is neither silence nor the next frame of the sound")
+        pos = i + n
+    # Frames may be missing only where QEMU reported dropping a block, and
+    # silence may interrupt a play only where the guest counted an underrun
+    # (one underrun is always the gap between the two plays).
+    check(blocks + blocks2 <= overruns,
+          f"{len(ref) - exact} + {len(ref50) - exact2} frames missing, {blocks + blocks2} QEMU block(s) needed, "
+          f"but QEMU traced {overruns} hda-codec overrun(s)")
+    check(sil + sil2 <= max(0, underruns - 1),
+          f"{sil + sil2} silence gap(s) inside the plays, but the guest counted {underruns} underrun(s) "
+          f"(one is the gap between the plays)")
+    if blocks + blocks2 or sil + sil2:
+        what = (f"{exact} + {exact2} of 2 x 48000 frames (100 % and 50 % volume) in QEMU's 48 kHz wav capture, "
+                f"each bit-exact and in order; the rest under host load: {blocks + blocks2} {QEMU_HDA_BLOCK}-frame "
+                f"block(s) dropped by QEMU ({overruns} traced overrun(s)), {sil + sil2} underrun silence(s) "
+                f"played by the guest")
+    else:
+        what = "48000 frames at 100 % and at 50 % volume bit-exact in QEMU's 48 kHz wav capture"
     return (f"codec {m.group(1)} ({m.group(2)} widgets, {m.group(3)} pins, {m.group(4)} DACs, path {m.group(5)}); "
-            f"48000 frames at 100 % and at 50 % volume bit-exact in QEMU's 48 kHz wav capture; irq {hd.get('irq')}, "
-            f"{hd.get('irqs')} interrupts, {hd.get('underruns')} buffer-empty restart(s) between plays")
+            f"{what}; "
+            f"irq {hd.get('irq')}, {hd.get('irqs')} interrupts, {underruns} buffer-empty restart(s)")
 
 
 # ---- 0.8e ------------------------------------------------------------------------
