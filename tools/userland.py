@@ -129,7 +129,7 @@ def target_flags(cc_extra=()):
     return ["--target=x86_64-unknown-none-elf", "-D__aurora__", "-fno-pic", "-fno-pie",
             "-fno-stack-protector", "-fno-stack-check", "-ffunction-sections", "-fdata-sections",
             "-fno-omit-frame-pointer", "-nostdlibinc", "-isystem", str(SYSROOT / "include"),
-            "-O2", "-g"] + list(cc_extra)
+            "-O2", "-g"] + env.repro_flags() + list(cc_extra)
 
 
 NEWLIB_DEFINES = ["-D_COMPILING_NEWLIB", "-D_LIBC", "-DHAVE_NANOSLEEP", "-DHAVE_FCNTL",
@@ -204,7 +204,7 @@ def tree_digest(paths) -> str:
         base = Path(base)
         files = [base] if base.is_file() else sorted(p for p in base.rglob("*") if p.is_file())
         for f in files:
-            h.update(str(f.relative_to(ROOT)).encode())
+            h.update(f.relative_to(ROOT).as_posix().encode())
             h.update(f.read_bytes())
     return h.hexdigest()
 
@@ -214,7 +214,9 @@ def compile_many(cc, jobs, label):
     def one(job):
         src, obj, flags = job
         obj.parent.mkdir(parents=True, exist_ok=True)
-        r = subprocess.run([cc] + flags + ["-c", str(src), "-o", str(obj)], capture_output=True, text=True)
+        # Forward slashes: clang escapes the backslashes of a .S file's name
+        # in its line markers, which -ffile-prefix-map then misses (1.0d).
+        r = subprocess.run([cc] + flags + ["-c", Path(src).as_posix(), "-o", str(obj)], capture_output=True, text=True)
         return src, r
     failed = []
     with ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as ex:
@@ -246,8 +248,8 @@ def build_newlib():
     lib = SYSROOT / "lib"
     stamp = lib / "newlib.stamp"
     digest = hashlib.sha256((tree_digest([LIBC_DIR / "include", ROOT / "kernel/include/abi"]) +
-                             (newlib / ".verified").read_text() + " ".join(target_flags(NEWLIB_DEFINES)) +
-                             repr(sorted(EXCLUDE)) + repr(HEADER_PATCHES) + repr(HEADER_REPLACEMENTS) + repr(FILE_FLAGS) + repr(sorted(TRUE_CONDS)))
+                             (newlib / ".verified").read_text() + env.portable(" ".join(target_flags(NEWLIB_DEFINES))) +
+                             repr(sorted(EXCLUDE)) + repr(HEADER_PATCHES) + repr(HEADER_REPLACEMENTS) + repr(FILE_FLAGS) + repr(sorted(TRUE_CONDS)) + env.toolchain_id())
                             .encode()).hexdigest()
     if stamp.exists() and stamp.read_text() == digest and (lib / "libc.a").exists():
         return
@@ -288,7 +290,7 @@ def build_libaurora():
     flags = target_flags(["-std=gnu11", "-Wall", "-Wextra", "-Wno-unused-parameter", "-Werror=implicit-function-declaration",
                           "-I", str(LIBC_DIR / "src")])
     digest = hashlib.sha256((tree_digest([LIBC_DIR, ROOT / "kernel/lib/crc32.c", ROOT / "kernel/include/abi"]) +
-                             " ".join(flags) + (lib / "newlib.stamp").read_text()).encode()).hexdigest()
+                             env.portable(" ".join(flags)) + (lib / "newlib.stamp").read_text()).encode()).hexdigest()
     stamp = lib / "aurora.stamp"
     if stamp.exists() and stamp.read_text() == digest and (lib / "libaurora.a").exists():
         return

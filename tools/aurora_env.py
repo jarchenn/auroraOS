@@ -5,9 +5,12 @@ x86-64 (qemu-system-x86_64, `pc` machine). The host may be x86-64 or arm64; on
 arm64 hosts QEMU emulates the guest (TCG). KVM/WHPX acceleration is never
 required.
 """
+import functools
 import os
 import platform
+import re
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -55,17 +58,98 @@ def require(tool, path):
     return path
 
 
+# 1.0d reproducible builds: the build directory must not reach any output.
+# Every compile maps the source root to "." (debug info, __FILE__, macro
+# expansion) and records "." as the compilation directory (D-1.0-2).
+def repro_flags():
+    root = str(ROOT)
+    forms = [root] + ([root.replace("\\", "/")] if "\\" in root else [])
+    return [f"-ffile-prefix-map={f}=." for f in forms] + ["-fdebug-compilation-dir=."]
+
+
+def portable(text: str) -> str:
+    """`text` with the source root replaced, for build stamps and digests
+    that must not depend on where the tree is checked out."""
+    root = str(ROOT)
+    return text.replace(root, "<ROOT>").replace(root.replace("\\", "/"), "<ROOT>")
+
+
+def source_date_epoch():
+    """SOURCE_DATE_EPOCH (reproducible-builds.org) as an int, or None."""
+    v = os.environ.get("SOURCE_DATE_EPOCH", "").strip()
+    return int(v) if v.isdigit() else None
+
+
+# 1.0d pinned toolchain (D-1.0-3). Every tool whose output reaches an image:
+# the LLVM release that compiles, links and archives, and the Python and
+# zlib that pack the initramfs (zlib.compress) and the FAT image. Limine and
+# the third-party sources are pinned by digest in tools/fetch_deps.py.
+# `tools/build.py release` refuses to run with other versions.
+LLVM_PIN = "23.1.5"
+PYTHON_PIN = "3.12.10"
+ZLIB_PIN = "1.3.1"
+
+
+@functools.lru_cache(maxsize=None)
+def tool_version(path):
+    """First x.y.z in `path --version`, or None."""
+    try:
+        r = subprocess.run([path, "--version"], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    m = re.search(r"(\d+\.\d+\.\d+)", r.stdout + r.stderr)
+    return m.group(1) if m else None
+
+
+def _llvm(name, envvar=None):
+    """An LLVM tool: $envvar if set; otherwise the first copy of the pinned
+    version on PATH or in the standard install folders; otherwise the first
+    copy found (tools/build.py release then refuses it)."""
+    if envvar and os.environ.get(envvar):
+        return _find([name], (), env=envvar)
+    cands = []
+    for c in [shutil.which(name)] + [str(Path(d) / (name + EXE)) for d in _WIN_LLVM]:
+        if c and Path(c).exists() and c not in cands:
+            cands.append(c)
+    for c in cands:
+        if tool_version(c) == LLVM_PIN:
+            return c
+    return cands[0] if cands else None
+
+
 def clang():
-    return _find(["clang"], _WIN_LLVM, env="AURORA_CC")
+    return _llvm("clang", "AURORA_CC")
 
 
 def lld():
-    return _find(["ld.lld"], _WIN_LLVM, env="AURORA_LD")
+    return _llvm("ld.lld", "AURORA_LD")
 
 
 def llvm_tool(name):
     """llvm-ar and friends (user-space archives, 0.6)."""
-    return require(name, _find([name], _WIN_LLVM))
+    return require(name, _llvm(name))
+
+
+def toolchain_id() -> str:
+    """Identity of the compiler, for build stamps: a different compiler
+    rebuilds everything."""
+    cc = clang()
+    return f"{cc} {tool_version(cc) if cc else None}"
+
+
+def toolchain_mismatches():
+    """[(tool, found, pinned)] for every pinned tool that differs."""
+    import zlib
+    out = []
+    for name, path in (("clang", clang()), ("ld.lld", lld()), ("llvm-ar", _llvm("llvm-ar"))):
+        v = tool_version(path) if path else None
+        if v != LLVM_PIN:
+            out.append((name, f"{v} ({path})", LLVM_PIN))
+    if platform.python_version() != PYTHON_PIN:
+        out.append(("python", platform.python_version(), PYTHON_PIN))
+    if zlib.ZLIB_RUNTIME_VERSION != ZLIB_PIN:
+        out.append(("zlib", zlib.ZLIB_RUNTIME_VERSION, ZLIB_PIN))
+    return out
 
 
 def host_cc():

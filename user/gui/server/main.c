@@ -5,6 +5,7 @@
  * restarts it if it exits. */
 #include "server.h"
 #include "compose.h"
+#include "perf.h"
 #include "lib.h"
 #include <aurora.h>
 #include <errno.h>
@@ -1207,6 +1208,7 @@ int main(int argc, char **argv)
 
     uint64_t last_frame = 0;
     struct rect old_app = mb_app_rect;
+    perf_init();
     for (;;) {
         struct pollfd pfd[2 + MAX_CLIENTS];
         struct client *who[2 + MAX_CLIENTS];
@@ -1225,7 +1227,7 @@ int main(int argc, char **argv)
             }
         uint64_t now = gui_now_ms();
         int timeout = (int)(1000 - now % 1000);
-        if (compositor_pending())
+        if (compositor_pending() || perf_busy())
             timeout = (int)MAX(0, (int64_t)16 - (int64_t)(now - last_frame));
         if (repeat_sc)
             timeout = (int)MIN((int64_t)timeout, MAX(0, (int64_t)repeat_next - (int64_t)now));
@@ -1251,8 +1253,13 @@ int main(int argc, char **argv)
             compositor_damage(rect_make(0, 0, scr_w, MENUBAR_H));
             old_app = mb_app_rect;
         }
+        perf_poll(now);
+        if (perf_busy() && now - last_frame >= 16)
+            compositor_damage_all(); /* 1.0g full-screen frame run */
         if (compositor_pending() && now - last_frame >= 16) {
-            compositor_frame();
+            uint64_t t0 = perf_tsc();
+            uint64_t px = compositor_frame();
+            perf_frame(perf_tsc() - t0, px);
             last_frame = now;
         }
     }

@@ -231,6 +231,107 @@ shows no LED state), hot-plug on hub ports (root ports only), endpoint-halt
 recovery, NVMe namespaces other than 1, AHCI ATAPI, interrupt delivery to
 CPUs other than the boot CPU.
 
+## 1.0d release engineering
+
+Branch `roadmap-1.0-release` (from `roadmap-0.8`). Decisions D-1.0-1..8,
+procedure in `docs/release.md`. AURORA_VERSION stays 0.8.0.
+
+| Item | Status | Evidence |
+|---|---|---|
+| Reproducible builds: two clean builds in different directories are byte-identical | implemented+tested (Windows host) | `tools/repro_test.py --release` on commit 2ca9e07 (HEAD export, both trees downloaded their own dependencies): **PASS**, 1670 files identical, 341 bookkeeping files equal after replacing the build path, 0 different, 0 missing; release image `ff3ba596...`, USB image `60e11c86...`, kernel `6ae4d6b1...`, SHA256SUMS `f1473818...` identical in both |
+| Fixed timestamps (`SOURCE_DATE_EPOCH`), build ID (`AURORA_BUILD_ID`) | implemented+tested | FAT entries take the epoch; both repro builds set them from the commit |
+| Deterministic image creation (initramfs order, zlib level, FAT layout, MBR/volume IDs, Limine stage 2, source tarball) | implemented+tested | repro test compares every file; GPT GUIDs are made at install time in the guest, not at build time |
+| Build paths removed from outputs (`-ffile-prefix-map`, `-fdebug-compilation-dir`, forward-slash `.S` paths) | implemented+tested | first run on 0.8: 1145 of 1570 files differed; after the fix 0 (D-1.0-2); no build path in `kernel.elf`, images, `libc.a` or user programs |
+| Pinned toolchain | implemented+tested | LLVM 23.1.5, Python 3.12.10, zlib 1.3.1 (`aurora_env.py`); `make release` refuses others. Found: llvm-mingw's clang 23.1.4 came first on `PATH` and was used before (D-1.0-3) |
+| Pinned container | **written, not verified here** | `Dockerfile` (base image digest, Debian snapshot, LLVM and zlib by SHA-256). The host has no Docker or Podman, so it was never built; container-vs-host identity is unknown |
+| Versioned QEMU and USB-installer images, kernel ELF, source tarball | implemented+tested (QEMU) | `make release`; `make release` on commit dc2281f, then `tools/release_test.py`: **8/8** (checksums + signature, tampered `SHA256SUMS` rejected, no private key among 363 tracked files, release notes, source tarball = tracked files, QEMU image to the desktop under OVMF and SeaBIOS, USB image to the desktop from `usb-storage` behind xHCI with no other disk) |
+| `SHA256SUMS` and its signature | implemented+tested | OpenSSH `ssh-keygen -Y sign` (Ed25519); key generated locally outside the repo, public key in `release/`; release_test verifies it, rejects a modified `SHA256SUMS`, and finds no private key in the 300+ tracked files |
+| Release notes, `CHANGELOG.md`, `KNOWN-ISSUES.md` | implemented | `tools/release_notes.py` (CHANGELOG section + known issues + checksums + toolchain); KNOWN-ISSUES seeded from this file |
+| `make release`, `make release-test`, `make repro`, `make perf` | implemented | `tools/build.py release` dispatches to `tools/release.py` |
+| ISO image | **not made** | the project has no ISO; the raw images boot from disk and USB (D-1.0-6) |
+| `make dist` reproducible | **no** | its zip stores file modification times; release artifacts replace it (D-1.0-6) |
+
+Suites on the 1.0d/1.0g code (2026-11-07, same host, built with LLVM
+23.1.5). Every suite ran on commit 2ca9e07; the desktop suite failed
+there at both CPU counts (9/10: `resize-200-1600` captured Notes before
+the last typed key had arrived, a test race on the busy host) and was
+re-run on 85b43bb, which only adds a wait for that key to
+`tools/desktop_test.py`. 85b43bb is the last code commit.
+
+| Suite | -smp 1 | -smp 4 |
+|---|---|---|
+| Host unit tests (`make test`) | 14/14 suites, 7840 checks, 0 failures | n/a |
+| Image checks (`make check`) | 27/27 (58 user programs) | n/a |
+| Smoke | 5/5 | 5/5 |
+| Interaction | 23/23 | 23/23 |
+| Desktop | 10/10 (85b43bb; 9/10 on 2ca9e07) | 10/10 (85b43bb; 9/10 on 2ca9e07) |
+| Storage | 5/5 | 5/5 |
+| Network | 9/9 | 9/9 |
+| POSIX | 10/10 | 10/10 |
+| SMP (boots at 1/2/4/8 itself) | 8/8 | 8/8 |
+| Hardware drivers in QEMU | 12/12 | 12/12 |
+| Release artifacts (`make release-test`) | 8/8 | n/a |
+| Reproducibility (`repro_test.py --release`) | PASS | n/a |
+
+The 30-minute stress and the soak were not re-run.
+
+The reproducibility claim covers one host and one toolchain: different
+checkout paths and path lengths, separate dependency downloads, different
+time zones and temporary directories, builds run one after the other. A
+build on another host (Linux, the container) has not been compared.
+
+## 1.0g performance baseline
+
+**QEMU numbers, not hardware numbers.** Measured 2026-11-07 on a Windows
+11 Pro (10.0.26300) host, AMD Ryzen 7 5800X (8 cores / 16 threads, 32 GiB),
+QEMU 11.1.0 (TCG, `pc`, `-cpu qemu64,+nx`, 256 MiB, pinned OVMF), release
+build of commit 2ca9e07, `-smp 1`, 5 fresh boots each (`tools/perf_test.py
+--runs 5`, `build/test-results/perf-smp1.json`). The host was shared with
+other agents' builds and QEMU suites: total CPU load during the runs had a
+median of 47 % (14-100 %, `typeperf`). Treat the spread as part of the
+baseline. Times use the guest TSC (3.793 GHz, measured against the host
+clock in every run; D-1.0-9).
+
+| Metric | Median | Min | Max | Spread |
+|---|---|---|---|---|
+| Boot: QEMU start to the kernel's first serial line (OVMF + Limine, 1 s menu) | 6.09 s | 5.91 s | 7.31 s | 23 % |
+| Boot: QEMU start to `AURORA_DESKTOP_READY` | 7.48 s | 7.22 s | 8.77 s | 21 % |
+| Boot: kernel to desktop | 1.39 s | 1.04 s | 1.47 s | 30 % |
+| System call round trip (`getppid`) | 1.25 µs | 1.13 µs | 1.38 µs | 20 % |
+| Context switch, pipe ping-pong between two processes (per switch, half a round trip) | 109 µs | 100 µs | 125 µs | 23 % |
+| Context switch via `sched_yield` between two processes (per yield; 1.00 kernel switch each) | 16.9 µs | 13.9 µs | 18.6 µs | 28 % |
+| PFS write + `fsync`, 24 x 64 KiB files | 6250 KiB/s | 874 KiB/s | 6363 KiB/s | 88 % |
+| PFS read of the same files (served from memory, see below) | 134 MiB/s | 46 MiB/s | 139 MiB/s | 69 % |
+| TCP guest -> host, 4 MiB through slirp | 554 KiB/s | 381 KiB/s | 577 KiB/s | 35 % |
+| TCP host -> guest, 4 MiB through slirp | 504 KiB/s | 426 KiB/s | 511 KiB/s | 17 % |
+| Compositor frame, full screen 1024x768 (median of 120 frames) | 21.0 ms | 20.6 ms | 22.3 ms | 8 % |
+| Compositor frame, full screen, 90th percentile | 23.0 ms | 21.9 ms | 49.1 ms | 118 % |
+| Compositor frame, cursor motion only (median of ~160 frames) | 51 µs | 50 µs | 66 µs | 31 % |
+| Compositor frame, cursor motion, 90th percentile | 82 µs | 61 µs | 103 µs | 51 % |
+
+Notes on the numbers:
+
+* Run 3 was the slow outlier for PFS (874 KiB/s write, 46 MiB/s read),
+  TCP and the full-screen p90; the cause was not identified (per-run host
+  load was not recorded). The other four runs agree within a few per cent
+  on those metrics.
+* `/home` keeps file contents in memory (at most 2 MiB in total, which is
+  why the file test uses 1.5 MiB) and PFS writes them to the virtio disk
+  on `fsync`; the read figure is therefore system-call and copy speed, not
+  disk speed.
+* A pipe round trip costs 12.0 kernel context switches, against 1.00 per
+  `sched_yield` (the kernel's own switch counter), and the pipe figure is
+  about 6x the yield figure: a blocked pipe reader is evidently not
+  switched to directly. Not investigated further; a 1.0a triage item.
+* **The guest's clock runs slow under TCG.** `CLOCK_MONOTONIC` counts PIT
+  interrupts (D-0.8-9); during these runs it advanced 0.27x as fast as the
+  host clock (0.265-0.275), so timings taken with it would be wrong by
+  that factor (an earlier draft of the benchmark used it and reported
+  ~4x too-fast system calls). Recorded in KNOWN-ISSUES.md; the benchmarks
+  use the TSC.
+* Only `-smp 1` was measured. Frames are paced at most every 16 ms, so the
+  full-screen run is compositor cost, not a frame rate.
+
 ## Later items
 
 | Item | Status | Evidence |
@@ -245,7 +346,8 @@ CPUs other than the boot CPU.
 
 ## Not verified
 
-* **Linux/Docker build**: the `Dockerfile` and `tools/setup.sh` were not run.
+* **Linux/Docker build**: the `Dockerfile` (pinned by digest since 1.0d)
+  and `tools/setup.sh` were not run: no Docker or Podman on the host.
 * **Interactive GTK window** (`make run`): same command as the tests apart
   from the display; not automated.
 * **Real hardware**: untested. The 0.8 drivers ran only on QEMU device models; see the 0.8 tables.

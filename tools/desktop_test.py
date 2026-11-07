@@ -182,7 +182,12 @@ def resize_steps(d):
     time.sleep(0.6)
     empty = shot(d, "resize-empty")
     open_notes_fresh(d)
+    since = d.g.mark()
     d.g.type_text("Resize me.\nLine two.")
+    # 1.0d: the last key must reach the server (which forwards it to Notes
+    # before any resize) before the drag starts; on a busy host the PS/2
+    # key could otherwise arrive after the mouse events.
+    d.g.wait_for(r"(?s)@@KEY key=\d+ ascii=46 .*?@@KEY key=\d+ ascii=46 ", timeout=60, since=since)
     results = []
     for (cw, ch) in ((200, 150), (1600, 1000), (640, 400)):
         w = window(d, "Notes")
