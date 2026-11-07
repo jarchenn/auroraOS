@@ -24,6 +24,13 @@ macOS (or any other) programs, and all of its artwork is original.
 All screenshots are QEMU `screendump` captures of the guest framebuffer
 taken by the automated tests, not mockups.
 
+**Documentation:** [user guide](docs/user-guide.md) (install, upgrade,
+desktop, shell), [developer guide](docs/developer-guide.md) (build, tests,
+writing an app, [system calls](docs/syscalls.md)),
+[architecture](docs/architecture.md),
+[supported hardware](docs/supported-hardware.md) (QEMU device models only
+so far), [security policy](SECURITY.md).
+
 ## Quick start
 
 Requirements: Python 3.8+, LLVM clang + ld.lld (15 or newer), GNU make,

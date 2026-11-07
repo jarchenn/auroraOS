@@ -160,6 +160,35 @@ management, Secure Boot, a second machine.
 
 Not started in this branch.
 
+## 1.0e upgrade and rollback (branch `roadmap-1.0-docs`)
+
+* The installer detects an existing install and upgrades it: only the
+  ESP is written, `/home` (the Aurora partition) never; the running
+  system becomes generation N+1 and boot-menu entry 1, the previous one
+  stays as entry 2. Done in QEMU: `tools/upgrade_test.py`
+  upgrade-and-rollback (byte-for-byte user files, B runs, the fallback
+  boots A by `default_entry` and by Down + Enter).
+* Power-cut safety: ordered writes with an atomic menu switch; 10 QEMU
+  kill points and 230 simulated cut points (host `espboot`) all leave a
+  bootable disk and a re-run finishes. Real disks that reorder writes
+  across a flush: not tested.
+* PFS format version: the superblock version is the format version (2);
+  version-1 disks migrate forward at mount, newer ones are refused
+  untouched (host `pfs`, guest pfs-v1-migration).
+* Open: the reference-machine half of the acceptance test ("upgrading
+  from the previous candidate keeps every user file") needs real release
+  candidates and the machine.
+
+## 1.0f documentation (branch `roadmap-1.0-docs`)
+
+* User guide, developer guide (with the Greeter toolkit example and a
+  generated syscall reference that `make test` keeps current),
+  supported-hardware list, `SECURITY.md` (contact to be filled in by the
+  maintainer), architecture overview. The user guide is executed in QEMU
+  (`tools/guide_test.py`).
+* Open: following the guide on the reference machine; the interface
+  documents of 1.0b (after 0.9's syscall changes).
+
 ## Later items (from the 0.1 roadmap)
 
 | Item | Status |
