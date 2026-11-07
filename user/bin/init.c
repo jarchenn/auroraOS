@@ -47,6 +47,22 @@ static pid_t start_display(void)
     return pid;
 }
 
+static void start_program(const char *path, const char *arg)
+{
+    char *argv[] = { (char *)path, (char *)arg, NULL };
+    pid_t pid;
+    posix_spawnattr_t at;
+    posix_spawnattr_init(&at);
+    sigset_t none;
+    sigemptyset(&none);
+    posix_spawnattr_setsigmask(&at, &none);
+    posix_spawnattr_setflags(&at, POSIX_SPAWN_SETSIGMASK);
+    int r = posix_spawn(&pid, path, NULL, &at, argv, environ);
+    posix_spawnattr_destroy(&at);
+    if (r != 0)
+        fprintf(stderr, "init: cannot start %s: %s\n", path, strerror(r));
+}
+
 int main(void)
 {
     /* The kernel starts init on /dev/null; the console is the serial log. */
@@ -71,6 +87,14 @@ int main(void)
     sigaddset(&block, SIGCHLD);
     sigprocmask(SIG_BLOCK, &block, &none);
     sigdelset(&none, SIGCHLD);
+
+    /* 0.8: optional services. The audio mixer runs when there is an audio
+     * device; a boot script given to the bootloader as the module
+     * "autorun" (/dev/boot/autorun, test images) runs under sh. */
+    if (access("/dev/audio", F_OK) == 0)
+        start_program("/system/bin/mixer", NULL);
+    if (access("/dev/boot/autorun", F_OK) == 0)
+        start_program("/system/bin/sh", "/dev/boot/autorun");
 
     uint64_t starts[RESTARTS_PER_MINUTE] = { 0 };
     int nstarts = 0;

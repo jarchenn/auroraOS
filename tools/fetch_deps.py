@@ -123,6 +123,18 @@ SOURCES = {
         "digest": "fa9ca4d13871dd122f61258a80d01751d603b4d3ee14095d65453b4e846e17d7",
         "top": "dejavu-fonts-ttf-2.37",
     },
+    # 0.8c: UEFI firmware for the QEMU suites (not shipped in the image).
+    # rust-osdev/ovmf-prebuilt builds the tagged edk2 stable release; the
+    # SHA-256 is the digest GitHub publishes for the release asset (checked
+    # against the download on 2026-11-07). x64/code.fd + x64/vars.fd are used.
+    "ovmf": {
+        "version": "edk2-stable202605-r1",
+        "url": "https://github.com/rust-osdev/ovmf-prebuilt/releases/download/edk2-stable202605-r1/"
+               "edk2-stable202605-r1-bin.tar.xz",
+        "algo": "sha256",
+        "digest": "8ae4d2d73161cc2335f5675d3b8b6edfa0642301679764a246940488ea3ce20d",
+        "top": "edk2-stable202605-r1-bin",
+    },
 }
 
 # Single files pinned to a commit (0.7). stb has no releases; the commit is

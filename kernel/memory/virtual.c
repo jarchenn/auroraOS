@@ -285,7 +285,7 @@ bool vmm_map_framebuffer(phys_addr_t pa, size_t bytes)
  * removed (device registers stay mapped for the kernel's lifetime). The
  * same physical page is only mapped once. */
 static uint64_t mmio_next = VMM_MMIO_BASE + PAGE_SIZE;
-static struct { phys_addr_t pa; uint64_t va; uint64_t pages; } mmio_maps[32];
+static struct { phys_addr_t pa; uint64_t va; uint64_t pages; } mmio_maps[64];
 static int mmio_count;
 
 void *vmm_map_mmio(phys_addr_t pa, size_t bytes, bool writable)

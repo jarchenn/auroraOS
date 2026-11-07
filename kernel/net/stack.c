@@ -159,6 +159,24 @@ int arp_resolve(uint32_t dst, uint64_t timeout_ms)
     return 0;
 }
 
+/* 0.8b: non-blocking variant for the network task itself (netlog), which
+ * cannot wait for a reply only it would receive. */
+int arp_try(uint32_t dst)
+{
+    static uint64_t last_req;
+    if (!g_net.up)
+        return AE_NETDOWN;
+    uint32_t hop = next_hop(dst);
+    uint8_t mac[6];
+    if (hop == IP_BROADCAST || arp_lookup(hop, mac))
+        return 0;
+    if (time_ms() - last_req >= 500) {
+        last_req = time_ms();
+        arp_request(hop);
+    }
+    return AE_AGAIN;
+}
+
 /* ---- IPv4 ---------------------------------------------------------------- */
 
 static uint16_t ip_id = 1;
@@ -759,12 +777,14 @@ static void net_main(void *arg)
         uint64_t now = time_ms();
         dhcp_tick(now);
         tcp_timers(now);
+        netlog_poll();
         sched_sleep_ms(4); /* poll at roughly the timer rate */
     }
 }
 
 void net_init(void)
 {
+    netlog_configure();
     if (!vnet_init(g_net.mac)) {
         klog("net: no network card");
         return;

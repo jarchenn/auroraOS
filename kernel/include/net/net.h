@@ -37,4 +37,9 @@ int sock_poll(int s); /* bit 0 readable, 1 writable, 2 hung up/error */
 int sock_count(void);
 const char *net_strerror(int err);
 
+/* 0.8b UDP log streaming (net/netlog.c). */
+void netlog_configure(void);
+void netlog_poll(void);
+int arp_try(uint32_t dst); /* 0 if the next hop's MAC is known, else asks */
+
 #endif

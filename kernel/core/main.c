@@ -28,6 +28,9 @@
 #include "memory/tlb.h"
 #include "core/power.h"
 #include "lib/inflate.h"
+#include "core/pstore.h"
+#include "drivers/hpet.h"
+#include "drivers/hw.h"
 #include "lib.h"
 void panic_halt_ipi(void);
 #include "limine.h"
@@ -128,6 +131,7 @@ static NORETURN void kmain_stage2(void)
     selftest_pmm();
     kheap_init();
     selftest_heap();
+    pstore_init(); /* 0.8b: before anything else allocates pages */
     klog("AURORA_MILESTONE memory");
     sched_init();
     bkl_lock(); /* the desktop task (this context) runs kernel code under the BKL */
@@ -156,6 +160,7 @@ static NORETURN void kmain_stage2(void)
     }
     acpi_setup_sci();
     klog("AURORA_MILESTONE interrupts");
+    hpet_init(); /* 0.8i */
 
 #ifdef AURORA_PANIC_TEST
     klog("panic-test: dereferencing NULL to verify the page-fault diagnostic");
@@ -204,6 +209,8 @@ static NORETURN void kmain_stage2(void)
     }
     pci_init();
     display_init();
+    sysnodes_init();
+    hw_init_storage(); /* 0.8d: AHCI, NVMe (and partitions) */
     if (vblk_init()) {
         bool formatted = false;
         int pr = vfs_attach_persistent(vblk_blockdev(), &formatted);
@@ -211,7 +218,7 @@ static NORETURN void kmain_stage2(void)
             klog("vfs: /home is on the data disk (%s)", formatted ? "blank disk formatted" : "existing files loaded");
         else
             klog("vfs: warning: data disk not used (%s); /home stays in RAM", vfs_strerror(pr));
-    } else {
+    } else if (!hw_attach_home()) {
         klog("vfs: no data disk; /home is RAM-backed");
     }
     struct vfs_stat st;
@@ -219,6 +226,7 @@ static NORETURN void kmain_stage2(void)
         vfs_mkdir("/home/notes");
     klog("AURORA_MILESTONE vfs");
     net_init();
+    hw_init_late(); /* 0.8e/h: USB, audio */
     process_start_init();
 
     klog("AURORA_BOOT_OK");

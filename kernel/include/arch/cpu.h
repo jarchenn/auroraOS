@@ -38,6 +38,12 @@ void irq_install(unsigned irq, irq_handler_t h);
 void irq_enable(unsigned irq);
 /* Handler for a CPU-local vector (LAPIC timer, IPIs); EOI is sent after it. */
 void vector_install(unsigned vector, irq_handler_t h);
+/* 0.8d: device vectors (MSI, MSI-X, INTx through the IOAPIC) are handed
+ * out from 0x50-0xEF (not 0x80); the handler gets its context pointer.
+ * Returns the vector or -1 when none is left. */
+typedef void (*vec_handler_t)(void *ctx);
+int vector_alloc(vec_handler_t fn, void *ctx);
+void vector_set_ctx(int vector, void *ctx);
 uint64_t interrupt_spurious_count(void);
 uint64_t interrupt_unexpected_count(void);
 

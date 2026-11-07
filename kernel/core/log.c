@@ -2,6 +2,7 @@
 #include "drivers/serial.h"
 #include "graphics/console.h"
 #include "arch/x86_64/io.h"
+#include "core/pstore.h"
 #include "lib.h"
 
 static bool console_enabled;
@@ -29,7 +30,9 @@ static void log_release(uint64_t f)
 void klog_raw(const char *s)
 {
     uint64_t f = log_acquire();
-    serial_write(s, strlen(s));
+    size_t n = strlen(s);
+    serial_write(s, n);
+    pstore_log(s, n);
     if (console_enabled)
         console_write(s);
     log_release(f);

@@ -57,7 +57,7 @@ def char_keys(ch: str):
 
 class Guest:
     def __init__(self, image, memory="256M", firmware="uefi", name="guest", no_reboot=True, keep_dir=None,
-                 data_disk=None, network=None, smp=None):
+                 data_disk=None, network=None, smp=None, extra=None, boot_disk=True):
         self.image = Path(image)
         self.memory = memory
         self.firmware = firmware
@@ -72,13 +72,17 @@ class Guest:
         self.cursor = None  # last cursor position reported by the guest (test builds)
         self.data_disk = data_disk  # path to a raw image, kept across start/stop
         self.network = network
+        self.extra = list(extra or [])  # 0.8: extra QEMU arguments (devices)
+        self.boot_disk = boot_disk      # False: no IDE boot image (boot from a device in `extra`)
         # AURORA_TEST_SMP runs every suite with that many virtual CPUs.
         self.smp = smp if smp is not None else int(os.environ.get("AURORA_TEST_SMP", "1"))
 
     # ---- lifecycle -------------------------------------------------------
     def start(self):
-        img = self.tmp / "disk.img"
-        shutil.copyfile(self.image, img)  # never modify the built image
+        img = None
+        if self.boot_disk:
+            img = self.tmp / "disk.img"
+            shutil.copyfile(self.image, img)  # never modify the built image
         vars_copy = None
         if self.firmware == "uefi":
             _, tmpl = env.ovmf()
@@ -89,7 +93,8 @@ class Guest:
         cmd = env.qemu_command(img, vars_copy, memory=self.memory, firmware=self.firmware,
                                serial=f"file:{self.serial_path}", qmp=f"tcp:127.0.0.1:{port},server=on,wait=off",
                                display="none", no_reboot=self.no_reboot,
-                               data_disk=self.data_disk, network=self.network, smp=self.smp)
+                               data_disk=self.data_disk, network=self.network, smp=self.smp,
+                               extra=self.extra)
         self.cmdline = cmd
         self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, cwd=self.tmp)
         deadline = time.time() + 20

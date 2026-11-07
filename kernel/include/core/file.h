@@ -33,6 +33,7 @@ enum file_kind {
     FK_INPUT,   /* /dev/input (0.7) */
     FK_PTM,     /* pseudo-terminal master from /dev/ptmx (0.7) */
     FK_CONSOLE, /* /dev/console: writes go to the kernel log (0.7) */
+    FK_DEV8,    /* registered device node (0.8, core/devnode.h) */
 };
 
 struct pipe {
@@ -58,6 +59,9 @@ struct file {
     struct local_end *lend;        /* FK_LOCAL */
     struct local_listener *llisten;/* FK_LISTEN */
     uint32_t dir_index;
+    int dev8;     /* FK_DEV8: node index */
+    uint64_t pos; /* FK_DEV8: byte position */
+    void *dev8_priv; /* FK_DEV8: per-open state of the driver */
     uint64_t ino;
     char path[VFS_PATH_MAX + 1]; /* directory path (FK_DIR) / file path */
 };

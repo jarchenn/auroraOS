@@ -102,6 +102,27 @@ bool ioapic_route_isa(unsigned irq, bool masked)
     return false;
 }
 
+bool ioapic_route_gsi(uint32_t gsi, uint8_t vector, bool level, bool active_low)
+{
+    if (!active)
+        return false;
+    for (int i = 0; i < nioapic; i++) {
+        struct ioapic *io = &ioapics[i];
+        if (gsi < io->gsi_base || gsi >= io->gsi_base + io->count)
+            continue;
+        uint32_t pin = gsi - io->gsi_base;
+        uint32_t lo = vector | (active_low ? 1u << 13 : 0) | (level ? 1u << 15 : 0);
+        uint64_t f = irq_save();
+        ioapic_write(io, 0x10 + 2 * pin + 1, bsp_apic_id << 24);
+        ioapic_write(io, 0x10 + 2 * pin, lo);
+        irq_restore(f);
+        return true;
+    }
+    return false;
+}
+
+uint32_t apic_bsp_id(void) { return bsp_apic_id; }
+
 bool apic_init(void)
 {
     const struct acpi_info *a = acpi_info();

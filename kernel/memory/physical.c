@@ -216,6 +216,20 @@ void pmm_init(void)
          (unsigned long long)(g_pmm.free_pages * PAGE_SIZE >> 20), bytes / 1024, (unsigned long long)home);
 }
 
+bool pmm_claim_range(phys_addr_t pa, size_t pages)
+{
+    uint64_t f = spin_lock_irqsave(&pmm_lock);
+    bool ok = !(pa & (PAGE_SIZE - 1)) && pa / PAGE_SIZE + pages <= g_pmm.page_count;
+    for (size_t i = 0; ok && i < pages; i++)
+        ok = !bit_get(&g_pmm, pa / PAGE_SIZE + i);
+    for (size_t i = 0; ok && i < pages; i++)
+        bit_set(&g_pmm, pa / PAGE_SIZE + i);
+    if (ok)
+        g_pmm.free_pages -= pages;
+    spin_unlock_irqrestore(&pmm_lock, f);
+    return ok;
+}
+
 phys_addr_t pmm_alloc_page(void)
 {
     uint64_t f = spin_lock_irqsave(&pmm_lock);

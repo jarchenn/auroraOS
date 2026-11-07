@@ -1,0 +1,16 @@
+#ifndef AURORA_HPET_H
+#define AURORA_HPET_H
+#include "types.h"
+
+/* HPET + TSC calibration (0.8i). */
+void hpet_init(void); /* after acpi_init and the PIT */
+bool hpet_present(void);
+uint64_t hpet_period_fs(void);
+uint64_t hpet_ns(void);
+uint64_t tsc_frequency(void);
+bool tsc_is_invariant(void);
+/* TSC-based if invariant, else HPET (else PIT). */
+uint64_t time_ns_fine(void);
+void time_crosscheck(uint32_t ms, uint64_t *pit_us, uint64_t *hpet_us, uint64_t *tsc_us);
+
+#endif

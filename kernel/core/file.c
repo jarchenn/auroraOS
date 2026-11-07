@@ -14,6 +14,7 @@
 #include "drivers/input_dev.h"
 #include "memory/uvm.h"
 #include "kalloc.h"
+#include "core/devnode.h"
 #include "lib.h"
 
 #define IO_CHUNK 4096
@@ -81,6 +82,9 @@ void file_put(struct file *f)
         break;
     case FK_INPUT:
         input_dev_close(f);
+        break;
+    case FK_DEV8:
+        dev8_close(f);
         break;
     default:
         break;
@@ -158,6 +162,12 @@ static const struct { const char *path; uint8_t kind; uint32_t ino; } devices[] 
 
 bool file_is_device_path(const char *path, struct aurora_stat *st)
 {
+    int d8 = dev8_find(path);
+    if (d8 >= 0) {
+        if (st)
+            dev8_stat(d8, NULL, st);
+        return true;
+    }
     for (size_t i = 0; i < ARRAY_LEN(devices); i++) {
         if (!strcmp(path, devices[i].path)) {
             if (st) {
@@ -177,6 +187,9 @@ bool file_is_device_path(const char *path, struct aurora_stat *st)
 
 struct file *file_open_device(struct process *p, const char *path, uint32_t flags, int *err)
 {
+    int d8 = dev8_find(path);
+    if (d8 >= 0)
+        return dev8_open(p, d8, flags, err);
     for (size_t i = 0; i < ARRAY_LEN(devices); i++) {
         if (strcmp(path, devices[i].path))
             continue;
@@ -371,6 +384,7 @@ long file_read(struct process *p, struct file *f, uint64_t ubuf, uint64_t len)
     case FK_PTM: return ptm_read(p, f, ubuf, len);
     case FK_LOCAL: return local_recv(p, f, ubuf, len, 0, NULL, NULL, false);
     case FK_INPUT: return input_dev_read(p, f, ubuf, len);
+    case FK_DEV8: return dev8_read(p, f, ubuf, len);
     default: return AE_BADF;
     }
 }
@@ -414,6 +428,7 @@ long file_write(struct process *p, struct file *f, uint64_t ubuf, uint64_t len)
         return (long)len;
     }
     case FK_LOCAL: return local_send(p, f, ubuf, len, NULL, 0, false);
+    case FK_DEV8: return dev8_write(p, f, ubuf, len);
     default: return AE_BADF;
     }
 }
@@ -428,6 +443,8 @@ long file_lseek(struct file *f, int64_t off, int whence)
     }
     if (f->kind == FK_NULL || f->kind == FK_ZERO || f->kind == FK_RANDOM)
         return 0;
+    if (f->kind == FK_DEV8)
+        return dev8_lseek(f, off, whence);
     if (f->kind != FK_VFS)
         return AE_SPIPE;
     struct vfs_stat st;
@@ -481,6 +498,9 @@ int file_stat(struct file *f, struct aurora_stat *st)
         stat_from_vfs(&v, st);
         return 0;
     }
+    case FK_DEV8:
+        dev8_stat(f->dev8, f, st);
+        return 0;
     default:
         memset(st, 0, sizeof *st);
         st->dev = 2;
@@ -563,6 +583,8 @@ long file_ioctl(struct process *p, struct file *f, uint64_t req, uint64_t arg)
         return display_ioctl(p, f, req, arg);
     if (f->kind == FK_INPUT)
         return input_dev_ioctl(p, f, req, arg);
+    if (f->kind == FK_DEV8)
+        return dev8_ioctl(p, f, req, arg);
     if (req == AURORA_FIONREAD && (f->kind == FK_PIPE_R)) {
         int32_t n = (int32_t)(f->pipe->w - f->pipe->r);
         return copy_to_user(p, arg, &n, sizeof n);
@@ -604,6 +626,9 @@ int file_poll(struct file *f, int events)
         break;
     case FK_INPUT:
         r = input_dev_poll(f, events);
+        break;
+    case FK_DEV8:
+        r = dev8_poll(f, events);
         break;
     case FK_SOCKET: {
         int s = sock_poll(f->handle);

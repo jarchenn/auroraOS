@@ -197,6 +197,7 @@ enum aurora_syscall {
 #define AURORA_S_IFREG 0100000
 #define AURORA_S_IFIFO 0010000
 #define AURORA_S_IFSOCK 0140000
+#define AURORA_S_IFBLK 0060000 /* 0.8 */
 
 #define AURORA_R_OK 4
 #define AURORA_W_OK 2
@@ -567,6 +568,35 @@ struct aurora_buf {
 #define AURORA_AT_UID 11
 #define AURORA_AT_GID 13
 #define AURORA_AT_RANDOM 25
+
+/* ---- 0.8: hardware device nodes ------------------------------------------ */
+/* /dev/disk/<name> (root only): raw sectors at byte offsets that are
+ * multiples of 512. */
+#define AURORA_BLK_GETINFO 0x4201 /* (struct aurora_blkinfo *) */
+#define AURORA_BLK_FLUSH 0x4202
+#define AURORA_BLK_RESCAN 0x4203  /* re-read the partition table */
+struct aurora_blkinfo {
+    char name[16];
+    char model[48];
+    uint64_t sectors;     /* 512-byte sectors */
+    uint32_t sector_size; /* always 512 */
+    uint32_t flags;       /* 1 read-only, 2 removable, 4 partition, 8 boot medium */
+    char parent[16];      /* partitions: the whole disk */
+    uint64_t first_lba;   /* partitions: start on the parent */
+    uint8_t type_guid[16];
+    uint8_t part_guid[16];
+};
+/* /dev/audio: signed 16-bit little-endian stereo PCM at 48 kHz. Writes
+ * block while the device buffer is full. */
+#define AURORA_AUDIO_GETINFO 0x4101 /* (struct aurora_audioinfo *) */
+#define AURORA_AUDIO_DRAIN 0x4102   /* wait until everything written has played */
+struct aurora_audioinfo {
+    uint32_t rate, channels, bits;
+    uint32_t buffer_bytes;
+    uint64_t written, played;   /* bytes */
+    uint64_t underruns, interrupts;
+    char codec[48];
+};
 
 /* User address space layout */
 #define AURORA_USER_BASE 0x0000000000400000ull   /* lowest loadable address */

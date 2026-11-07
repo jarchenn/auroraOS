@@ -29,6 +29,9 @@ bool lapic_send_sipi(uint32_t dest, uint8_t page);
 void lapic_broadcast_ipi(uint8_t vector); /* all CPUs except self */
 /* Routes an ISA IRQ (0-15) through the IOAPIC to the boot CPU. */
 bool ioapic_route_isa(unsigned irq, bool masked);
+/* 0.8d: routes a GSI to `vector` on the boot CPU (PCI INTx fallback). */
+bool ioapic_route_gsi(uint32_t gsi, uint8_t vector, bool level, bool active_low);
+uint32_t apic_bsp_id(void);
 uint32_t apic_timer_initial_count(void);
 void apic_timer_tick(void); /* LAPIC timer vector handler */
 

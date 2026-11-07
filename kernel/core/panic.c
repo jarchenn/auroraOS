@@ -8,6 +8,7 @@
 #include "graphics/console.h"
 #include "drivers/apic.h"
 #include "arch/percpu.h"
+#include "core/pstore.h"
 #include "lib.h"
 
 static volatile int panicking;
@@ -17,6 +18,7 @@ static void out(const char *s)
 {
     serial_write(s, strlen(s));
     console_write(s);
+    pstore_panic_append(s);
 }
 
 static void outf(const char *fmt, ...)
@@ -55,6 +57,7 @@ static bool enter_panic(void)
     klog_force_unlock();
     klog_set_console(false);
     console_begin_panic();
+    pstore_panic_begin();
     return true;
 }
 

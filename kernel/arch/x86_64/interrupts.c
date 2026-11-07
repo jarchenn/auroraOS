@@ -12,6 +12,7 @@
 
 static irq_handler_t irq_handlers[16];
 static irq_handler_t vector_handlers[256];
+static struct { vec_handler_t fn; void *ctx; } dyn_handlers[256];
 static uint64_t spurious_count;
 static uint64_t unexpected_count;
 
@@ -25,6 +26,31 @@ void vector_install(unsigned vector, irq_handler_t h)
 {
     if (vector >= 0x30 && vector < 0x100 && vector != SYSCALL_VECTOR)
         vector_handlers[vector] = h;
+}
+
+int vector_alloc(vec_handler_t fn, void *ctx)
+{
+    static volatile uint32_t lock;
+    uint64_t f = irq_save();
+    while (__atomic_exchange_n(&lock, 1, __ATOMIC_ACQUIRE))
+        cpu_pause();
+    int got = -1;
+    for (unsigned v = 0x50; v < 0xF0 && got < 0; v++) {
+        if (v == SYSCALL_VECTOR || dyn_handlers[v].fn || vector_handlers[v])
+            continue;
+        dyn_handlers[v].ctx = ctx;
+        __atomic_store_n(&dyn_handlers[v].fn, fn, __ATOMIC_RELEASE);
+        got = (int)v;
+    }
+    __atomic_store_n(&lock, 0, __ATOMIC_RELEASE);
+    irq_restore(f);
+    return got;
+}
+
+void vector_set_ctx(int vector, void *ctx)
+{
+    if (vector >= 0 && vector < 256)
+        __atomic_store_n(&dyn_handlers[vector].ctx, ctx, __ATOMIC_RELEASE);
 }
 
 void irq_enable(unsigned irq)
@@ -91,6 +117,9 @@ void interrupt_dispatch(struct interrupt_frame *f)
         return;
     } else if (vector_handlers[v]) {
         vector_handlers[v]();
+        lapic_eoi();
+    } else if (dyn_handlers[v].fn) {
+        dyn_handlers[v].fn(dyn_handlers[v].ctx);
         lapic_eoi();
     } else {
         unexpected_count++;

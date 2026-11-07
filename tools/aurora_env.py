@@ -84,8 +84,14 @@ def ovmf():
     vars_ = os.environ.get("AURORA_OVMF_VARS")
     if code and vars_:
         return code, vars_
-    qemu_bin = qemu()
+    # 0.8c: the pinned, hash-verified build from tools/fetch_deps.py comes
+    # first; AURORA_OVMF=qemu selects the firmware bundled with QEMU.
     candidates = []
+    if os.environ.get("AURORA_OVMF") != "qemu":
+        pinned = ROOT / "third_party" / "ovmf-edk2-stable202605-r1" / "x64"
+        if (pinned.parent / ".verified").exists():
+            candidates.append((pinned / "code.fd", pinned / "vars.fd"))
+    qemu_bin = qemu()
     if qemu_bin:
         qdir = Path(qemu_bin).resolve().parent
         candidates += [
@@ -115,8 +121,9 @@ def qemu_command(image, vars_copy, memory="256M", firmware="uefi", serial=None,
            "-cpu", "qemu64,+nx",
            "-smp", str(smp),
            "-m", memory,
-           "-vga", "std",
-           "-drive", f"file={image},format=raw,if=ide,index=0,media=disk"]
+           "-vga", "std"]
+    if image:
+        cmd += ["-drive", f"file={image},format=raw,if=ide,index=0,media=disk"]
     if data_disk:
         # Persistent /home: a raw image on a legacy-capable virtio-blk device.
         cmd += ["-drive", f"file={data_disk},format=raw,if=none,id=data,cache=writeback",

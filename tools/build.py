@@ -32,7 +32,7 @@ import userland  # noqa: E402
 
 ROOT = env.ROOT
 BUILD = env.BUILD
-VERSION = "0.7.0"
+VERSION = "0.8.0"
 
 VARIANTS = {
     "release": [],
@@ -76,6 +76,7 @@ HOST_TEST_SOURCES = [
     "kernel/fs/pfs.c",
     "kernel/net/proto.c",
     "kernel/drivers/acpi_tables.c",
+    "kernel/fs/gpt.c",
 ]
 
 
