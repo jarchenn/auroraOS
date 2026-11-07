@@ -71,7 +71,9 @@ kills the largest non-init process instead of panicking.
 
 In test and fuzz builds the kernel heap runs in debug mode (redzone after
 each allocation, `0xBE` fresh / `0xDD` freed poison, a quarantine that
-detects writes to freed blocks, and double-free detection); most of the
+detects writes to freed blocks, and double-free detection; blocks over
+64 KiB keep their redzone but skip poison and quarantine, so the heap lock is
+never held for long); most of the
 kernel is compiled with a minimal UBSan runtime. See `docs/decisions.md`
 (D-0.9-1, D-0.9-3, D-0.9-4, D-0.9-5, D-0.9-10) and `docs/threat-model.md`.
 
