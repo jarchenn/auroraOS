@@ -78,10 +78,18 @@ Test artefacts (JSON results, serial logs, screenshots) go to
    `_PRT` (needs AML), ECAM, NVMe/AHCI error recovery, USB endpoint-halt
    recovery and hub-port hot-plug, RTL8168 if the machine has one.
 10. 0.9 (hardening) is being built separately.
+11. 1.0d/1.0g (branch `roadmap-1.0-release`): reproducible builds
+    (`make repro`), release artifacts (`make release`, `make release-test`,
+    docs/release.md; signing key outside the repo, public key in
+    `release/`), pinned Dockerfile (not run), CHANGELOG.md,
+    KNOWN-ISSUES.md, QEMU performance baseline (`make perf`, STATUS.md).
+    Open from it: the guest clock runs slow under TCG (lost PIT ticks), and
+    pipe wake-ups cost 12 context switches per round trip.
 
 ## Toolchain on the dev machine (installed with winget)
 
 LLVM 23.1.5, llvm-mingw 20261020, QEMU 11.1.0, Python 3.12.10, GNU make
-(ezwinports). On Windows, refresh PATH in a new shell, or call
+(ezwinports). Since 1.0d the build picks LLVM 23.1.5 even when
+llvm-mingw's clang 23.1.4 is first on `PATH` (D-1.0-3). On Windows, refresh PATH in a new shell, or call
 `C:\Program Files\LLVM\bin\clang.exe` directly; `tools/aurora_env.py`
 searches the standard install folders.

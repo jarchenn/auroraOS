@@ -19,6 +19,13 @@ post-1.0.
 - The interactive QEMU window (`make run`) is not exercised by automation.
 - Kernel stack guard pages are mapped, but no test triggers an overflow.
 
+### Found by the 1.0g baseline
+- The guest's `CLOCK_MONOTONIC` counts PIT interrupts and runs slow when
+  interrupts are lost: under QEMU TCG it advanced at 0.27x the host clock
+  during the benchmark runs. Timeouts and sleeps stretch accordingly.
+- A pipe ping-pong between two processes costs 12 kernel context switches
+  per round trip (1 per `sched_yield`), about 109 us per switch in QEMU.
+
 ### Limitations
 - Most kernel code runs under a big kernel lock (system calls, VFS, PFS,
   network stack, drivers); user page faults are resolved under it. No AML
