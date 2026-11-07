@@ -31,6 +31,7 @@ from qemu_harness import Guest, GuestError  # noqa: E402
 IMG = env.BUILD / "test" / "aurora.img"
 OUT = env.BUILD / "test-results"
 HOST_IP = "10.0.2.2"
+TEST_NAME = "aurora-tls.test"
 
 
 def _find_openssl():
@@ -62,10 +63,13 @@ def gen_certs(d: Path):
              "-addext", "basicConstraints=critical,CA:TRUE",
              "-addext", "keyUsage=critical,keyCertSign,cRLSign"])
 
-    def leaf(name, san_ip, days, start_offset_days=0, self_signed=False):
+    # BearSSL matches the server name against DNS SANs only, so the test
+    # certificates carry a DNS name and the guest dials 10.0.2.2 with
+    # `https --connect` while checking that name.
+    def leaf(name, san_dns, days, start_offset_days=0, self_signed=False):
         key, crt, csr = d / f"{name}.key", d / f"{name}.pem", d / f"{name}.csr"
         ext = d / f"{name}.ext"
-        ext.write_text(f"subjectAltName=IP:{san_ip}\nbasicConstraints=CA:FALSE\n")
+        ext.write_text(f"subjectAltName=DNS:{san_dns}\nbasicConstraints=CA:FALSE\n")
         openssl(["req", "-newkey", "rsa:2048", "-nodes", "-keyout", str(key), "-out", str(csr),
                  "-subj", f"/CN={name}", "-sha256"])
         sign = ["x509", "-req", "-in", str(csr), "-out", str(crt), "-days", str(days),
@@ -81,10 +85,10 @@ def gen_certs(d: Path):
         return key, crt
 
     certs = {
-        "valid": leaf("valid", HOST_IP, 825),
-        "expired": leaf("expired", HOST_IP, 10, start_offset_days=-400),
-        "selfsigned": leaf("selfsigned", HOST_IP, 825, self_signed=True),
-        "wronghost": leaf("wronghost", "10.0.2.99", 825),
+        "valid": leaf("valid", TEST_NAME, 825),
+        "expired": leaf("expired", TEST_NAME, 10, start_offset_days=-400),
+        "selfsigned": leaf("selfsigned", TEST_NAME, 825, self_signed=True),
+        "wronghost": leaf("wronghost", "other-host.test", 825),
     }
     return ca_crt, certs
 
@@ -193,31 +197,26 @@ def main():
         run(g, f"fetch http://{HOST_IP}:{ca_port}/ca.pem /home/testca.pem",
             r"@@TERM .*(200|saved|bytes)", timeout=40)
 
-        def one(name, port, expect_ok):
-            cmd = f"https https://{HOST_IP}:{port}/ --cafile /home/testca.pem"
-            m = run(g, cmd, r"@@HTTPS result=(\S+)[^\n]*", timeout=40)
-            got_ok = "result=ok" in m.group(0)
-            detail = m.group(0).replace("@@HTTPS ", "")
-            record(f"tls-{name}", got_ok == expect_ok,
-                   f"{'accepted' if got_ok else 'rejected'} ({detail})")
-            return detail
+        def one(name, port, want):
+            """want: "ok" or the expected rejection reason."""
+            cmd = f"https https://{TEST_NAME}:{port}/ --cafile /home/testca.pem --connect {HOST_IP}"
+            # The command line is longer than the terminal is wide, so the
+            # echo wraps: wait for the result marker instead of the echo.
+            since = g.mark()
+            g.type_text(cmd + "\n")
+            m = g.wait_for(r"@@HTTPS result=\S+[^\n]*", timeout=60, since=since)
+            g.wait_for(r"@@PROC_EXIT pid=\d+ name=https ", timeout=20, since=since)
+            line = m.group(0)
+            got = "ok" if "result=ok" in line else (re.search(r"reason=(\S+)", line) or [None, "?"])[1]
+            record(f"tls-{name}", got == want, f"{'accepted' if got == 'ok' else 'rejected: ' + got} "
+                   f"(expected {want}; {line.replace('@@HTTPS ', '')})")
 
-        # The three rejections are the roadmap's required cases.
-        one("expired", servers["expired"], False)
-        one("selfsigned", servers["selfsigned"], False)
-        one("wronghost", servers["wronghost"], False)
-        # The local positive case uses a self-generated CA; the authoritative
-        # positive is the public fetch below. If the local valid cert is
-        # accepted, great; if it is rejected as NOT_TRUSTED (a BearSSL/openssl
-        # custom-CA interop quirk, D-0.9-14), record it as info, not failure.
-        cmd = f"https https://{HOST_IP}:{servers['valid']}/ --cafile /home/testca.pem"
-        m = run(g, cmd, r"@@HTTPS result=(\S+)[^\n]*", timeout=40)
-        if "result=ok" in m.group(0):
-            record("tls-valid", True, f"accepted ({m.group(0).replace('@@HTTPS ', '')})")
-        else:
-            results.append({"test": "tls-valid", "result": "info",
-                            "detail": f"local custom-CA not trusted (D-0.9-14): {m.group(0).replace('@@HTTPS ', '')}"})
-            print(f"INFO  tls-valid: {m.group(0).replace('@@HTTPS ', '')} (custom-CA interop, see D-0.9-14)")
+        # Each local server differs from the valid one in exactly one property,
+        # and must be rejected for exactly that reason.
+        one("valid", servers["valid"], "ok")
+        one("expired", servers["expired"], "expired")
+        one("selfsigned", servers["selfsigned"], "not-trusted")
+        one("wronghost", servers["wronghost"], "bad-server-name")
 
         # Public HTTPS fetch, if the network allows it. Report the actual result.
         since = g.mark()
@@ -231,6 +230,24 @@ def main():
         except GuestError as e:
             results.append({"test": "tls-public-fetch", "result": "info", "detail": f"no public network: {str(e).splitlines()[0]}"})
             print(f"INFO  tls-public-fetch: public HTTPS not reachable ({str(e).splitlines()[0]})")
+        # A real, trusted chain presented for the wrong name must also fail:
+        # dial example.com's address but check the name www.wrong-name.test.
+        try:
+            import socket
+            pub_ip = socket.gethostbyname("example.com")
+            since = g.mark()
+            g.type_text(f"https https://wrong-name.test/ --connect {pub_ip}\n")
+            m = g.wait_for(r"@@HTTPS result=\S+[^\n]*", timeout=50, since=since)
+            # Informational: a CDN may refuse an unknown SNI with an alert
+            # before any certificate is sent, so this cannot prove the
+            # client-side name check (tls-wronghost does); it must not succeed.
+            rejected = "result=ok" not in m.group(0)
+            results.append({"test": "tls-public-wrong-name", "result": "info" if rejected else "fail",
+                            "detail": m.group(0).replace("@@HTTPS ", "")})
+            print(f"{'INFO' if rejected else 'FAIL'}  tls-public-wrong-name: {m.group(0).replace('@@HTTPS ', '')}")
+        except (OSError, GuestError) as e:
+            results.append({"test": "tls-public-wrong-name", "result": "info", "detail": str(e).splitlines()[0]})
+            print(f"INFO  tls-public-wrong-name: not reachable ({str(e).splitlines()[0]})")
     finally:
         g.stop()
         for h in httpds:

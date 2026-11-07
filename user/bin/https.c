@@ -2,12 +2,14 @@
  * server's certificate chain and hostname against a CA bundle before
  * sending the request.
  *
- *   https <url> [save-to-file] [--cafile path] [--insecure]
+ *   https <url> [save-to-file] [--cafile path] [--connect ip]
  *
  * The CA bundle defaults to /system/etc/cacert.pem (shipped in the image,
- * updatable by replacing that file). --insecure skips validation and is for
- * diagnostics only; it prints a warning. On any validation failure the
- * connection is refused and the X.509 error is reported.
+ * updatable by replacing that file). There is no option to skip validation.
+ * --connect dials the given address while the URL's host remains the name
+ * the certificate must match (used by the tests). On any validation failure
+ * the connection is refused and the reason (expired, not-trusted,
+ * bad-server-name) is reported.
  *
  * Trust anchors are built at run time from the PEM bundle with BearSSL's
  * X.509 decoder (the approach BearSSL's own brssl tool uses). */
@@ -195,20 +197,19 @@ static unsigned char iobuf[BR_SSL_BUFSIZE_BIDI];
 int main(int argc, char **argv)
 {
     setvbuf(stdout, NULL, _IOLBF, 0);
-    const char *url = NULL, *savefile = NULL, *cafile = "/system/etc/cacert.pem";
-    int insecure = 0;
+    const char *url = NULL, *savefile = NULL, *cafile = "/system/etc/cacert.pem", *connect_ip = NULL;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--cafile") && i + 1 < argc)
             cafile = argv[++i];
-        else if (!strcmp(argv[i], "--insecure"))
-            insecure = 1;
+        else if (!strcmp(argv[i], "--connect") && i + 1 < argc)
+            connect_ip = argv[++i]; /* dial this address; the URL's host is still the name checked */
         else if (!url)
             url = argv[i];
         else
             savefile = argv[i];
     }
     if (!url || strncmp(url, "https://", 8) != 0) {
-        printf("usage: https https://host[:port]/path [file] [--cafile path] [--insecure]\n");
+        printf("usage: https https://host[:port]/path [file] [--cafile path] [--connect ip]\n");
         return 2;
     }
     char host[128], path[256];
@@ -229,15 +230,13 @@ int main(int argc, char **argv)
         port = (uint16_t)atol(colon + 1);
     }
 
-    if (!insecure && load_ca(cafile) == 0) {
+    if (load_ca(cafile) == 0) {
         printf("https: no trust anchors loaded from %s\n", cafile);
         return 1;
     }
-    if (insecure)
-        printf("https: WARNING: --insecure, certificate not validated\n");
 
     uint32_t ip;
-    int r = aurora_resolve(host, &ip, 4000);
+    int r = aurora_resolve(connect_ip ? connect_ip : host, &ip, 4000);
     if (r) {
         printf("https: %s: %s\n", host, errno == ENOENT ? "name not found" : strerror(errno));
         return 1;
@@ -267,8 +266,12 @@ int main(int argc, char **argv)
                       path, host);
     if (br_sslio_write_all(&ioc, req, (size_t)rl) != 0 || br_sslio_flush(&ioc) != 0) {
         int e = br_ssl_engine_last_error(&sc.eng);
-        printf("@@HTTPS result=handshake-failed x509=%d ssl=%d host=%s\n",
-               e >= BR_ERR_X509_OK ? e - BR_ERR_X509_OK : -1, e, host);
+        const char *why = e == BR_ERR_X509_EXPIRED           ? "expired"
+                          : e == BR_ERR_X509_NOT_TRUSTED     ? "not-trusted"
+                          : e == BR_ERR_X509_BAD_SERVER_NAME ? "bad-server-name"
+                          : e >= BR_ERR_X509_OK              ? "x509-other"
+                                                             : "tls";
+        printf("@@HTTPS result=handshake-failed reason=%s ssl=%d host=%s\n", why, e, host);
         printf("https: handshake failed (error %d)\n", e);
         close(g_sock);
         return 1;

@@ -410,17 +410,19 @@ D-0.9-N so the two sets never collide.
 * **Why:** the roadmap's first choice set (BearSSL or Mbed TLS); BearSSL's
   size and allocation model fit Aurora.
 
-## D-0.9-14: local TLS positive case vs. a self-generated CA
+## D-0.9-14: TLS test certificates use DNS names; each case fails for one reason
 
-* **Choice:** the TLS test's three negative cases (expired, self-signed,
-  wrong-hostname) are the roadmap's required local assertions and all pass;
-  the authoritative positive is a public HTTPS fetch (example.com) that
-  exercises full chain building, signature verification, hostname and date
-  checks against the shipped CA bundle. A positive case against a locally
-  self-generated CA is reported as informational: BearSSL rejects that
-  specific hand-made anchor as not-trusted, an interop quirk between
-  BearSSL's trust-anchor matching and the openssl-generated test CA, not a
-  defect in Aurora's validation (the public fetch validates correctly).
-* **Why:** the security-meaningful claims - bad certificates are rejected,
-  real valid certificates are accepted - are both demonstrated; the local
-  positive would only restate the public one.
+* **Choice:** BearSSL checks the server name against DNS subjectAltNames only
+  (no IP-address SANs). The local test certificates therefore name
+  `aurora-tls.test` and the client dials the host with `https --connect
+  10.0.2.2` while still checking that name. Each server differs from the valid
+  one in one property and must be rejected for exactly that reason: expired
+  -> `expired`, self-signed -> `not-trusted`, other name ->
+  `bad-server-name`; the valid one is accepted. A public fetch
+  (example.com) checks the same path against the shipped CA bundle.
+* **History:** a first version used IP SANs; every local case (even the
+  valid one) then failed with `bad-server-name`, so the expired/self-signed
+  rejections did not test what they claimed. That was a test bug, found by
+  reporting BearSSL's error by name instead of a raw number, and is fixed.
+* **Why:** a negative TLS test is only evidence if it fails for the intended
+  reason.
