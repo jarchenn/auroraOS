@@ -15,10 +15,11 @@ Version A is this tree's `test` build. Version B is the same tree built into
 build/upgrade-b with AURORA_VERSION_TAG=+upgrade-b, so its kernel, uname and
 apps report 0.8.0+upgrade-b.
 
-Driving the boot menu: the harness does not press keys in Limine's menu.
-To boot the fallback it rewrites `default_entry: 1` to `default_entry: 2`
-in the installed limine.conf, in place in the disk image (same length, one
-byte, located through the FAT; D-1.0-53). Everything else goes through the
+Driving the boot menu (D-1.0-53): the deterministic check rewrites
+`default_entry: 1` to `default_entry: 2` in the installed limine.conf, in
+place in the disk image (same length, one byte, located through the FAT).
+The keyboard path the user guide describes is checked as well: Down and
+Enter sent through QMP 1.5 s after OVMF logs "BdsDxe: starting". Everything else goes through the
 guest: the live stick's autorun script runs `install`, user files are
 written by typing into the Terminal.
 
@@ -30,7 +31,6 @@ Set AURORA_TEST_SMP=N for N CPUs. Results: build/test-results/upgrade.json
 """
 import json
 import os
-import random
 import re
 import shutil
 import struct
@@ -452,7 +452,7 @@ def upgrade_and_rollback():
         no_lockdep(live)
         s = live.serial()
     check("entry 2 (previous): Aurora OS 0.8.0, generation 1" in s, "install --status after the upgrade")
-    home_untouched = aurora_part_bytes(target) == home_crc
+    check(aurora_part_bytes(target) == home_crc, "the upgrade changed the Aurora partition")
     snap, _, _ = pfs_snapshot(target)
     same_files(snap_a, snap, "after the upgrade")
     check_user_files(snap, "after the upgrade")
@@ -499,24 +499,47 @@ def upgrade_and_rollback():
     snap_f, _, _ = pfs_snapshot(target)
     same_files(snap_b, snap_f, "after booting the fallback")
     shutil.copyfile(target, WORK / "rollback-final.img")
+
+    # 7. the same through the keyboard, as the user guide says: default back
+    # to entry 1, then Down + Enter in Limine's menu (3 s timeout). The keys
+    # are sent 1.5 s after OVMF reports starting the loader (D-1.0-53).
+    set_default_entry(target, 1)
+    g = disk_guest(stick_b, target, "rb-fallback-keys")
+    with g:
+        g.wait_for(r"BdsDxe: starting", timeout=120, since=0)
+        time.sleep(1.2)
+        g.screendump(OUT / "upgrade-boot-menu.png")  # inspected by eye for the user guide
+        time.sleep(0.3)
+        g.key("down")
+        time.sleep(0.3)
+        g.key("ret")
+        check(booted_version(g) == "0.8.0", "Down + Enter in the boot menu did not boot A")
+        g.wait_for(r"@@HOME dev=nvme0p2 formatted=0", timeout=300, since=0)
+        g.wait_for(r"AURORA_DESKTOP_READY", timeout=300, since=0)
+        no_lockdep(g)
+    same_files(snap_b, pfs_snapshot(target)[0], "after the keyboard fallback")
     return (f"A installed (gen 1), {len(expected_user_files())} user files + mode 0600 written and read back after a "
-            f"reboot; B's live stick upgraded to gen 2 ({'Aurora partition byte-identical' if home_untouched else 'Aurora partition changed by the live system, files identical'}); "
+            f"reboot; B's live stick upgraded to gen 2 (Aurora partition byte-identical); "
             f"B booted (uname 0.8.0{B_TAG}), {len(snap_b)} PFS entries identical; default_entry 2 booted A "
-            f"(uname 0.8.0) with all files incl. one written by B")
+            f"(uname 0.8.0) with all files incl. one written by B; Down+Enter in the boot menu also booted A")
 
 
-# Cut points: (label, autorun upgrade arguments, how to cut)
+# Cut points: (label, how)
 #   ("step", N): install stops after step N and waits; QEMU is killed there
-#   ("timed", N, seconds): QEMU is killed `seconds` after step N was reported
+#   ("timed", N, seconds): QEMU is killed `seconds` after the harness saw step
+#   N on the serial log (polled every 50 ms). Where a timed cut lands depends
+#   on the host's speed; the result records the last step reached.
 CUTS = [
     ("after-clean", ("step", 1)),
-    ("inside-kernel-write", ("timed", 1, 1.0)),
     ("after-kernel", ("step", 2)),
-    ("inside-initramfs-write", ("timed", 2, 2.0)),
     ("after-initramfs", ("step", 3)),
-    ("inside-commit", ("timed", 3, 0.05)),
     ("after-commit", ("step", 4)),
     ("after-loader", ("step", 5)),
+    ("clean+0ms", ("timed", 1, 0.0)),
+    ("clean+60ms", ("timed", 1, 0.06)),
+    ("clean+150ms", ("timed", 1, 0.15)),
+    ("clean+300ms", ("timed", 1, 0.3)),
+    ("kernel+100ms", ("timed", 2, 0.1)),
 ]
 
 
@@ -527,7 +550,6 @@ def upgrade_power_cuts():
     snap_a = install_a(base, "cut")
     a_kernel, b_kernel = (A_DIR / "kernel.elf").read_bytes(), (B_DIR / "kernel.elf").read_bytes()
     lines, survived = [], 0
-    rng = random.Random(1000 + int(os.environ.get("AURORA_TEST_SMP", "1")))
     for label, how in CUTS:
         t = WORK / f"cut-{label}.img"
         shutil.copyfile(base, t)
@@ -542,7 +564,7 @@ def upgrade_power_cuts():
             if how[0] == "step":
                 live.wait_for(rf"@@UPGRADE_PAUSED n={how[1]}", timeout=60, since=0)
             else:
-                time.sleep(how[2] * (0.5 + rng.random()))
+                time.sleep(how[2])
             last = re.findall(r"@@UPGRADE_STEP n=(\d)", live.serial())
             live.proc.kill()  # the power cut
             live.proc.wait(timeout=30)

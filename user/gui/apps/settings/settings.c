@@ -102,7 +102,7 @@ static void render_about(struct surface *s)
     draw_round_rect(s, rect_make(20, y - 4, s->w - 40, 60), 6, t->warning_bg, 255, 0xF);
     app_draw_wrapped(s, FONT_UI, 30, y + 2, s->w - 60, 17,
                      "Software rendering only, one monitor, Latin text without shaping. "
-                     "No audio or USB. Tested only in QEMU.",
+                     "No GPU acceleration. Tested only in QEMU, not on real hardware.",
                      t->warning_text);
 }
 

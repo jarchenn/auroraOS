@@ -36,7 +36,7 @@ contiguous DMA memory. Requests are polled with a 5-second timeout. On a
 timeout or device error, the disk is taken offline and later writes return
 `EIO`; nothing hangs. Every commit ends with a FLUSH request.
 
-## PFS v1 on-disk format (`fs/pfs.c`, portable)
+## PFS on-disk format (`fs/pfs.c`, portable)
 
 4 KiB blocks. Blocks 0 and 1 are two superblock slots, each CRC-protected and
 carrying a generation number. Everything else is the data area. A catalog
@@ -67,6 +67,25 @@ Tests:
   Notes save, and 4 hard kills (QEMU process killed) during a stress loop.
   After each kill every file is either the old or the new version, never a
   mix.
+
+### Format version (1.0e)
+
+The superblock's version field (offset 8) is the format version
+(`PFS_VERSION`, D-1.0-52):
+
+| Version | Written by | Catalog |
+|---|---|---|
+| 1 | 0.3-0.8 | per-entry mode/owner/mtime only when flagged (0.6 and later set the flag) |
+| 2 | 1.0 | the same layout; every entry carries metadata |
+
+A version-1 disk mounts, and the VFS commits once right after mounting it,
+so it is version 2 from then on (`vfs: PFS format version 1 migrated to 2`
+in the log; files keep their extents). A disk whose superblock, in either
+slot, has a valid CRC and a version above `PFS_VERSION` is refused with
+`PFS_E_VERSION` and left untouched: not mounted, not formatted, not
+written. Tests: host `pfs` `format_versions` (a hand-built 0.3-era disk, a
+0.6-era disk, newer versions in each slot, no write); guest
+`upgrade_test.py pfs-v1-migration`.
 
 Limits: 512 entries, 64 KiB per file, paths ≤ 255 bytes, disk ≥ 64 blocks.
 The whole catalog is rewritten on each commit, so a commit costs O(number of

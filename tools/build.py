@@ -523,7 +523,7 @@ def cmd_dist(args):
     print(f"wrote {rel(out)} ({out.stat().st_size // 1024} KiB)")
 
 
-HELP = """Aurora OS 0.1 - make targets
+HELP = """Aurora OS - make targets
   make              build the bootable release image (build/aurora.img)
   make run          interactive QEMU (UEFI/OVMF); MEM=512M changes guest RAM
   make run-bios     interactive QEMU with SeaBIOS
