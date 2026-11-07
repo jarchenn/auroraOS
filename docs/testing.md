@@ -163,3 +163,37 @@ Results: `build/test-results/hardware.json`.
 Linux/Docker builds (not executed), real hardware (0.8: every driver ran only on QEMU models), kernel stack-overflow
 guard page (mapped but not deliberately triggered), and the right mouse
 button (not used by any app).
+
+## 10. Desktop and media (1.6): `make media`
+
+`tools/media_test.py` runs the 1.6 acceptance tests. One desktop guest
+(512 MiB) runs: golden screenshots of the Arabic/Hebrew and the Japanese
+sample lines in Settings > Language (`tests/golden/text-arabic.png`,
+`text-japanese.png`, same tolerance as 0.7); a CJK string typed through the
+kana input method into Notes and saved (`日本語 世界`, 16 bytes, CRC
+compared); a file dragged with the mouse from Files onto Notes, which opens
+it (CRC compared); each sample image opened in Images, with the guest's
+decode CRC equal to the host's and the pixels on screen equal to the
+reference; a keyboard-only run through Terminal, Files, Images, Notes (save
+and open dialogs), every Settings page, the menu bar, Welcome and window
+management that fails on any pointer event; the high-contrast theme
+measured on screen; the accessibility tree printed by `a11y`. Separate
+guests: two `play` streams at once, whose sum QEMU's wav capture must hold
+exactly; `record 2` from `/dev/audioin` on QEMU's `none` audio backend
+(frame count, duration, interrupts; the content is the backend's silence:
+QEMU here has no file-backed audio input); `-vga none` with a two-output
+virtio-gpu, both heads captured with `screendump head=N`; a 128 MiB guest
+using the CJK font, HarfBuzz and the input method. Host-side: the PNG/JPEG
+decoder against the pixels `tools/mediagen.py` encoded (PNG exact, JPEG
+within 16 per channel and 2 on average), and a replay of the fuzz seeds.
+
+Host unit tests added in 1.6: `bidi` (Unicode 17.0.0 BidiCharacterTest.txt,
+91,707 lines), `image` (PNG exact, JPEG tolerance, limits, truncation and
+corruption), `ime` (romaji, dictionary conversion, editing keys),
+`fontcheck` (every glyph of the shipped fonts accepted; damaged copies
+refused).
+
+Fuzzing: `python tools/media_fuzz.py run --seconds N` builds `png`, `jpeg`
+and `otfont` with libFuzzer (LLVM clang on Windows; otherwise 0.9's
+deterministic driver) and ASan/UBSan, from generated seeds; `ci` replays
+the seeds and any regression corpus in `tools/fuzz/corpus/`.

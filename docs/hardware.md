@@ -90,3 +90,10 @@ and small disks. It was run only on QEMU disk images.
 counters (NVMe commands per queue, interrupts per vector, PRP-list
 commands, AHCI commands, e1000e frames, HDA position, xHCI events, USB
 devices, HID reports, mass-storage commands, block statistics).
+
+## 1.6 additions (QEMU only)
+
+| Feature | Where | Notes |
+|---|---|---|
+| virtio-gpu 2D | `kernel/drivers/virtio_gpu.c` | modern virtio-pci transport (capabilities in configuration space), control queue polled with a 1 s timeout, one host resource per scan-out backed by guest memory; `/dev/display` uses it when present (D-1.6-8). Tested with `-vga none -device virtio-gpu-pci,max_outputs=2` (`make media`, `multi-display`) |
+| HDA capture | `kernel/drivers/hda.c` | path from an ADC to a line-in/microphone pin, first input stream descriptor, `/dev/audioin`; tested only against QEMU's `none` backend (silence), D-1.6-7 |

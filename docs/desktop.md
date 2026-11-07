@@ -122,8 +122,102 @@ name field for Save and an overwrite confirmation.
 
 ## Limits
 
-* Software rendering only; one monitor; no integer 2x scaling.
-* Latin text: no shaping, no right-to-left, no input method yet (text
-  events are where one would plug in).
+* Software rendering only; no integer 2x scaling.
 * At most 24 connected apps and 32 windows; apps are single-instance.
 * Dialogs are sheets inside the app window, not separate windows.
+* (0.7: one monitor, Latin text only, no input method; see 1.6 below.)
+
+## 1.6: desktop and media
+
+### Text
+
+`user/gui/common/text.c` has two paths (D-1.6-2). Text without
+right-to-left, joining, Indic, Thai or combining characters is drawn as in
+0.7. Other text is laid out by the "complex text" section: UTF-8 is
+decoded, bidi levels are resolved and the line reordered
+(`user/gui/common/bidi.c`, UAX #9, D-1.6-4), the logical text is split
+into runs of one level and one face, each run is shaped by HarfBuzz
+(`hb_shape`, direction from the level, script guessed per run, the whole
+string as context), and the runs are placed in visual order. Measuring,
+caret placement (`text_offset`) and hit-testing (`text_index_at`) use
+that layout, so the toolkit's text field edits Arabic and Hebrew; Notes'
+monospaced grid draws a row with such text shaped as one run, while its
+caret moves logically. A code point the font lacks comes from DejaVu
+Sans, then from Noto Sans CJK JP (`/system/fonts/NotoSansCJKjp-Aurora.otf`,
+subset at build time, D-1.6-3), scaled to the primary face's em; in the
+monospaced face a wide character takes two cells (`text_cp_cells`).
+`user/gui/common/fontcheck.c` validates a font before stb_truetype reads
+it and each glyph before it is rasterized (D-1.6-12).
+
+### Input method
+
+Ctrl+Space turns the selected input method on and off (menu bar badge:
+"A" off, "あ" on). The engine sits in the display server (`ime.c`,
+`ime_kana.c`, D-1.6-5): letters become hiragana as they are typed, Space
+converts the composition (dictionary words, then hiragana and katakana;
+Space, Up/Down or a digit choose), Enter commits, Escape steps back,
+Backspace edits. The composition window is drawn at the caret the
+focused window reported (C_TEXT_CURSOR). Settings > Language selects the
+engine (Direct or Japanese); the choice is saved in `/home/.display.conf`.
+
+### Drag and drop
+
+Drag a row in Files 6 px with the button down: the server shows the file
+name at the pointer; releasing over a window delivers S_DROP to it
+(D-1.6-6). Notes opens a dropped file (`text/uri-list`) or inserts
+dropped text; Images opens a dropped image.
+
+### Images
+
+`/system/bin/viewer` (Images, Ctrl+5) shows PNG and JPEG files
+(`user/gui/common/image.c`, stb_image 2.30 behind limits, D-1.6-11):
+Left/Right go to the previous/next image of the folder, 1 shows actual
+size, 0 fits, + and - zoom, Shift+arrows pan, Ctrl+O opens the file
+dialog. Files and the Terminal's `open` send images there. Transparent
+pixels are shown over flat grey.
+
+### Several displays
+
+With a virtio-gpu (`-vga none -device virtio-gpu-pci,max_outputs=2`) the
+kernel drives its scan-outs (`kernel/drivers/virtio_gpu.c`, D-1.6-8) and
+`/dev/display` presents the outputs side by side as one screen
+(AURORA_DISP_OUTPUTS lists them). The menu bar, dock and the default
+window area are on output 0; Ctrl+Alt+Left/Right moves the focused window
+to another output; maximizing fills the window's output. Without a VGA
+device there is no boot framebuffer, so the kernel console is on the
+serial port only in that configuration.
+
+### Keyboard and accessibility
+
+Every core app works without a mouse (D-1.6-10): F10 opens the menu bar
+(arrows, Enter, Escape); Ctrl+1..5 open or bring back Terminal, Files,
+Notes, Settings and Images (restoring minimized windows); Alt+Tab cycles;
+Ctrl+Alt+Up maximizes; Ctrl+W/M close and minimize. In the toolkit, Tab
+and Shift+Tab move the focus, Enter and Space activate buttons and open
+menu buttons, arrows move in lists and menus. Files: Tab between the list
+and Locations, Enter opens, Backspace goes up, F5 refreshes. Settings:
+Ctrl+PgUp/PgDn switch pages (Left/Right when no control uses them); on
+Appearance, Tab moves between the theme cards and Enter applies.
+
+The high-contrast theme (Settings > Appearance or > Accessibility, or
+`theme contrast`) is black, white and yellow with an opaque menu bar and
+dock and solid yellow focus rings. The protocol's theme byte carries the
+mode: 0 light, 1 dark, 2 high contrast.
+
+Accessibility tree (D-1.6-9): a client sends C_A11Y_QUERY; the server asks
+each window's app (S_A11Y_QUERY), which answers with nodes in pre-order
+(`struct a11y_node`: role, depth, state, rectangle, name, value); the
+toolkit describes its widgets (`tk_a11y`), apps their drawn controls, file
+dialogs themselves. `a11y` in the Terminal prints every window's tree
+(`a11y -f`: the focused window only).
+
+### Protocol additions (`gui/proto.h`, values appended)
+
+| Message | Purpose |
+|---|---|
+| C_TEXT_CURSOR (m_rect) | caret position, for the composition window |
+| C_DRAG_START (m_drag + data) / S_DROP (m_drop + data) / S_DRAG_END | drag and drop |
+| C_A11Y_QUERY / S_A11Y_QUERY / C_A11Y_TREE / S_A11Y_TREE | accessibility trees |
+| C_SET_IME (m_name) | select the input method |
+| m_settings: `ime`, `imes[4]`, `nimes`, `noutputs`; theme byte 0/1/2 | settings |
+

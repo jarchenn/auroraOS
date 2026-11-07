@@ -11,7 +11,7 @@ B := $(PYTHON) tools/build.py
 MEM ?= 256M
 SMP ?= 1
 
-.PHONY: all help deps run run-bios debug test smoke integration storage network smp stress posix desktop hardware soak check clean dist
+.PHONY: all help deps run run-bios debug test smoke integration storage network smp stress posix desktop hardware media fuzz-media soak check clean dist
 
 all:
 	$(B) build --variant release
@@ -69,6 +69,13 @@ desktop:
 hardware:
 	$(PYTHON) tools/build.py build --variant test
 	$(PYTHON) tools/hardware_test.py
+
+media:
+	$(PYTHON) tools/build.py build --variant test
+	$(PYTHON) tools/media_test.py
+
+fuzz-media:
+	$(PYTHON) tools/media_fuzz.py run --seconds 600
 
 soak:
 	$(B) build --variant test

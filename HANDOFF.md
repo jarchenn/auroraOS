@@ -17,6 +17,16 @@ and `third_party/` are ignored; `make deps` re-downloads and verifies
 Limine, newlib, Lua, DejaVu and stb_truetype (pinned digests in
 `tools/fetch_deps.py`).
 
+1.6 (desktop and media, branch `roadmap-1.6`, built on `integration` = 0.8)
+adds HarfBuzz shaping, bidi, CJK fonts, an input method, drag and drop,
+PNG/JPEG and an image viewer, audio capture and a mixing test, multiple
+displays through virtio-gpu, keyboard access everywhere, a high-contrast
+theme and an accessibility tree (STATUS.md "1.6", D-1.6-1..14,
+`docs/desktop.md`). `make deps` now also fetches HarfBuzz 15.0.0,
+stb_image 2.30, Noto Sans CJK JP and the Unicode 17 bidi data; the build
+needs libc++ headers (shipped with LLVM and llvm-mingw; `AURORA_LIBCXX`
+overrides the search).
+
 ## Reproduce everything
 
 ```bash
@@ -32,6 +42,9 @@ make stress              # 30-minute -smp 8 stress (0.5 acceptance)
 make posix               # 0.6 acceptance (10 scenarios incl. the Lua test suite)
 make desktop             # 0.7 acceptance (10 scenarios incl. golden screenshots)
 make hardware            # 0.8 drivers on QEMU models (12 scenarios; not real hardware)
+make media               # 1.6 acceptance (14 scenarios: goldens, IME, DnD, images, keyboard-only,
+                         #   contrast, a11y, mixing, capture, two displays, 128 MiB, fuzz replay)
+python tools/media_fuzz.py run --seconds 600   # 1.6 fuzz targets (png, jpeg, otfont)
 AURORA_TEST_NIC=e1000e make network   # any suite on the e1000e NIC model
 python tools/desktop_test.py --update-goldens   # regenerate tests/golden (inspect them!)
 python tools/aurora_cc.py prog.c -o prog   # cross-compile a program
@@ -46,9 +59,10 @@ Test artefacts (JSON results, serial logs, screenshots) go to
 ## Known gaps and next steps
 
 1. **Desktop architecture** (0.7, `docs/desktop.md`): software rendering,
-   one monitor, no 2x scaling, single-instance apps, dialogs as sheets,
-   Latin text without shaping, no input method. The display server is the
-   single owner of `/dev/display` and `/dev/input`.
+   no 2x scaling, single-instance apps, dialogs as sheets. The display
+   server is the single owner of `/dev/display` and `/dev/input`. Since 1.6:
+   shaping, bidi, CJK, an input method, several displays on virtio-gpu; not
+   yet: a screen reader, Chinese/Korean input, bidi caret movement in Notes.
 2. **Big kernel lock.** SMP works (1–16 CPUs), but system calls, the VFS,
    PFS, the network stack and the drivers run under the BKL.
    Next: per-subsystem locks (VFS first), and a per-address-space lock so

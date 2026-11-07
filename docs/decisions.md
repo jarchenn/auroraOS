@@ -399,3 +399,229 @@ the old one.
 * **Choice:** no RTL8168 driver. QEMU has no model of it, so a driver
   could not be run at all; the roadmap allows either e1000e or RTL8168.
 * **Why:** an untested driver would be a claim without evidence.
+
+# 1.6: desktop and media
+
+## D-1.6-1: HarfBuzz as C++ with header-only libc++
+
+* **Choice:** HarfBuzz 15.0.0 (the release asset, SHA-256 as GitHub
+  publishes it) is compiled from its amalgamation `harfbuzz.cc` with the
+  same clang as the rest of user space, `-std=c++17 -fno-exceptions
+  -fno-rtti -fno-threadsafe-statics`, and `HB_TINY` (OpenType shaping with
+  the Arabic, Hebrew, Indic, Thai and USE shapers; no AAT, drawing, colour,
+  variations or thread safety). The C++ standard headers come from the
+  host LLVM's libc++ (`tools/aurora_env.py: libcxx_include`) with Aurora's
+  own `__config_site` (`user/gui/shape/cxx`: newlib, no threads, no
+  filesystem, no locales). No C++ runtime library is linked: the object
+  needs only C functions newlib already has (checked with `llvm-nm`).
+  Every desktop program links it (about 380 KiB each); the initramfs grows
+  from 4.4 to 6.7 MB compressed.
+* **Alternatives:** a small own Arabic joiner (no GSUB, so no ligatures
+  and no Indic); porting libc++ or libstdc++ as libraries (a large port
+  for no gain: HarfBuzz is designed to avoid the runtime); a shared
+  library (Aurora has no dynamic linking).
+* **Why:** the roadmap asks for a HarfBuzz port; header-only use keeps the
+  port to a configuration file.
+
+## D-1.6-2: two text paths
+
+* **Choice:** text without right-to-left, joining, Indic, Thai or
+  combining characters keeps the 0.7 path (stb_truetype glyphs by code
+  point, pair kerning); only other text is laid out with bidi and shaped
+  with HarfBuzz (`text.c`, "complex text"). Glyphs of both paths share the
+  cache (complex ones keyed by face and glyph id). Font fallback (a
+  missing code point comes from DejaVu Sans, then from the CJK face) works
+  on both paths; fallback glyphs are scaled to the primary face's em.
+* **Alternatives:** shape everything with HarfBuzz.
+* **Why:** HarfBuzz's GPOS kerning and positions differ slightly from the
+  0.7 path, which would change every golden image and the look of all
+  Latin text for no visible gain; Latin text also stays as fast as it was.
+  CJK needs no shaping, so it renders on the simple path with fallback
+  (and on the complex path when mixed with Arabic).
+
+## D-1.6-3: the CJK font, subset at build time
+
+* **Choice:** Noto Sans CJK JP (2.004, the region-subset OTF from the
+  noto-cjk repository at a pinned commit, SIL OFL 1.1), subset during the
+  build by HarfBuzz's own subsetter (`tools/host/cjksubset.c` against the
+  pinned `harfbuzz-subset.cc`) to CJK punctuation, kana, the full- and
+  half-width forms and every character of JIS X 0208 (6,355 kanji):
+  7,324 glyphs, 1.5 MB, `/system/fonts/NotoSansCJKjp-Aurora.otf`. A
+  process loads it only when it first needs a glyph the DejaVu faces lack.
+* **Alternatives:** the whole 4.5 MB font (a 128 MiB machine would carry
+  it in the initramfs and in every process that draws Japanese); loading
+  it from the data disk (no disk in many configurations); a smaller
+  TrueType font such as Droid Sans Fallback (Apache-2.0, but older and
+  without Japanese glyph forms).
+* **Why:** JIS X 0208 covers ordinary Japanese text and the kanji the
+  input method's dictionary produces; the 128 MiB boot and the
+  `lowmem-128M` test pass with it. Kanji outside JIS X 0208 and Hangul show
+  as missing glyphs (`.notdef`).
+
+## D-1.6-4: the bidi algorithm written from UAX #9
+
+* **Choice:** `user/gui/common/bidi.c`, rules P1-P3, X1-X10 (embeddings,
+  overrides, isolates to depth 125), W1-W7, N0 (bracket pairs with
+  canonical equivalents), N1-N2, I1-I2, L1-L2, with Bidi_Class, bracket and
+  mirroring tables generated from the pinned Unicode 17.0.0 data
+  (`tools/gen_unicode.py`). The host test runs Unicode's
+  BidiCharacterTest.txt: all 91,707 lines agree (levels, order and
+  paragraph level). The paragraph direction of UI text is automatic (first
+  strong character); right-to-left labels in Settings are right-aligned by
+  the caller (`text_is_rtl`). Mirrored glyphs come from HarfBuzz.
+* **Alternatives:** FriBidi (LGPL, awkward for static linking), SheenBidi
+  (Apache-2.0, another port to pin).
+* **Why:** the algorithm is specified exactly and has a complete
+  conformance test, so an own implementation can be shown correct.
+
+## D-1.6-5: the input method lives in the display server
+
+* **Choice:** `user/gui/server/ime.c` sits between the keymap and S_TEXT.
+  An engine (`struct ime_engine`) sees every key while it is on, keeps a
+  composition the server draws at the focused window's caret (apps report
+  it with C_TEXT_CURSOR; the toolkit field and Notes do), and commits text
+  as ordinary S_TEXT events, so apps need no change. Ctrl+Space turns the
+  selected engine on and off; Settings > Language selects it (persisted in
+  `/home/.display.conf`). One engine: `kana`, romaji to hiragana as you
+  type, Space converts the whole composition through a dictionary
+  (`/system/share/ime/kana.dict`, about 100 readings, original), then
+  hiragana and katakana; Space/arrows/digits choose, Enter commits, Escape
+  goes back.
+* **Alternatives:** an input-method library in each app (every app would
+  need it, and the composition would not follow focus); an input-method
+  process talking to the server (cleaner isolation, more protocol).
+* **Why:** the 0.7 protocol already separates keys from text "so an input
+  method can sit in between"; the server owns focus and the screen, which
+  is all an input method needs. A dictionary of this size converts single
+  words, not sentences (no segmentation).
+
+## D-1.6-6: drag and drop through the server, one payload
+
+* **Choice:** the app holding the pointer starts a drag with
+  C_DRAG_START (one MIME type, up to 4 KiB of data, a label). The server
+  takes the pointer (the source sees the button go up), draws the label
+  next to the cursor and on release sends S_DROP (content coordinates,
+  MIME type, data) to the window under the pointer, focuses it, and tells
+  the source with S_DRAG_END. Files drags `text/uri-list` (the path);
+  Notes opens a dropped file (after the unsaved-changes question) and
+  inserts dropped text; Images opens a dropped image.
+* **Alternatives:** an XDND-like negotiation (the target lists accepted
+  types, the source converts on demand).
+* **Why:** no app offers more than one type yet; the data is small and the
+  server already relays the clipboard the same way.
+
+## D-1.6-7: audio input as its own device; mixing unchanged
+
+* **Choice:** the HDA driver finds an input path (ADC back to a line-in,
+  microphone or any input pin), runs the first input stream descriptor
+  into a 64 KiB ring and offers it as `/dev/audioin` (root, one opener,
+  48 kHz 16-bit stereo, overruns counted); `record` writes a WAV. Capture
+  does not go through the mixer. The 0.8 mixer already sums any number of
+  clients with saturation; 1.6 adds the test that two simultaneous streams
+  arrive as their exact sum.
+* **Why:** one reader is all 1.6 needs. QEMU on this host has no
+  file-backed audio input (its `wav` backend only writes), so the
+  automated test captures from the `none` backend, which supplies silence
+  in real time: the test checks the frame count, the duration, the
+  interrupts and that the data is that silence, not a recorded signal.
+
+## D-1.6-8: several displays through virtio-gpu, spanned
+
+* **Choice:** a virtio-gpu 2D driver on the modern virtio-pci transport
+  (capabilities found in PCI configuration space; the 0.3 transport is
+  legacy-only). Commands are synchronous on the control queue with a 1 s
+  timeout; a timeout or error response takes the device offline. Each
+  scan-out gets a resource backed by guest memory in 256 KiB chunks;
+  presenting copies damaged pixels and sends TRANSFER_TO_HOST_2D and
+  RESOURCE_FLUSH per output. `/dev/display` uses virtio-gpu when present;
+  the outputs are placed left to right and the display server composes
+  their bounding box (new ioctl AURORA_DISP_OUTPUTS). The menu bar, dock
+  and work area are on output 0; windows can be anywhere; Ctrl+Alt+Left/
+  Right moves the focused window to another output and maximizing fills
+  the output the window is on. A head the host reports as disconnected
+  keeps 1024x768.
+* **Alternatives:** virtio-vga (VGA compatibility for the boot
+  framebuffer); -vga std plus a secondary virtio-gpu.
+* **Why:** the roadmap's configuration is `virtio-gpu` with
+  `max_outputs=2`. Without a VGA device the firmware gives no linear
+  framebuffer, so in that configuration the kernel console is on the
+  serial port only; the desktop does not need one.
+
+## D-1.6-9: accessibility tree on request
+
+* **Choice:** a client asks the server (C_A11Y_QUERY) for every window's
+  tree or the focused one's; the server forwards S_A11Y_QUERY to each
+  owning app, which answers with nodes in pre-order (role, depth, state,
+  rectangle, name, value), and relays the answers (S_A11Y_TREE), then an
+  end marker (after 2 s at most). The toolkit describes its widgets
+  (`tk_a11y`); apps add their own drawn controls; dialogs describe
+  themselves. `/system/bin/a11y` prints the trees.
+* **Alternatives:** apps publishing trees continuously to the server.
+* **Why:** nothing consumes the trees continuously yet (no screen reader);
+  a query costs nothing while nobody asks.
+
+## D-1.6-10: keyboard access and the high-contrast theme
+
+* **Choice:** every control reachable without a mouse: F10 opens the menu
+  bar (arrows, Enter, Escape); Ctrl+1..5 open or bring back the apps
+  (also restoring minimized windows); Ctrl+Alt+Up maximizes; toolkit menu
+  buttons take the focus and open with Enter/Space/arrows; Files moves
+  between list and Locations with Tab and opens images in Images;
+  Settings switches pages with Ctrl+PgUp/PgDn (and Left/Right when no
+  control uses them), lands on the first control of a page, and picks
+  theme cards with Tab and Enter. The high-contrast theme is a third
+  appearance mode (the protocol's theme byte: 0 light, 1 dark, 2 high
+  contrast): black, white and yellow, opaque menu bar and dock, a plain
+  black desktop, solid 2 px yellow focus rings.
+* **Why:** the roadmap's acceptance asks for every core app without a
+  mouse; the test drives all of them with keys only and fails on any
+  pointer event.
+
+## D-1.6-11: images through stb_image behind limits
+
+* **Choice:** stb_image 2.30 (pinned like stb_truetype) for PNG and JPEG
+  only, behind `image_decode`: at most 16 MiB of input and 16 Mpixels
+  (8192 per side), checked from the header before pixels are allocated.
+* **Alternatives:** libpng + libjpeg-turbo (two more ports and zlib); an
+  own decoder.
+* **Why:** one header, already the project's style for fonts; the limits
+  and the fuzz targets make up for its being written for trusted input.
+
+## D-1.6-12: a structural gate in front of stb_truetype
+
+* **Choice:** `user/gui/common/fontcheck.c` checks a font before
+  stb_truetype reads it (table directory, required tables and sizes,
+  hmtx coverage, every cmap subtable, loca/glyf consistency, every CFF
+  INDEX and DICT stb_truetype follows, FDSelect) and each glyph before it
+  is rasterized (glyf contours, flags and coordinates, composites at most
+  8 deep, only offset components). text.c refuses fonts and skips glyphs
+  that fail. The font fuzz target found the cases this covers within
+  seconds: stb_truetype sizes its CFF buffer at 512 MiB (so its own
+  checks do not hold), reads one point past a final one-point contour,
+  misparses point-matching composites, and takes the first of duplicate
+  tables.
+* **Why:** stb_truetype says it must not be given untrusted fonts. Aurora
+  loads fonts only from the read-only `/system/fonts`, but the gate keeps
+  that from being the only defence. (0.9 adds a smaller table-directory
+  check, `font_file_ok`, in the same place.)
+
+## D-1.6-13: fuzzing the new parsers the 0.9 way
+
+* **Choice:** three libFuzzer-style targets (`tools/fuzz/harness/
+  fuzz_png.c`, `fuzz_jpeg.c`, `fuzz_otfont.c`) and a runner,
+  `tools/media_fuzz.py`, that builds them with LLVM's libFuzzer when it is
+  available (otherwise against 0.9's deterministic driver, copied
+  unchanged) with ASan and UBSan. Seeds are generated from the sample
+  media and subsets of the shipped fonts; crashes are kept as regression
+  seeds in `tools/fuzz/corpus/<name>/`.
+* **Why:** 0.9's `tools/fuzz_build.py` is on another branch; a separate
+  runner with the same layout merges without conflicts and can later be
+  folded into it.
+
+## D-1.6-14: Settings grows
+
+* **Choice:** Settings has seven pages (Language and Accessibility are
+  new) and three theme cards, so its window is 640 px wide (was 560); the
+  0.7 golden image `settings-appearance.png` is regenerated for that.
+* **Why:** the pages need room; the golden image shows the same text
+  samples at the same sizes, now in the wider window.
