@@ -114,6 +114,15 @@ enum aurora_syscall {
     SYS_PROCLIST = 110,     /* (struct aurora_procs *) */
     SYS_TESTOP = 111,       /* (op, arg, void *out): test builds only (TLB shootdown test) */
     SYS_COUNT = 112,
+
+    /* 0.9: hardening (numbers from 140 on; see the 0.9 section below) */
+    SYS_GETRANDOM_EX = 140, /* (void *buf, uint64 len, flags AURORA_GRND_*) -> len */
+    SYS_KCOV = 141,         /* (op AURORA_KCOV_*, arg, void *out): coverage of the calling thread */
+    SYS_GETRLIMIT = 142,    /* (resource, struct aurora_rlimit *) */
+    SYS_SETRLIMIT = 143,    /* (resource, const struct aurora_rlimit *): raising needs root */
+    SYS_CLOCK_SETTIME = 144,/* (clock, const struct aurora_timespec *): REALTIME only, root */
+    SYS_HARDEN = 145,       /* (op AURORA_HARDEN_*, arg, void *out) */
+    SYS_COUNT_09 = 146,
 };
 
 /* errno values (negated in system call results). Identical to newlib. */
@@ -575,5 +584,105 @@ struct aurora_buf {
 #define AURORA_USER_STACK_TOP 0x00007fffffff0000ull
 #define AURORA_USER_STACK_SIZE (8u * 1024u * 1024u) /* reserved; pages appear on first touch */
 #define AURORA_ARG_MAX (128u * 1024u)               /* argv + envp strings */
+
+/* ---- 0.9: hardening ------------------------------------------------------- */
+
+/* ASLR (0.9b): position-independent executables (ET_DYN, linked at 0) are
+ * loaded at a random page-aligned base in [AURORA_PIE_BASE_MIN,
+ * AURORA_PIE_BASE_MIN + AURORA_PIE_SPAN); AT_BASE carries the load bias.
+ * The stack top, the heap start and the mmap search base are randomized
+ * per exec. */
+#define AURORA_AT_BASE 7
+#define AURORA_PIE_BASE_MIN 0x0000001000000000ull /* 64 GiB; images and the heap stay below AURORA_MMAP_BASE */
+#define AURORA_PIE_SPAN (1ull << 40)           /* 28 bits of page entropy */
+#define AURORA_STACK_RAND_SPAN (1ull << 34)    /* stack top moves down by up to 16 GiB */
+#define AURORA_MMAP_RAND_SPAN (1ull << 42)     /* mmap base moves up by up to 4 TiB */
+#define AURORA_BRK_RAND_SPAN (1ull << 30)      /* heap starts up to 1 GiB above the image */
+
+/* W^X (0.9b): PROT_WRITE|PROT_EXEC is refused with EACCES. MAP_JIT is the
+ * reserved opt-in for a future JIT; it is not implemented and is refused
+ * with ENOTSUP so programs cannot come to depend on writable code. */
+#define AURORA_MAP_JIT 0x800
+
+/* getrandom (0.9f): SYS_GETRANDOM and SYS_GETRANDOM_EX(flags = 0) block
+ * until the kernel CSPRNG has been seeded with 256 bits of estimated
+ * entropy, and never afterwards. */
+#define AURORA_GRND_NONBLOCK 1  /* -EAGAIN instead of blocking */
+#define AURORA_GRND_RANDOM 2    /* same pool; accepted for compatibility */
+
+/* Coverage (0.9d, fuzz builds): per-thread program counters of the kernel
+ * code a thread runs inside system calls. */
+#define AURORA_KCOV_ENABLE 1    /* (arg = capacity in PCs, <= 65536): reset and start */
+#define AURORA_KCOV_DISABLE 2
+#define AURORA_KCOV_READ 3      /* (arg = max PCs, out = uint64 pcs[]) -> PCs copied */
+#define AURORA_KCOV_AVAILABLE 4 /* -> 1 in coverage builds, 0 otherwise */
+
+/* Resource limits (0.9h). AURORA_RLIM_INFINITY = no limit. */
+#define AURORA_RLIMIT_AS 0      /* resident user memory of the process, bytes */
+#define AURORA_RLIMIT_NOFILE 1  /* descriptors */
+#define AURORA_RLIMIT_NPROC 2   /* processes of the same real uid */
+#define AURORA_RLIMIT_COUNT 3
+#define AURORA_RLIM_INFINITY (~0ull)
+struct aurora_rlimit {
+    uint64_t cur, max;
+};
+
+/* SYS_HARDEN operations. STATUS is available in every build; the self-test
+ * and diagnostic operations exist in test builds only (root). */
+#define AURORA_HARDEN_STATUS 0        /* (out = struct aurora_harden_status) */
+#define AURORA_HARDEN_SELFTEST 1      /* (arg = AURORA_HT_*, out = struct aurora_harden_result) */
+#define AURORA_HARDEN_RANDOM_UNSEED 2 /* forget the seed; hardware sources off (tests) */
+#define AURORA_HARDEN_WLOG_MARK 3     /* (arg = const char *text, NUL-terminated): write-log mark */
+#define AURORA_HARDEN_OOM_STATS 4     /* (out = struct aurora_oom_stats) */
+#define AURORA_HARDEN_UBSAN_COUNT 5   /* -> UBSan reports since boot */
+
+enum aurora_harden_test {
+    AURORA_HT_NX_DATA = 1,      /* kernel executes a data (.data) byte */
+    AURORA_HT_NX_STACK = 2,     /* kernel executes a stack byte */
+    AURORA_HT_NX_HEAP = 3,      /* kernel executes a heap byte */
+    AURORA_HT_TEXT_WRITE = 4,   /* kernel writes its own .text */
+    AURORA_HT_RODATA_WRITE = 5, /* kernel writes its .rodata */
+    AURORA_HT_SMAP_READ = 6,    /* kernel reads user memory (arg2 = user address) directly */
+    AURORA_HT_SMAP_WRITE = 7,   /* kernel writes user memory directly */
+    AURORA_HT_SMEP = 8,         /* kernel jumps to user code (arg2 = user address) */
+    AURORA_HT_STACK_OVERFLOW = 9, /* kernel stack overflow into its guard page */
+    AURORA_HT_GUARDS = 10,      /* every kernel and IST stack has an unmapped guard page */
+    AURORA_HT_CANARY = 11,      /* stack buffer overflow caught by the stack protector */
+    AURORA_HT_HEAP_OVERFLOW = 12, /* write past a kmalloc block (redzone) */
+    AURORA_HT_HEAP_UAF = 13,    /* write to a freed block (poison check in quarantine) */
+    AURORA_HT_DOUBLE_FREE = 14,
+    AURORA_HT_UBSAN = 15,       /* shift out of bounds reported by the UBSan runtime */
+    AURORA_HT_COUNT = 16,
+};
+
+struct aurora_harden_result {
+    int32_t caught;      /* 1: the expected fault or report happened */
+    int32_t kind;        /* AURORA_HF_*: what caught it */
+    uint64_t vector, error_code, cr2, rip; /* CPU fault details (kind = CPU) */
+    uint64_t arg2;       /* in: SMAP/SMEP user address */
+    char detail[96];
+};
+#define AURORA_HF_NONE 0
+#define AURORA_HF_CPU 1         /* a CPU exception */
+#define AURORA_HF_CANARY 2      /* __stack_chk_fail */
+#define AURORA_HF_HEAP 3        /* heap debug check */
+#define AURORA_HF_UBSAN 4
+
+struct aurora_harden_status {
+    uint32_t nx, smep, smap, umip, wp, stack_protector, ist_guards;
+    uint32_t heap_debug, ubsan, kcov;
+    uint32_t aslr, pie_programs;
+    uint32_t random_seeded;
+    uint32_t random_sources; /* bit 0 RDSEED, 1 RDRAND, 2 jitter, 3 interrupts, 4 virtio-rng */
+    uint64_t random_seeded_ms, random_entropy_bits, random_reseeds;
+    uint64_t getrandom_blocked; /* calls that had to wait for the seed */
+    char meltdown[40];
+    char cpu_vendor[16];
+};
+
+struct aurora_oom_stats {
+    uint64_t kills, last_pid, last_pages;
+    char last_name[32];
+};
 
 #endif

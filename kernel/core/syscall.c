@@ -29,6 +29,11 @@
 #include "net/net.h"
 #include "kalloc.h"
 #include "lib.h"
+/* 0.9 */
+#include "core/harden.h"
+#include "core/random.h"
+#include "core/kcov.h"
+#include "core/clock.h"
 
 #ifndef AURORA_VERSION
 #define AURORA_VERSION "0.7.0"
@@ -522,6 +527,9 @@ static uint8_t prot_of(uint64_t prot)
                      ((prot & AURORA_PROT_EXEC) ? VMA_X : 0));
 }
 
+/* 0.9b: randomized per exec (ASLR). */
+static uint64_t mmap_base(const struct process *p) { return p->mm.mmap_base ? p->mm.mmap_base : AURORA_MMAP_BASE; }
+
 static long place(struct process *p, uint64_t addr, uint64_t len, uint64_t flags, uint64_t *at)
 {
     if (flags & AURORA_MAP_FIXED) {
@@ -530,7 +538,7 @@ static long place(struct process *p, uint64_t addr, uint64_t len, uint64_t flags
         *at = addr;
         return 0;
     }
-    *at = mm_find_gap(&p->mm, addr ? ALIGN_UP(addr, PAGE_SIZE) : AURORA_MMAP_BASE, len);
+    *at = mm_find_gap(&p->mm, addr ? ALIGN_UP(addr, PAGE_SIZE) : mmap_base(p), len);
     return *at ? 0 : AE_NOMEM;
 }
 
@@ -572,6 +580,8 @@ static long sys_mmap(struct process *p, uint64_t addr, uint64_t len, uint64_t pr
 {
     if (len == 0 || len > (1ull << 36))
         return AE_INVAL;
+    if (flags & AURORA_MAP_JIT)
+        return AE_NOTSUP; /* 0.9b: reserved opt-in for a future JIT, not implemented */
     if ((prot & AURORA_PROT_WRITE) && (prot & AURORA_PROT_EXEC))
         return AE_ACCES; /* W^X for user mappings too */
     if (flags & AURORA_MAP_SHARED) {
@@ -596,7 +606,7 @@ static long sys_mmap(struct process *p, uint64_t addr, uint64_t len, uint64_t pr
             return AE_INVAL;
         at = addr;
     } else {
-        at = mm_find_gap(&p->mm, addr ? ALIGN_UP(addr, PAGE_SIZE) : AURORA_MMAP_BASE, len);
+        at = mm_find_gap(&p->mm, addr ? ALIGN_UP(addr, PAGE_SIZE) : mmap_base(p), len);
         if (!at)
             return AE_NOMEM;
     }
@@ -776,9 +786,9 @@ static long sys_clock_gettime(struct process *p, int clock, uint64_t uts)
     uint64_t ms;
     switch (clock) {
     case AURORA_CLOCK_REALTIME: {
-        uint64_t up = time_ms();
-        ts.sec = (int64_t)(process_boot_epoch() + up / 1000);
-        ts.nsec = (int64_t)(up % 1000) * 1000000;
+        int64_t w = clock_wall_ms(); /* 0.9f: separate from the monotonic clock */
+        ts.sec = w / 1000;
+        ts.nsec = (w % 1000) * 1000000;
         return copy_to_user(p, uts, &ts, sizeof ts);
     }
     case AURORA_CLOCK_MONOTONIC: ms = time_ms(); break;
@@ -1104,6 +1114,48 @@ static long sys_sysinfo(struct process *p, uint64_t u)
     return copy_to_user(p, u, &si, sizeof si);
 }
 
+/* ---- 0.9 system calls ------------------------------------------------------- */
+
+static long sys_getrandom(struct process *p, uint64_t ubuf, uint64_t len, uint64_t flags)
+{
+    if (flags & ~(uint64_t)(AURORA_GRND_NONBLOCK | AURORA_GRND_RANDOM))
+        return AE_INVAL;
+    int w = random_wait_seeded((flags & AURORA_GRND_NONBLOCK) != 0);
+    if (w)
+        return w;
+    len = MIN(len, 65536ull);
+    uint8_t buf[256];
+    uint64_t done = 0;
+    while (done < len) {
+        uint64_t n = MIN(len - done, (uint64_t)sizeof buf);
+        random_bytes(buf, n);
+        int r = copy_to_user(p, ubuf + done, buf, n);
+        if (r) {
+            memset(buf, 0, sizeof buf);
+            return done ? (long)done : r;
+        }
+        done += n;
+    }
+    memset(buf, 0, sizeof buf);
+    return (long)done;
+}
+
+static long sys_clock_settime(struct process *p, int clock, uint64_t uts)
+{
+    if (clock != AURORA_CLOCK_REALTIME)
+        return AE_INVAL; /* the monotonic clock cannot be set */
+    if (p->uid != 0)
+        return AE_PERM;
+    struct aurora_timespec ts;
+    int r = copy_from_user(p, &ts, uts, sizeof ts);
+    if (r)
+        return r;
+    if (ts.sec < 0 || ts.nsec < 0 || ts.nsec >= 1000000000 || ts.sec > (1ll << 40))
+        return AE_INVAL;
+    clock_set_wall_ms(ts.sec * 1000 + ts.nsec / 1000000);
+    return 0;
+}
+
 void syscall_dispatch(struct interrupt_frame *f)
 {
     struct process *p = process_current();
@@ -1114,6 +1166,7 @@ void syscall_dispatch(struct interrupt_frame *f)
     p->syscalls++;
     cpu_sti(); /* kernel code is not preempted, but IRQs keep flowing */
     bkl_lock(); /* system calls run under the big kernel lock (0.5) */
+    kcov_syscall_enter(); /* 0.9d: coverage is recorded only inside system calls */
     struct task *t = sched_current();
     uint64_t nr = f->rax;
     uint64_t a = f->rdi, b = f->rsi, c = f->rdx, d = f->r10, e = f->r8, g = f->r9;
@@ -1189,16 +1242,7 @@ void syscall_dispatch(struct interrupt_frame *f)
     }
     case SYS_CLOCK_GETTIME: r = sys_clock_gettime(p, (int)a, b); break;
     case SYS_UMASK: r = p->umask; p->umask = (uint32_t)a & 0777; break;
-    case SYS_GETRANDOM: {
-        uint64_t n = MIN(b, 256ull);
-        uint8_t buf[256];
-        for (uint64_t i = 0; i < n; i++)
-            buf[i] = (uint8_t)file_random64();
-        r = copy_to_user(p, a, buf, n);
-        if (!r)
-            r = (long)n;
-        break;
-    }
+    case SYS_GETRANDOM: r = sys_getrandom(p, a, b, 0); break; /* 0.9f: blocks until seeded */
     case SYS_ALARM: {
         uint64_t now = time_ms();
         r = p->alarm_ms > now ? (long)((p->alarm_ms - now + 999) / 1000) : 0;
@@ -1434,10 +1478,18 @@ void syscall_dispatch(struct interrupt_frame *f)
         r = copy_to_user(p, a, &k, sizeof k);
         break;
     }
+    /* ---- 0.9 (numbers 140+) ---- */
+    case SYS_GETRANDOM_EX: r = sys_getrandom(p, a, b, c); break;
+    case SYS_KCOV: r = sys_kcov(p, a, b, c); break;
+    case SYS_GETRLIMIT: r = sys_getrlimit(p, a, b); break;
+    case SYS_SETRLIMIT: r = sys_setrlimit(p, a, b); break;
+    case SYS_CLOCK_SETTIME: r = sys_clock_settime(p, (int)a, b); break;
+    case SYS_HARDEN: r = sys_harden(p, a, b, c); break;
     default: r = AE_NOSYS; break;
     }
     r = errno_from(r);
     f->rax = (uint64_t)(int64_t)r;
     t->sys_restart = r == -AURORA_EINTR ? (uint32_t)nr + 1 : 0;
+    kcov_syscall_exit();
     bkl_unlock();
 }

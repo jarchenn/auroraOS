@@ -9,6 +9,8 @@
 #include "core/panic.h"
 #include "core/process.h"
 #include "core/sched.h"
+#include "core/harden.h"
+#include "core/random.h"
 
 static irq_handler_t irq_handlers[16];
 static irq_handler_t vector_handlers[256];
@@ -49,6 +51,8 @@ void interrupt_dispatch(struct interrupt_frame *f)
             f->rip = (uint64_t)(uintptr_t)probe_read64_fault; /* expected fault in a probe */
             return;
         }
+        if (!from_user && harden_catch_fault(f))
+            return; /* 0.9: a hardening self-test expected this fault */
         if (!from_user)
             panic_exception(f); /* a fault in kernel mode is fatal */
         /* User mode: page faults are resolved (demand paging, copy-on-write);
@@ -64,7 +68,14 @@ void interrupt_dispatch(struct interrupt_frame *f)
             syscall_dispatch(f);
         else
             unexpected_count++;
-    } else if (v >= IRQ_BASE && v < IRQ_BASE + 16) {
+        sched_preempt_point(from_user);
+        if (from_user)
+            signal_return_to_user(f);
+        return;
+    }
+    /* 0.9f: interrupt timing feeds the entropy pool (cheap fast pool). */
+    random_add_interrupt(v ^ (f->rip << 8));
+    if (v >= IRQ_BASE && v < IRQ_BASE + 16) {
         unsigned irq = (unsigned)(v - IRQ_BASE);
         if (apic_active()) {
             /* Only IRQs with handlers are routed; anything else is a

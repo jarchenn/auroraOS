@@ -7,6 +7,7 @@
 #include "core/log.h"
 #include "core/panic.h"
 #include "core/spinlock.h"
+#include "core/harden.h"
 #include "lib.h"
 
 static struct heap kheap;
@@ -19,9 +20,13 @@ static bool kheap_grow(void *ctx, uintptr_t end, size_t bytes)
     return vmm_map_fresh(end, bytes);
 }
 
+/* Called with heap_lock held. A hardening self-test may have armed a
+ * recovery point (core/harden.c), so drop the lock before reporting. The
+ * caller's saved interrupt state is restored by the self-test. */
 static void kheap_corruption(const char *what, const void *p)
 {
-    panic("heap: %s (%p)", what, p);
+    spin_unlock(&heap_lock);
+    harden_soft_fault(AURORA_HF_HEAP, what, (uint64_t)(uintptr_t)p);
 }
 
 void kheap_init(void)
@@ -34,9 +39,22 @@ void kheap_init(void)
     if (limit > 96ull << 20)
         limit = 96ull << 20;
     kheap.on_corruption = kheap_corruption;
+#ifdef AURORA_HEAP_DEBUG
+    kheap.debug = true; /* 0.9c: redzones, poison, quarantine (test builds) */
+#endif
     heap_init(&kheap, VMM_HEAP_BASE, (size_t)limit, kheap_grow, NULL);
     ready = true;
-    klog("heap: base %llx, limit %llu MiB", (unsigned long long)VMM_HEAP_BASE, (unsigned long long)(limit >> 20));
+    klog("heap: limit %llu MiB%s", (unsigned long long)(limit >> 20),
+         kheap.debug ? ", debug (redzones, poison, quarantine)" : "");
+}
+
+bool kheap_debug(void) { return kheap.debug; }
+
+void kheap_quarantine_flush(void)
+{
+    uint64_t f = spin_lock_irqsave(&heap_lock);
+    heap_quarantine_flush(&kheap);
+    spin_unlock_irqrestore(&heap_lock, f);
 }
 
 void *kmalloc(size_t n)

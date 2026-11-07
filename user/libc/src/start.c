@@ -63,7 +63,9 @@ void __aurora_start(uint64_t *sp)
     size_t phnum = __aurora_auxv[AURORA_AT_PHNUM];
     for (size_t i = 0; ph && i < phnum; i++) {
         if (ph[i].type == PT_TLS_) {
-            __tls_image = ph[i].vaddr;
+            /* 0.9b: program headers hold link-time addresses; a PIE's load
+             * bias comes in AT_BASE (0 for fixed-address images). */
+            __tls_image = ph[i].vaddr + __aurora_auxv[AURORA_AT_BASE];
             __tls_filesz = ph[i].filesz;
             __tls_memsz = ph[i].memsz;
             __tls_align = ph[i].align > 16 ? ph[i].align : 16;

@@ -128,6 +128,95 @@ TEST(heap_limits)
     CHECK(heap_check(&h));
 }
 
+/* ---- 0.9c heap debug mode ------------------------------------------------- */
+
+static void new_debug_heap(struct heap *h)
+{
+    new_heap(h, ARENA);
+    heap_set_debug(h, true);
+}
+
+TEST(heap_debug_redzone_overflow)
+{
+    struct heap h;
+    new_debug_heap(&h);
+    uint8_t *p = heap_alloc(&h, 40);
+    CHECK(p != NULL);
+    CHECK(p[0] == 0xBE && p[39] == 0xBE);  /* fresh bytes are not zero */
+    memset(p, 1, 40);                       /* in bounds: fine */
+    heap_free(&h, p);
+    CHECK_EQ(corruptions, 0);
+    for (size_t past = 0; past < 16; past += 5) {
+        corruptions = 0;
+        uint8_t *q = heap_alloc(&h, 40);
+        q[40 + past] = 0;                   /* one byte past the end */
+        heap_free(&h, q);
+        CHECK_EQ(corruptions, 1);
+        CHECK(last_corruption && strstr(last_corruption, "overflow"));
+    }
+    CHECK(h.stats.overflows_detected == 4);
+}
+
+TEST(heap_debug_use_after_free)
+{
+    struct heap h;
+    new_debug_heap(&h);
+    uint8_t *p = heap_alloc(&h, 64);
+    heap_free(&h, p);
+    CHECK(p[0] == 0xDD && p[63] == 0xDD);   /* poisoned (the test may look: memory is ours) */
+    CHECK(h.stats.quarantine_bytes > 0);
+    uint8_t *q = heap_alloc(&h, 64);
+    CHECK(q != p);                          /* quarantined, not reused at once */
+    p[10] = 7;                              /* write after free */
+    heap_quarantine_flush(&h);
+    CHECK_EQ(corruptions, 1);
+    CHECK(last_corruption && strstr(last_corruption, "use after free"));
+    CHECK_EQ(h.stats.uaf_detected, 1);
+    heap_free(&h, q);
+    heap_quarantine_flush(&h);
+    CHECK_EQ(corruptions, 1);               /* the clean block passed */
+    CHECK(heap_check(&h));
+}
+
+TEST(heap_debug_double_free_and_bounds)
+{
+    struct heap h;
+    new_debug_heap(&h);
+    void *p = heap_alloc(&h, 32);
+    heap_free(&h, p);
+    heap_free(&h, p);
+    CHECK_EQ(corruptions, 1);
+    CHECK(last_corruption && strstr(last_corruption, "double free"));
+    CHECK_EQ(h.stats.double_frees_detected, 1);
+    /* The quarantine is bounded in blocks and bytes. */
+    for (int i = 0; i < 2 * HEAP_QUARANTINE_SLOTS; i++)
+        heap_free(&h, heap_alloc(&h, 100));
+    CHECK(h.q_count <= HEAP_QUARANTINE_SLOTS);
+    CHECK(h.stats.quarantine_bytes <= HEAP_QUARANTINE_BYTES);
+    heap_quarantine_flush(&h);
+    CHECK_EQ(h.q_count, 0);
+    CHECK_EQ(h.stats.quarantine_bytes, 0);
+    CHECK_EQ(h.stats.alloc_count, 0);
+    CHECK(heap_check(&h));
+    CHECK_EQ(corruptions, 1);
+}
+
+TEST(heap_debug_quarantine_released_under_pressure)
+{
+    /* A full heap reuses quarantined memory instead of failing. */
+    struct heap h;
+    new_heap(&h, 256 * 1024);
+    heap_set_debug(&h, true);
+    void *a = heap_alloc(&h, 150 * 1024);
+    CHECK(a != NULL);
+    heap_free(&h, a);
+    void *b = heap_alloc(&h, 150 * 1024);
+    CHECK(b != NULL);
+    CHECK_EQ(corruptions, 0);
+    heap_free(&h, b);
+    CHECK(heap_check(&h));
+}
+
 /* ---- physical allocator ----------------------------------------------------- */
 
 TEST(pmm_alloc_free)
@@ -200,5 +289,9 @@ void run_tests(void)
     RUN(heap_coalescing_reuses_space);
     RUN(heap_misuse_detected);
     RUN(heap_limits);
+    RUN(heap_debug_redzone_overflow);
+    RUN(heap_debug_use_after_free);
+    RUN(heap_debug_double_free_and_bounds);
+    RUN(heap_debug_quarantine_released_under_pressure);
     RUN(pmm_alloc_free);
 }

@@ -126,7 +126,9 @@ HEADER_REPLACEMENTS = [
 
 
 def target_flags(cc_extra=()):
-    return ["--target=x86_64-unknown-none-elf", "-D__aurora__", "-fno-pic", "-fno-pie",
+    # 0.9b: everything in user space is position independent (static PIE,
+    # loaded at a random base by the kernel).
+    return ["--target=x86_64-unknown-none-elf", "-D__aurora__", "-fPIE",
             "-fno-stack-protector", "-fno-stack-check", "-ffunction-sections", "-fdata-sections",
             "-fno-omit-frame-pointer", "-nostdlibinc", "-isystem", str(SYSROOT / "include"),
             "-O2", "-g"] + list(cc_extra)
@@ -316,7 +318,10 @@ USER_PROGRAM_FLAGS = ["-std=gnu11", "-Wall", "-Wextra", "-Wno-unused-parameter",
 def link_program(objs, out: Path, script: Path):
     ld = env.require("ld.lld", env.lld())
     lib = SYSROOT / "lib"
-    cmd = [ld, "-nostdlib", "-static", "-z", "max-page-size=0x1000", "-z", "noexecstack", "--build-id=none",
+    # 0.9b: static PIE (ET_DYN, only R_X86_64_RELATIVE relocations, no
+    # text relocations); the kernel's loader applies them.
+    cmd = [ld, "-nostdlib", "-static", "-pie", "--no-dynamic-linker", "-z", "text", "-z", "norelro",
+           "-z", "max-page-size=0x1000", "-z", "noexecstack", "--build-id=none", "--hash-style=sysv",
            "--gc-sections", "--no-undefined", "--strip-debug", "-T", str(script), "-o", str(out),
            str(lib / "crt0.o")] + [str(o) for o in objs] + [
            "--start-group", str(lib / "libaurora.a"), str(lib / "libc.a"), str(lib / "libm.a"), "--end-group"]

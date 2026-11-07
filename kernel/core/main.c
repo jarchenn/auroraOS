@@ -28,6 +28,11 @@
 #include "memory/tlb.h"
 #include "core/power.h"
 #include "lib/inflate.h"
+#include "core/harden.h"
+#include "core/random.h"
+#include "fs/wlog.h"
+#include "arch/percpu.h"
+void virtio_rng_init(void);
 #include "lib.h"
 void panic_halt_ipi(void);
 #include "limine.h"
@@ -71,6 +76,7 @@ static void selftest_pmm(void)
 
 void kmain_early(void)
 {
+    harden_init_canary(); /* 0.9a: before any protected function returns */
     serial_init();
     klog_raw("\n");
     klog("Aurora OS %s (%s build, id %s) - x86_64", AURORA_VERSION, AURORA_VARIANT, AURORA_BUILD_ID);
@@ -113,6 +119,10 @@ void kmain_early(void)
 
     pmm_init();
     vmm_init();
+    /* 0.9a: SMEP/SMAP/UMIP/WP (APs copy CR0/CR4) and guarded IST stacks. */
+    cpu_enable_protections();
+    if (!gdt_guard_ist())
+        panic("gdt: cannot allocate guarded IST stacks");
     klog("AURORA_MILESTONE paging");
     /* Leave Limine's stack (bootloader-reclaimable) for our guarded stack. */
     switch_stack_and_call(g_vmm.stack_top, kmain_stage2);
@@ -155,6 +165,8 @@ static NORETURN void kmain_stage2(void)
         smp_init();
     }
     acpi_setup_sci();
+    random_init(); /* 0.9f: RDSEED/RDRAND, jitter; interrupts feed it from now on */
+    harden_report();
     klog("AURORA_MILESTONE interrupts");
 
 #ifdef AURORA_PANIC_TEST
@@ -203,10 +215,11 @@ static NORETURN void kmain_stage2(void)
                  (unsigned long long)size);
     }
     pci_init();
+    virtio_rng_init(); /* 0.9f: entropy from the host, if a virtio-rng device exists */
     display_init();
     if (vblk_init()) {
         bool formatted = false;
-        int pr = vfs_attach_persistent(vblk_blockdev(), &formatted);
+        int pr = vfs_attach_persistent(wlog_wrap(vblk_blockdev()), &formatted); /* 0.9e: write log in tests */
         if (pr == VFS_OK)
             klog("vfs: /home is on the data disk (%s)", formatted ? "blank disk formatted" : "existing files loaded");
         else

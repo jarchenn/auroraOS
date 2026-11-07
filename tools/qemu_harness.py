@@ -57,7 +57,7 @@ def char_keys(ch: str):
 
 class Guest:
     def __init__(self, image, memory="256M", firmware="uefi", name="guest", no_reboot=True, keep_dir=None,
-                 data_disk=None, network=None, smp=None):
+                 data_disk=None, network=None, smp=None, extra=None):
         self.image = Path(image)
         self.memory = memory
         self.firmware = firmware
@@ -72,6 +72,7 @@ class Guest:
         self.cursor = None  # last cursor position reported by the guest (test builds)
         self.data_disk = data_disk  # path to a raw image, kept across start/stop
         self.network = network
+        self.extra = list(extra or [])  # 0.9: extra QEMU arguments (e.g. the write-log debugcon)
         # AURORA_TEST_SMP runs every suite with that many virtual CPUs.
         self.smp = smp if smp is not None else int(os.environ.get("AURORA_TEST_SMP", "1"))
 
@@ -89,7 +90,7 @@ class Guest:
         cmd = env.qemu_command(img, vars_copy, memory=self.memory, firmware=self.firmware,
                                serial=f"file:{self.serial_path}", qmp=f"tcp:127.0.0.1:{port},server=on,wait=off",
                                display="none", no_reboot=self.no_reboot,
-                               data_disk=self.data_disk, network=self.network, smp=self.smp)
+                               data_disk=self.data_disk, network=self.network, smp=self.smp, extra=self.extra)
         self.cmdline = cmd
         self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, cwd=self.tmp)
         deadline = time.time() + 20
@@ -189,6 +190,9 @@ class Guest:
             if fail_on_panic and "LOCKDEP:" in text:
                 # the lock validator (test build) found an ordering bug
                 raise GuestError("lock validator report:\n" + text[text.find("LOCKDEP:") - 20:][:1500])
+            if fail_on_panic and "UBSAN:" in text:
+                # 0.9c: the kernel's undefined-behaviour checker reported something
+                raise GuestError("UBSan report:\n" + text[text.find("UBSAN:") - 20:][:1500])
             if not self.alive():
                 raise GuestError(f"QEMU exited while waiting for {pattern!r}\n--- serial tail ---\n{text[-3000:]}")
             if time.time() > deadline:
