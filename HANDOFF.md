@@ -38,6 +38,25 @@ make dist                # build/dist/aurora-os-0.7.0.zip
 Test artefacts (JSON results, serial logs, screenshots) go to
 `build/test-results/`.
 
+## 0.9 (Hardening, branch `roadmap-0.9`, version `0.9.0-pre`)
+
+0.9 is in progress on `roadmap-0.9` (based on `main` at 0.7; 0.8 is built in
+parallel elsewhere and not merged). It adds: kernel memory protections (NX,
+W^X, SMEP, SMAP via `uaccess.S` only, UMIP, guarded kernel/IST stacks, stack
+protector; Meltdown checked, KPTI documented as not needed on the reference
+CPU); user ASLR with static-PIE programs, non-exec stacks and W^X; debug-build
+heap hardening and a minimal kernel UBSan; a coverage-guided syscall fuzzer
+and host-side libFuzzer parser harnesses; a block-layer write log, PFS fsck
+and a 1,000-cut-point crash-consistency replay; a ChaCha20/BLAKE2s CSPRNG with
+a blocking `getrandom` and separate wall/monotonic clocks; TLS via BearSSL with
+a CA bundle and HTTPS in `fetch`; per-process resource limits and an OOM
+killer; and `docs/threat-model.md`. New make targets: `hardening`, `tls`,
+`crashcheck`, `fuzz`, `fuzz-run`, `syscall-fuzz`. Build the fuzz kernel with
+`make deps` first (adds BearSSL and the CA bundle). The 24-hour syscall-fuzzer
+run is **not yet met**; the command is `make syscall-fuzz SECONDS=86400`. See
+`STATUS.md` ("0.9: Hardening") for the acceptance matrix and the one fuzzer
+finding fixed (F-0.9-1).
+
 ## Known gaps and next steps
 
 1. **Desktop architecture** (0.7, `docs/desktop.md`): software rendering,

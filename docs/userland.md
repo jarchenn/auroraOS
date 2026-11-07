@@ -163,7 +163,8 @@ poll.
 | directories | mkdir, rmdir, unlink, rename, chdir, getcwd | implemented; `fchdir` ENOSYS |
 | descriptors | dup, dup3, fcntl, pipe2, poll, ioctl (termios, window size, FIONREAD, process group) | implemented |
 | network | socket, connect, send, recv, resolve, bind, sendto, recvfrom, netinfo, ping | 0.4 API on descriptors (no BSD sockets) |
-| system | getrandom, sysinfo, uname; 0.7: power, klog, cpuinfo, proclist, test_event/testop (test builds) | implemented (getrandom is not cryptographic) |
+| system | getrandom, sysinfo, uname; 0.7: power, klog, cpuinfo, proclist, test_event/testop (test builds) | implemented (0.9: getrandom is the ChaCha20 CSPRNG and blocks until seeded) |
+| hardening (0.9, numbers 140+) | getrandom_ex (GRND_NONBLOCK/RANDOM), kcov (coverage, fuzz builds), getrlimit, setrlimit (AS/NOFILE/NPROC), clock_settime (REALTIME, root), harden (status/self-tests/OOM/UBSan/write-log mark) | implemented |
 | links | link, symlink, readlink | not supported (EMLINK / ENOSYS / EINVAL) |
 | devices (0.7) | /dev/ptmx (pty masters), /dev/display, /dev/input, /dev/console | implemented (see docs/desktop.md) |
 | not present | job control, ptrace, setitimer, chroot, mount, select as a system call (libc builds it on poll) | not implemented |

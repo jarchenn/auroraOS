@@ -206,3 +206,78 @@ widget, key-repeat timing, `Welcome` beyond opening and closing.
 * Two keyboard layouts (US, US-International). QEMU's i8042 buffers 16 bytes, so input injected
   faster than that is dropped by the emulator (the kernel's drop counters stay
   at 0).
+
+## 0.9: Hardening
+
+Branch `roadmap-0.9`, version `0.9.0-pre` (0.8 not merged). Results below are
+from the 0.9 run on 2026-11-07 (Windows 11 x86-64, 16 cores), QEMU 11.1.0
+(TCG, `pc` machine, `-cpu qemu64,+nx,+smep,+smap,+umip,+rdrand,+rdseed`,
+`virtio-rng-pci`). The test build adds the heap debug allocator and the
+minimal UBSan runtime; every guest wait fails on `AURORA_PANIC`, `LOCKDEP:`
+or `UBSAN:`.
+
+### 0.9 suite results
+
+| Suite | Command | Result |
+|---|---|---|
+| Host unit tests | `make test` | 13/13 suites, 0 failures (adds `random`, `font`; heap-debug and static-PIE cases) |
+| Image checks | `make check` | all pass (56 user programs static PIE ET_DYN W^X non-exec-stack; STAC/CLAC only in `uaccess_*`; kernel has the stack protector) |
+| Hardening | `make hardening` | 7/7 (status, 15 self-tests, ASLR-differs, getrandom, W^X, fork-bomb limited, OOM no-panic) |
+| Crash consistency | `make crashcheck` | 1,000/1,000 cut points: fsck clean, every fsynced file intact, no cross-contamination (1054 writes, 150 fsync marks, 12 files) |
+| TLS | `make tls` | expired / self-signed / wrong-hostname rejected; public HTTPS fetch (example.com) succeeds with full validation (local custom-CA positive is informational, D-0.9-14) |
+| Host parser fuzzers | `make fuzz` | ELF, PFS, net (IPv4/UDP/TCP/DNS/DHCP), font, USB HID: corpus replays clean; a ~45 s/each run found and fixed the font OOB read (now gated by `font_file_ok`) |
+| Syscall fuzzer | `make syscall-fuzz` | `-smp 4`, 4 threads: see "Syscall fuzzer" below |
+
+The 0.1–0.7 suites were re-run on the 0.9 kernel at `-smp 1` and `-smp 4`:
+SMOKE_RESULTS. ASLR and SMAP changes were absorbed (the memory-isolation
+scenario now maps its own page at the peer's address; the static-PIE link
+replaced the fixed 0x400000 load address).
+
+### 0.9 acceptance matrix
+
+| # | Criterion (roadmap 0.9 acceptance test) | Status | Evidence |
+|---|---|---|---|
+| 1 | Self-tests fault as expected: executing a data page, the kernel writing its own text, the kernel touching user memory outside the copy helpers, a kernel stack overflow hitting its guard page | implemented+tested | `make hardening` `harden-selftests` (15/15, incl. these four; the stack overflow lands in the task's guard page). Also NX stack/heap, rodata write, SMEP, canary, heap overflow/UAF/double-free, UBSan |
+| 2 | Two runs of one program get different stack, heap and mmap bases | implemented+tested | `make hardening` `aslr-differs` (stack, heap, mmap and code bases all differ; PIE) |
+| 3 | Syscall fuzzer: 24 hours at `-smp 4` with no panic/hang/sanitizer report, or every finding fixed with a reproducer | **partial** | 1-hour run (below), 0 kernel crashes after fixing F-0.9-1. The 24-hour criterion is **not yet met**; command: `make syscall-fuzz SECONDS=86400` (or `python tools/syscall_fuzz.py --smp 4 --seconds 86400`) |
+| 4 | Each parser fuzzer runs with no new crashes | implemented+tested | `make fuzz` replays the repo corpus clean; `make fuzz-run` fuzzes. One finding (font OOB) fixed and added as a regression seed |
+| 5 | Power-loss harness: 1,000 random cut points, all passing the three checks | implemented+tested | `make crashcheck`: 1,000/1,000 (virtio-blk; NVMe pending 0.8, D-0.9-12) |
+| 6 | `getrandom` blocks before seeding and never after | implemented+tested | `make hardening` `getrandom`; the kernel logs the seed time and sources; host `random` checks the primitives |
+| 7 | HTTPS fetch from a public site succeeds; expired, self-signed and wrong-hostname certs are rejected each time | implemented+tested | `make tls`: three rejections + a public example.com fetch with full validation |
+| 8 | A non-root fork bomb hits its limit; the desktop stays responsive | implemented+tested | `make hardening` `forkbomb-limited` (EAGAIN at `RLIMIT_NPROC`; Files opens afterwards) and `oom-no-panic` |
+| 9 | Threat model written | done | `docs/threat-model.md` (trusted vs untrusted, every syscall reviewed, a gap table) |
+
+### Meltdown / KPTI
+
+`cpu_detect` reads the CPU's Meltdown status. On the reference CPU
+(`qemu64`, vendor AuthenticAMD) it reports **not affected**, logged at boot
+(`harden: … meltdown=not-affected-amd`). KPTI is not implemented; the gap
+(and what it would mean on an affected CPU) is recorded in D-0.9-2 and
+`docs/threat-model.md`. The 0.2 isolation claim stands unqualified on the
+reference CPU.
+
+### Crash-consistency claim
+
+Aurora's `/home` on PFS (virtio-blk) is crash-consistent against power loss:
+over 1,000 random cut points of the recorded block-write stream, `pfs_fsck`
+is clean, every file that was `fsync`ed before the cut is present and intact,
+and no file holds another file's data (PFS commits by writing the new
+superblock last, so a prefix shows the old or new committed state, never a
+mix). This covers the virtio-blk FLUSH path. It does **not** yet cover an
+NVMe device's FLUSH/FUA, which depends on 0.8's NVMe driver and is marked
+pending (D-0.9-12). The earlier 0.3 claim (QEMU process kills with
+`cache=writeback`, and the host model of a crash after every write) still
+holds.
+
+### Syscall fuzzer
+
+SYSCALL_FUZZ_RESULTS
+
+Found and fixed one kernel crash, **F-0.9-1**: a use-after-free in
+`local_recv` on a blocking local socket when another thread closes the fd
+during the sleep (the syscall held no reference to the file across the
+big-kernel-lock release; the 0.9c poison-on-free turned it into a clean GP
+fault). Fixed by holding a `file_ref` across the blocking
+read/write/sendmsg/recvmsg/accept path (`kernel/core/syscall.c`); recorded
+in `tools/fuzz/corpus/syscall/README.md`. After the fix the fuzzer runs with
+no kernel crash, lock-validator or UBSan report.

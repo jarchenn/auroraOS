@@ -122,6 +122,47 @@ Notes; killing the display server (init restarts it, a new Terminal works).
 `--update-goldens` rewrites the golden images from the current build; they
 are inspected by eye before being committed (D-0.7-9).
 
+## 9. Hardening (0.9): `make hardening`, `make crashcheck`, `make tls`, `make fuzz`, `make syscall-fuzz`
+
+0.9 adds these suites. Every guest wait also fails on a `UBSAN:` report, in
+addition to `AURORA_PANIC` and `LOCKDEP:`.
+
+* **`make hardening`** (`tools/hardening_test.py`): the hardening status
+  (NX/SMEP/SMAP/UMIP/WP/canary/guards on), 15 self-tests that fault or are
+  reported exactly as expected (executing a data/stack/heap page, the kernel
+  writing its own text/rodata, the kernel touching user memory outside the
+  copy helpers (SMAP) and jumping to user code (SMEP), a kernel stack
+  overflow hitting its guard page, the stack canary, heap overflow /
+  use-after-free / double-free, and a UBSan report), two runs of one program
+  getting different stack/heap/mmap/code bases (ASLR), `getrandom` blocking
+  until seeded, W^X (`PROT_WRITE|PROT_EXEC` and `MAP_JIT` refused), a
+  non-root fork bomb hitting `RLIMIT_NPROC` while the desktop stays
+  responsive, and the OOM killer killing a hog without a panic.
+* **`make crashcheck`** (`tools/crashcheck.py`): boots the test build with
+  the block-layer write log on QEMU's debug console, runs `crashgen` (writes
+  + fsync + marks), then replays 1,000 random cut points onto a blank image
+  and checks that `pfs_fsck` is clean, every fsynced file is intact, and no
+  file holds another's data.
+* **`make tls`** (`tools/tls_test.py`): a local server with an expired, a
+  self-signed and a wrong-hostname certificate is rejected each time; a
+  public HTTPS fetch (example.com) succeeds with full chain + hostname
+  validation. Needs `openssl` on the host.
+* **`make fuzz`** / **`make fuzz-run`** (`tools/fuzz_build.py`): the
+  host-side parser fuzzers (libFuzzer, or a deterministic mutation driver if
+  libFuzzer is absent) for the ELF loader, PFS image mount,
+  IPv4/UDP/TCP/DNS/DHCP, fonts and USB HID report descriptors. `ci` replays
+  the repo corpus (regression); `run` fuzzes for a while.
+* **`make syscall-fuzz`** (`tools/syscall_fuzz.py`): the coverage-guided
+  syscall fuzzer in QEMU at `-smp 4`. The fuzz kernel adds
+  `-fsanitize-coverage=trace-pc`; `init` runs `sysfuzz` (4 worker threads,
+  per-task coverage via `SYS_KCOV`) instead of the desktop. `SECONDS=86400`
+  is the 24-hour acceptance run. A kernel panic, lock-validator or UBSan
+  report is a finding.
+
+Host unit tests added in 0.9: `random` (ChaCha20/BLAKE2s vs. the RFC
+vectors), `font` (the TrueType sanity check), heap-debug cases in `memory`,
+and the static-PIE relocation cases in `elf`.
+
 ## Manual checks
 
 | Check | Procedure | Observed |
