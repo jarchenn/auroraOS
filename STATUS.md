@@ -244,12 +244,36 @@ procedure in `docs/release.md`. AURORA_VERSION stays 0.8.0.
 | Build paths removed from outputs (`-ffile-prefix-map`, `-fdebug-compilation-dir`, forward-slash `.S` paths) | implemented+tested | first run on 0.8: 1145 of 1570 files differed; after the fix 0 (D-1.0-2); no build path in `kernel.elf`, images, `libc.a` or user programs |
 | Pinned toolchain | implemented+tested | LLVM 23.1.5, Python 3.12.10, zlib 1.3.1 (`aurora_env.py`); `make release` refuses others. Found: llvm-mingw's clang 23.1.4 came first on `PATH` and was used before (D-1.0-3) |
 | Pinned container | **written, not verified here** | `Dockerfile` (base image digest, Debian snapshot, LLVM and zlib by SHA-256). The host has no Docker or Podman, so it was never built; container-vs-host identity is unknown |
-| Versioned QEMU and USB-installer images, kernel ELF, source tarball | implemented+tested (QEMU) | `make release`; `tools/release_test.py`: SUITES_RELEASE |
+| Versioned QEMU and USB-installer images, kernel ELF, source tarball | implemented+tested (QEMU) | `make release`; `make release` on commit dc2281f, then `tools/release_test.py`: **8/8** (checksums + signature, tampered `SHA256SUMS` rejected, no private key among 363 tracked files, release notes, source tarball = tracked files, QEMU image to the desktop under OVMF and SeaBIOS, USB image to the desktop from `usb-storage` behind xHCI with no other disk) |
 | `SHA256SUMS` and its signature | implemented+tested | OpenSSH `ssh-keygen -Y sign` (Ed25519); key generated locally outside the repo, public key in `release/`; release_test verifies it, rejects a modified `SHA256SUMS`, and finds no private key in the 300+ tracked files |
 | Release notes, `CHANGELOG.md`, `KNOWN-ISSUES.md` | implemented | `tools/release_notes.py` (CHANGELOG section + known issues + checksums + toolchain); KNOWN-ISSUES seeded from this file |
 | `make release`, `make release-test`, `make repro`, `make perf` | implemented | `tools/build.py release` dispatches to `tools/release.py` |
 | ISO image | **not made** | the project has no ISO; the raw images boot from disk and USB (D-1.0-6) |
 | `make dist` reproducible | **no** | its zip stores file modification times; release artifacts replace it (D-1.0-6) |
+
+Suites on the 1.0d/1.0g code (2026-11-07, same host, built with LLVM
+23.1.5). Every suite ran on commit 2ca9e07; the desktop suite failed
+there at both CPU counts (9/10: `resize-200-1600` captured Notes before
+the last typed key had arrived, a test race on the busy host) and was
+re-run on 85b43bb, which only adds a wait for that key to
+`tools/desktop_test.py`. 85b43bb is the last code commit.
+
+| Suite | -smp 1 | -smp 4 |
+|---|---|---|
+| Host unit tests (`make test`) | 14/14 suites, 7840 checks, 0 failures | n/a |
+| Image checks (`make check`) | 27/27 (58 user programs) | n/a |
+| Smoke | 5/5 | 5/5 |
+| Interaction | 23/23 | 23/23 |
+| Desktop | 10/10 (85b43bb; 9/10 on 2ca9e07) | 10/10 (85b43bb; 9/10 on 2ca9e07) |
+| Storage | 5/5 | 5/5 |
+| Network | 9/9 | 9/9 |
+| POSIX | 10/10 | 10/10 |
+| SMP (boots at 1/2/4/8 itself) | 8/8 | 8/8 |
+| Hardware drivers in QEMU | 12/12 | 12/12 |
+| Release artifacts (`make release-test`) | 8/8 | n/a |
+| Reproducibility (`repro_test.py --release`) | PASS | n/a |
+
+The 30-minute stress and the soak were not re-run.
 
 The reproducibility claim covers one host and one toolchain: different
 checkout paths and path lengths, separate dependency downloads, different
