@@ -563,9 +563,18 @@ def s_reboot(d):
     d.boot_after = d.g.mark()
     # Fresh session: cursor is back at the centre.
     d.cursor = (d.screen[0] // 2, d.screen[1] // 2)
+    # The fresh session starts the Welcome app again. Its window can map
+    # after the Terminal's and take the focus, so the typed command went
+    # to Welcome (seen at -smp 1 under host load). Dismiss it first, as
+    # main() does after the first boot.
+    d.g.wait_for(r"@@FOCUS id=\d+ app=Welcome", timeout=60, since=d.boot_after)
+    since = d.g.mark()
+    d.g.key("ret")
+    d.g.wait_for(r"@@CLIENT_GONE app=Welcome ", timeout=30, since=since)
+    since = d.g.mark()
     d.g.key("ctrl", "1")
-    d.g.wait_for(r"@@WIN_OPEN id=\d+ app=Terminal", timeout=15, since=d.boot_after)
-    time.sleep(0.5)
+    d.g.wait_for(r"@@WIN_OPEN id=\d+ app=Terminal", timeout=30, since=since)
+    d.wait_focus("Terminal", since)
     d.terminal("cat /home/notes/volatile.txt", r"@@TERM cat: /home/notes/volatile.txt: no such file or directory")
     d.terminal("cat /home/notes/example.txt", r"@@CAT path=/home/notes/example.txt len=\d+")
     return "reset via 8042; RAM file gone after restart, seeded example restored"
