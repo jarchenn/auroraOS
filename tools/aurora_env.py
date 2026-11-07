@@ -99,6 +99,8 @@ def portable(text: str) -> str:
     if external_build():
         for f in _path_forms(BUILD):
             text = text.replace(f, "<ROOT>/build")
+        # ... and the options that exist only because of that directory.
+        text = text.replace("-ffile-prefix-map=<ROOT>/build=./build ", "")
     for f in _path_forms(ROOT):
         text = text.replace(f, "<ROOT>")
     return text
