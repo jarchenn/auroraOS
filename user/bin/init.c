@@ -59,6 +59,16 @@ int main(void)
             close(fd);
     }
     setvbuf(stdout, NULL, _IOLBF, 0);
+#ifdef AURORA_FUZZ
+    /* 0.9d: the syscall-fuzzer build runs the coverage-guided fuzzer instead
+     * of the desktop, with its output on the serial console. The harness
+     * (tools/syscall_fuzz.py) stops QEMU after the requested duration. */
+    {
+        char *av[] = { "sysfuzz", "--threads", "4", "--seconds", "100000", NULL };
+        execv("/system/bin/sysfuzz", av);
+        printf("init: cannot exec sysfuzz: %s\n", strerror(errno));
+    }
+#endif
     struct sigaction sa;
     memset(&sa, 0, sizeof sa);
     sa.sa_handler = on_child;

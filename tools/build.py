@@ -38,27 +38,41 @@ VARIANTS = {
     "release": [],
     "test": ["-DAURORA_TEST=1", "-DAURORA_LOCKDEP=1", "-DAURORA_HEAP_DEBUG=1", "-DAURORA_UBSAN=1"],
     "panic": ["-DAURORA_TEST=1", "-DAURORA_PANIC_TEST=1"],
-    # 0.9d: the syscall fuzzer's kernel: the test build plus coverage.
+    # 0.9d: the syscall fuzzer's kernel: the test build plus coverage. The
+    # -DAURORA_FUZZ define also makes init run sysfuzz instead of the desktop
+    # (user programs read it too; see tools/build.py user flags).
     "fuzz": ["-DAURORA_TEST=1", "-DAURORA_LOCKDEP=1", "-DAURORA_HEAP_DEBUG=1", "-DAURORA_UBSAN=1",
-             "-DAURORA_KCOV=1"],
+             "-DAURORA_KCOV=1", "-DAURORA_FUZZ=1"],
 }
 
-# 0.9c/0.9d: instrumentation per variant, and the files that must never be
-# instrumented (the runtimes themselves, and code that runs before paging).
+# 0.9c/0.9d: instrumentation per variant.
+# UBSan is broad (a blocklist of the runtimes and the panic path). Coverage
+# (trace-pc) is an ALLOWLIST of the system-call-reachable subsystems only:
+# the hook reads per-CPU data through GS, which is not set up in early boot
+# or during AP start-up, so boot/arch code must never be instrumented (it
+# would fault before GS is ready and triple-fault the machine).
 UBSAN_FLAGS = ["-fsanitize=undefined", "-fno-sanitize=function,vptr,float-cast-overflow,float-divide-by-zero",
                "-fno-sanitize-recover=unreachable,return"]
 KCOV_FLAGS = ["-fsanitize-coverage=trace-pc"]
 NO_INSTRUMENT = {"kernel/core/ubsan.c", "kernel/core/kcov.c", "kernel/core/harden.c", "kernel/core/panic.c"}
+KCOV_FILES = {
+    "kernel/core/syscall.c", "kernel/core/process.c", "kernel/core/file.c", "kernel/core/signal.c",
+    "kernel/core/pty.c", "kernel/core/local.c", "kernel/core/elf.c", "kernel/core/random.c",
+    "kernel/core/clock.c", "kernel/core/oom.c",
+    "kernel/fs/vfs.c", "kernel/fs/pfs.c", "kernel/fs/ramfs.c", "kernel/fs/path.c", "kernel/fs/initramfs.c",
+    "kernel/net/stack.c", "kernel/net/tcp.c", "kernel/net/proto.c",
+    "kernel/memory/uvm.c",
+}
 
 
 def instrument_flags(variant: str, src: Path) -> list:
     r = rel(src).replace("\\", "/")
-    if r in NO_INSTRUMENT or not r.endswith(".c"):
+    if not r.endswith(".c"):
         return []
     flags = []
-    if "-DAURORA_UBSAN=1" in VARIANTS.get(variant, []):
+    if "-DAURORA_UBSAN=1" in VARIANTS.get(variant, []) and r not in NO_INSTRUMENT:
         flags += UBSAN_FLAGS
-    if "-DAURORA_KCOV=1" in VARIANTS.get(variant, []):
+    if "-DAURORA_KCOV=1" in VARIANTS.get(variant, []) and r in KCOV_FILES:
         flags += KCOV_FLAGS
     return flags
 
@@ -177,7 +191,7 @@ def build_kernel(variant: str) -> Path:
     sources = [s for s in sources if "host" not in s.parts] + [asset_c]
     objs = []
     stamp = vdir / "flags.txt"
-    flagline = " ".join(KERNEL_CFLAGS + defines + UBSAN_FLAGS + KCOV_FLAGS + sorted(NO_INSTRUMENT))
+    flagline = " ".join(KERNEL_CFLAGS + defines + UBSAN_FLAGS + KCOV_FLAGS + sorted(NO_INSTRUMENT) + sorted(KCOV_FILES))
     flags_changed = not stamp.exists() or stamp.read_text() != flagline
     vdir.mkdir(parents=True, exist_ok=True)
     if flags_changed:
@@ -221,7 +235,10 @@ def build_user(variant: str) -> dict:
     cc = env.require("clang", env.clang())
     udir = BUILD / variant / "user"
     objdir = udir / "obj"
-    flags = userland.target_flags(userland.USER_PROGRAM_FLAGS + [f'-DAURORA_VERSION="{VERSION}"'])
+    uextra = [f'-DAURORA_VERSION="{VERSION}"']
+    if variant == "fuzz":
+        uextra.append("-DAURORA_FUZZ=1")  # 0.9d: init runs sysfuzz instead of the desktop
+    flags = userland.target_flags(userland.USER_PROGRAM_FLAGS + uextra)
     stamp = udir / "flags.txt"
     flagline = " ".join(flags) + (userland.SYSROOT / "lib" / "aurora.stamp").read_text()
     force = not stamp.exists() or stamp.read_text() != flagline

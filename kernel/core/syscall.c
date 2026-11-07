@@ -948,7 +948,9 @@ static long sys_accept(struct process *p, int fd, uint64_t flags)
     if (!lf)
         return AE_BADF;
     struct file *f;
+    file_ref(lf); /* 0.9: survive a concurrent close during the block (see SYS_READ) */
     int r = local_accept(lf, false, &f); /* blocks unless the listener is O_NONBLOCK */
+    file_put(lf);
     return r ? r : install_new(p, f, flags);
 }
 
@@ -965,7 +967,10 @@ static long sys_sendmsg(struct process *p, int fd, uint64_t umsg)
         return AE_INVAL;
     if (m.nfds && copy_from_user(p, fds, m.fds, m.nfds * sizeof fds[0]))
         return AE_FAULT;
-    return local_send(p, f, m.buf, m.len, fds, m.nfds, (m.flags & AURORA_MSG_DONTWAIT) != 0);
+    file_ref(f); /* 0.9: survive a concurrent close during a block (see SYS_READ) */
+    long r = local_send(p, f, m.buf, m.len, fds, m.nfds, (m.flags & AURORA_MSG_DONTWAIT) != 0);
+    file_put(f);
+    return r;
 }
 
 static long sys_recvmsg(struct process *p, int fd, uint64_t umsg)
@@ -977,7 +982,9 @@ static long sys_recvmsg(struct process *p, int fd, uint64_t umsg)
     if (copy_from_user(p, &m, umsg, sizeof m))
         return AE_FAULT;
     uint32_t nfds = MIN(m.nfds, AURORA_MSG_FDS), flags = 0;
+    file_ref(f); /* 0.9: survive a concurrent close during a block (see SYS_READ) */
     long r = local_recv(p, f, m.buf, m.len, m.fds, &nfds, &flags, (m.flags & AURORA_MSG_DONTWAIT) != 0);
+    file_put(f);
     if (r < 0)
         return r;
     m.nfds = nfds;
@@ -1263,13 +1270,30 @@ void syscall_dispatch(struct interrupt_frame *f)
     case SYS_OPEN: r = sys_open(p, a, (uint32_t)b, (uint32_t)c); break;
     case SYS_CLOSE: r = proc_fd_close(p, (int)a); break;
     case SYS_READ: {
+        /* 0.9: hold a reference across the (possibly blocking) call so that
+         * another thread closing this fd while we sleep cannot free the file
+         * or its socket/pipe/pty end under us (use-after-free found by the
+         * syscall fuzzer at -smp 4; the freed object's 0xDD poison turned it
+         * into a clean fault). */
         struct file *fl = proc_fd_get(p, (int)a);
-        r = fl ? file_read(p, fl, b, c) : AE_BADF;
+        if (fl) {
+            file_ref(fl);
+            r = file_read(p, fl, b, c);
+            file_put(fl);
+        } else {
+            r = AE_BADF;
+        }
         break;
     }
     case SYS_WRITE: {
         struct file *fl = proc_fd_get(p, (int)a);
-        r = fl ? file_write(p, fl, b, c) : AE_BADF;
+        if (fl) {
+            file_ref(fl);
+            r = file_write(p, fl, b, c);
+            file_put(fl);
+        } else {
+            r = AE_BADF;
+        }
         break;
     }
     case SYS_LSEEK: {

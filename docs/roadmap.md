@@ -123,10 +123,51 @@ The 0.2 deferral is resolved first: the desktop leaves the kernel
 Acceptance: `make desktop` (10 scenarios, golden screenshots in
 `tests/golden/`), plus every earlier suite, at `-smp 1` and `-smp 4`.
 
-## 0.8 and later
+## 0.8: Real hardware
 
-Not started. 0.8 needs a physical reference machine, which the agent that
-builds Aurora cannot test on.
+Not owned by this branch. 0.8 needs a physical reference machine and is built
+in parallel by another agent (UEFI/OVMF, MSI-X, AHCI, NVMe, xHCI/USB HID,
+FAT32, e1000e, HDA).
+
+## 0.9: Hardening (in progress, branch `roadmap-0.9`)
+
+Turns "it works" into "it holds up". Version `0.9.0-pre` (0.8 not merged).
+Evidence and the acceptance matrix are in `STATUS.md`; decisions D-0.9-* in
+[decisions.md](decisions.md); the threat model in
+[threat-model.md](threat-model.md).
+
+* 0.9a kernel memory protections: NX, W^X kernel sections, SMEP, SMAP
+  (`stac`/`clac` only in the copy-to/from-user helpers, enforced by
+  `make check`), UMIP, guard pages under every kernel and IST stack,
+  `-fstack-protector-strong`, no kernel pointers in user-visible logs.
+  Meltdown status is read and logged; KPTI is not needed on the reference
+  CPU and is documented (D-0.9-2).
+* 0.9b user memory protections: ASLR (stack, heap, mmap, PIE), non-executable
+  stacks, W^X by default with a reserved `MAP_JIT` opt-in.
+* 0.9c debug-build sanitizers: heap redzones, poison-on-free with a
+  quarantine, double-free detection, and a minimal kernel UBSan runtime.
+* 0.9d fuzzing: a coverage-guided syscall fuzzer (`-fsanitize-coverage`,
+  per-task coverage via `SYS_KCOV`, run in QEMU at `-smp 4`) and host-side
+  libFuzzer harnesses for the ELF loader, filesystem-image mount,
+  IPv4/TCP/UDP/DHCP/DNS, fonts and a USB HID report-descriptor parser. Every
+  finding becomes a regression test; the corpus lives in the repo.
+* 0.9e crash consistency: a block-layer write log that replays any prefix of
+  writes, and a PFS fsck. 1,000 random cut points each pass fsck, fsynced
+  files intact, and no file holding another's data (virtio-blk; NVMe pending
+  0.8).
+* 0.9f entropy and time: a ChaCha20/BLAKE2s CSPRNG seeded from
+  RDSEED/RDRAND, jitter, interrupt timing and virtio-rng; a blocking
+  `getrandom`; separate monotonic and wall clocks with `clock_settime`.
+* 0.9g TLS: BearSSL in user space, a CA bundle with an update path, chain and
+  hostname validation, HTTPS in `fetch`.
+* 0.9h resource limits: per-process memory, fd and process-count limits, and
+  an OOM killer that logs and kills instead of panicking.
+* 0.9i threat model: [threat-model.md](threat-model.md).
+
+## 0.8 reference (unchanged)
+
+0.8 needs a physical reference machine, which the agent that builds Aurora
+cannot test on.
 
 ## Later items (from the 0.1 roadmap)
 

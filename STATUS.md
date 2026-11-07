@@ -1,4 +1,9 @@
-# Status — Aurora OS 0.7.0
+# Status — Aurora OS 0.9.0-pre
+
+> **0.9 "Hardening"** is in progress on branch `roadmap-0.9` (version
+> `0.9.0-pre`, since 0.8 is not merged yet). Its acceptance matrix and the
+> 0.9 run results are at the end of this file, under "0.9: Hardening". The
+> 0.1–0.7 sections below are unchanged from the 0.7 release.
 
 Status values: **implemented+tested** (emulator evidence), **implemented+host-tested**
 (unit tests only), **implemented, manual**, **incomplete**, **not implemented**.

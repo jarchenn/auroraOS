@@ -11,7 +11,7 @@ B := $(PYTHON) tools/build.py
 MEM ?= 256M
 SMP ?= 1
 
-.PHONY: all help deps run run-bios debug test smoke integration storage network smp stress posix desktop soak check clean dist
+.PHONY: all help deps run run-bios debug test smoke integration storage network smp stress posix desktop soak check clean dist hardening fuzz fuzz-run crashcheck tls
 
 all:
 	$(B) build --variant release
@@ -69,6 +69,31 @@ desktop:
 soak:
 	$(B) build --variant test
 	$(PYTHON) tools/interaction_test.py --soak 240
+
+# 0.9 hardening
+hardening:
+	$(B) build --variant test
+	$(PYTHON) tools/hardening_test.py
+
+tls:
+	$(B) build --variant test
+	$(PYTHON) tools/tls_test.py
+
+crashcheck:
+	$(B) build --variant test
+	$(PYTHON) tools/crashcheck.py --cuts 1000 --rounds 150
+
+fuzz:
+	$(PYTHON) tools/fuzz_build.py ci
+
+fuzz-run:
+	$(PYTHON) tools/fuzz_build.py run --seconds 60
+
+# 0.9d: the coverage-guided syscall fuzzer at -smp 4. SECONDS defaults to one
+# hour; the 24-hour acceptance run is AURORA_FUZZ_SECONDS=86400 (see STATUS.md).
+syscall-fuzz:
+	$(B) build --variant fuzz
+	$(PYTHON) tools/syscall_fuzz.py --smp 4 --seconds $(or $(SECONDS),3600)
 
 check:
 	$(B) check --variant release
