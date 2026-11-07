@@ -109,6 +109,39 @@ class Servers:
         self.source.close()
 
 
+class HostLoad:
+    """Samples the host's total CPU load every 5 s while the runs go on
+    (Windows: typeperf). Other work on the host slows QEMU down, so the
+    load is part of the result."""
+
+    def __init__(self):
+        self.samples = []
+        self.proc = None
+        if env.IS_WINDOWS:
+            try:
+                self.proc = subprocess.Popen(["typeperf", r"\Processor(_Total)\% Processor Time", "-si", "5"],
+                                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+                threading.Thread(target=self._read, daemon=True).start()
+            except OSError:
+                self.proc = None
+
+    def _read(self):
+        for line in self.proc.stdout:
+            m = re.match(r'^"[^"]+","([0-9.]+)"', line.strip())
+            if m:
+                self.samples.append(float(m.group(1)))
+
+    def stop(self):
+        if self.proc and self.proc.poll() is None:
+            self.proc.terminate()
+
+    def summary(self):
+        if not self.samples:
+            return None
+        return {"median": statistics.median(self.samples), "min": min(self.samples), "max": max(self.samples),
+                "samples": len(self.samples)}
+
+
 def wait_serial(g, pattern, timeout, since=0):
     """Polls the serial log every 10 ms; returns (match, host time)."""
     rx = re.compile(pattern, re.M)
@@ -140,6 +173,7 @@ def boot_run(image, smp, i):
 
 SCRIPT = """echo PERF_BEGIN
 bench settle net
+bench tscmark begin
 bench calib
 bench syscall
 bench ctxsw
@@ -153,6 +187,7 @@ bench framedump
 echo PERF_CURSOR_START
 sleep 7
 bench framedump
+bench tscmark end
 echo PERF_DONE
 """
 
@@ -172,10 +207,13 @@ def bench_run(variant, smp, i, servers):
     res = {}
     try:
         g.start()
+        # Host time at which each TSC mark appears on the serial log: the
+        # TSC rate is measured against the host clock over the whole run.
+        _, t_begin = wait_serial(g, r"name=tscmark_begin tsc=\d+ guest_ms=\d+\s", 300)
         wait_serial(g, r"AURORA_FRAMESTATS kind=full", 600)
         m, _ = wait_serial(g, r"^PERF_CURSOR_START", 60)
         # The report printed by the first framedump (after the full run)
-        # cleared the counters; move the mouse in a circle for 5 s.
+        # cleared the counters; move the mouse in a square for 5 s.
         t_end = time.perf_counter() + 5
         k = 0
         while time.perf_counter() < t_end:
@@ -185,10 +223,12 @@ def bench_run(variant, smp, i, servers):
             k += 1
             time.sleep(0.01)
         res["mouse_events"] = k
-        wait_serial(g, r"^PERF_DONE", 120, since=m.end())
+        _, t_mark_end = wait_serial(g, r"name=tscmark_end tsc=\d+ guest_ms=\d+\s", 120, since=m.end())
+        wait_serial(g, r"^PERF_DONE", 60, since=m.end())
         text = g.serial()
     finally:
         g.stop()
+    res["host_marks_s"] = [t_begin, t_mark_end]
     for line in text.splitlines():
         if line.startswith("AURORA_BENCH "):
             d = kv(line)
@@ -202,25 +242,36 @@ def bench_run(variant, smp, i, servers):
 
 
 def metrics(b):
-    """Flatten one bench run into {metric: value} with units in the name."""
+    """Flatten one bench run into {metric: value} with units in the name.
+    TSC ticks are converted with the rate measured against the host clock
+    between the two marks (about a minute apart)."""
     if b["file"]["bad"] != "0" or b.get("errors"):
         raise KeyError(f"bench reported errors: {b.get('errors')} file bad={b['file']['bad']}")
-    hz = int(b["calib"]["tsc_hz"])
+    t0, t1 = b["host_marks_s"]
+    m0, m1 = b["tscmark_begin"], b["tscmark_end"]
+    hz = (int(m1["tsc"]) - int(m0["tsc"])) / (t1 - t0)
+    # Fraction of host time the guest's PIT clock kept: below 1 when the
+    # host did not run the vCPU in time (a busy host).
+    guest_clock = (int(m1["guest_ms"]) - int(m0["guest_ms"])) / 1000 / (t1 - t0)
     fs = b["framestats"]
     full = next(f for f in fs if f["kind"] == "full")
     cursor = [f for f in fs if f["kind"] == "sample"][-1]  # the second framedump
     us = lambda cyc: int(cyc) * 1e6 / hz  # noqa: E731
+    sec = lambda cyc: int(cyc) / hz  # noqa: E731
+    kib_s = lambda nbytes, cyc: int(nbytes) / 1024 / sec(cyc)  # noqa: E731
     return {
-        "syscall_ns": int(b["syscall"]["ns_per_op"]),
-        "ctxsw_pipe_ns_per_switch": int(b["ctxsw"]["ns_per_switch"]),
-        "ctxsw_pipe_ns_per_round": int(b["ctxsw"]["ns_per_round"]),
+        "tsc_ghz": hz / 1e9,
+        "guest_clock_vs_host": guest_clock,
+        "syscall_ns": sec(b["syscall"]["cyc"]) * 1e9 / int(b["syscall"]["iters"]),
+        "ctxsw_pipe_ns_per_switch": sec(b["ctxsw"]["cyc"]) * 1e9 / (2 * int(b["ctxsw"]["rounds"])),
+        "ctxsw_pipe_ns_per_round": sec(b["ctxsw"]["cyc"]) * 1e9 / int(b["ctxsw"]["rounds"]),
         "ctxsw_pipe_kernel_switches_per_round": int(b["ctxsw"]["kernel_switches"]) / int(b["ctxsw"]["rounds"]),
+        "yield_ns": sec(b["yield"]["cyc"]) * 1e9 / int(b["yield"]["yields"]),
         "yield_kernel_switches_per_yield": int(b["yield"]["kernel_switches"]) / int(b["yield"]["yields"]),
-        "yield_ns": int(b["yield"]["ns_per_yield"]),
-        "pfs_write_fsync_kib_s": int(b["file"]["write_kib_s"]),
-        "pfs_read_kib_s": int(b["file"]["read_kib_s"]),
-        "tcp_send_kib_s": int(b["tcp_send"]["kib_s"]),
-        "tcp_recv_kib_s": int(b["tcp_recv"]["kib_s"]),
+        "pfs_write_fsync_kib_s": kib_s(b["file"]["bytes"], b["file"]["write_cyc"]),
+        "pfs_read_kib_s": kib_s(b["file"]["read_bytes"], b["file"]["read_cyc"]),
+        "tcp_send_kib_s": kib_s(b["tcp_send"]["bytes"], b["tcp_send"]["cyc"]),
+        "tcp_recv_kib_s": kib_s(b["tcp_recv"]["bytes"], b["tcp_recv"]["cyc"]),
         "frame_full_median_us": us(full["median_cyc"]),
         "frame_full_p90_us": us(full["p90_cyc"]),
         "frame_cursor_median_us": us(cursor["median_cyc"]),
@@ -272,6 +323,7 @@ def main():
     OUT.mkdir(parents=True, exist_ok=True)
     WORK.mkdir(parents=True, exist_ok=True)
     servers = Servers()
+    load = HostLoad()
     boots, benches, raw, failures = [], [], [], []
     try:
         for i in range(a.runs):
@@ -295,10 +347,12 @@ def main():
                 print(f"run {i}: bench FAILED: {failures[-1]}", flush=True)
     finally:
         servers.close()
+        load.stop()
     result = {
         "date": time.strftime("%Y-%m-%d %H:%M:%S %z"), "variant": a.variant, "smp": a.smp, "runs": a.runs,
         "memory": "256M", "machine": "pc, TCG, -cpu qemu64,+nx, pinned OVMF", "host": host_info(),
         "boot": summarise(boots) if boots else {}, "bench": summarise(benches) if benches else {},
+        "host_cpu_load_pct": load.summary(),
         "raw": raw, "failures": failures, "host_tcp_log": servers.log,
     }
     (OUT / f"perf-smp{a.smp}.json").write_text(json.dumps(result, indent=1))
@@ -308,6 +362,7 @@ def main():
     for part in ("boot", "bench"):
         for k, s in result[part].items():
             print(f"| {k} | {s['median']:.3g} | {s['min']:.3g} | {s['max']:.3g} | {s['spread_pct']:.0f} % |")
+    print(f"host CPU load during the runs (typeperf): {result['host_cpu_load_pct']}")
     for f in failures:
         print("FAILED:", f)
     sys.exit(1 if failures or not benches else 0)

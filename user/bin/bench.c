@@ -1,12 +1,14 @@
 /* bench: in-guest micro-benchmarks for the 1.0g performance baseline
  * (tools/perf_test.py). Each prints one line
  *     AURORA_BENCH name=<test> key=value ...
- * on stdout. Timing uses CLOCK_MONOTONIC (millisecond resolution), so each
- * timed loop runs for at least RUN_MS; the frame statistics use the TSC,
- * whose rate `bench calib` measures against the same clock.
+ * on stdout. Times are TSC ticks (`cyc=`): the guest's PIT-based clock
+ * loses ticks when the host is busy, the TSC (under TCG: the host's) does
+ * not. tools/perf_test.py converts ticks to time with a rate it measures
+ * against the host clock between two `bench tscmark` lines.
  *
  *   bench settle [NET]                wait for the desktop (Welcome running), and the network if NET
- *   bench calib                       TSC ticks per second
+ *   bench calib                       TSC ticks per second of guest clock (contention check)
+ *   bench tscmark TAG                 print the TSC and the guest clock
  *   bench syscall                     getppid() round trip
  *   bench ctxsw                       pipe ping-pong between two processes
  *   bench yield                       sched_yield() between two processes
@@ -29,7 +31,9 @@
 #include <sys/wait.h>
 #include <aurora.h>
 
-#define RUN_MS 1000
+/* Each timed loop runs for at least run_cyc TSC ticks (about 1 s; set in
+ * main from a 200 ms estimate against the guest clock). */
+static uint64_t run_cyc;
 
 static uint8_t buf[64 * 1024], rbuf[64 * 1024];
 
@@ -55,33 +59,44 @@ static uint64_t switches(void)
 
 static int calib(void)
 {
+    /* The guest clock (PIT ticks) against the TSC over 1 s of guest time.
+     * Under TCG the TSC follows the host's TSC; the PIT loses ticks when
+     * the host does not run the vCPU in time, so tools/perf_test.py uses
+     * this only as a contention indicator and calibrates the TSC against
+     * the host clock with `bench tscmark`. */
     uint64_t m0 = now_ms(), m;
-    while ((m = now_ms()) == m0) /* start on a millisecond edge */
+    while ((m = now_ms()) == m0)
         ;
     uint64_t t0 = tsc();
     while (now_ms() < m + 1000)
         ;
     uint64_t t1 = tsc();
     uint64_t m1 = now_ms();
-    printf("AURORA_BENCH name=calib tsc_hz=%llu ms=%llu\n",
+    printf("AURORA_BENCH name=calib tsc_per_guest_s=%llu ms=%llu\n",
            (unsigned long long)((t1 - t0) * 1000 / (m1 - m)), (unsigned long long)(m1 - m));
+    return 0;
+}
+
+static int tscmark(const char *tag)
+{
+    printf("AURORA_BENCH name=tscmark_%s tsc=%llu guest_ms=%llu\n", tag, (unsigned long long)tsc(),
+           (unsigned long long)now_ms());
     return 0;
 }
 
 static int bench_syscall(void)
 {
-    uint64_t n = 1000, ms = 0;
+    uint64_t n = 1000, ms = 0; /* ms: TSC ticks (name kept short) */
     for (;;) {
-        uint64_t t0 = now_ms();
+        uint64_t t0 = tsc();
         for (uint64_t i = 0; i < n; i++)
             (void)getppid();
-        ms = now_ms() - t0;
-        if (ms >= RUN_MS)
+        ms = tsc() - t0;
+        if (ms >= run_cyc)
             break;
         n *= 2;
     }
-    printf("AURORA_BENCH name=syscall iters=%llu ms=%llu ns_per_op=%llu\n", (unsigned long long)n,
-           (unsigned long long)ms, (unsigned long long)(ms * 1000000 / n));
+    printf("AURORA_BENCH name=syscall iters=%llu cyc=%llu\n", (unsigned long long)n, (unsigned long long)ms);
     return 0;
 }
 
@@ -103,7 +118,7 @@ static int bench_ctxsw(void)
         }
     }
     char c = 'x';
-    uint64_t rounds = 0, s0 = switches(), t0 = now_ms(), ms;
+    uint64_t rounds = 0, s0 = switches(), t0 = tsc(), ms;
     do {
         for (int i = 0; i < 256; i++) {
             if (write(a[1], &c, 1) != 1 || read(b[0], &c, 1) != 1) {
@@ -112,15 +127,14 @@ static int bench_ctxsw(void)
             }
         }
         rounds += 256;
-    } while ((ms = now_ms() - t0) < RUN_MS);
+    } while ((ms = tsc() - t0) < run_cyc);
     uint64_t sw = switches() - s0;
     c = 'q';
     write(a[1], &c, 1);
     waitpid(pid, NULL, 0);
     /* Two switches per round trip on one CPU (more if other tasks run). */
-    printf("AURORA_BENCH name=ctxsw rounds=%llu ms=%llu ns_per_round=%llu ns_per_switch=%llu kernel_switches=%llu\n",
-           (unsigned long long)rounds, (unsigned long long)ms, (unsigned long long)(ms * 1000000 / rounds),
-           (unsigned long long)(ms * 1000000 / (2 * rounds)), (unsigned long long)sw);
+    printf("AURORA_BENCH name=ctxsw rounds=%llu cyc=%llu kernel_switches=%llu\n", (unsigned long long)rounds,
+           (unsigned long long)ms, (unsigned long long)sw);
     return 0;
 }
 
@@ -131,10 +145,10 @@ static int bench_yield(void)
         perror("bench: pipe");
         return 1;
     }
-    uint64_t s0 = switches(), t0 = now_ms();
+    uint64_t s0 = switches(), t0 = tsc();
     pid_t pid = fork();
     uint64_t n = 0;
-    while (now_ms() - t0 < RUN_MS) {
+    while (tsc() - t0 < run_cyc) {
         for (int i = 0; i < 64; i++)
             sched_yield();
         n += 64;
@@ -143,13 +157,12 @@ static int bench_yield(void)
         write(r[1], &n, sizeof n);
         _exit(0);
     }
-    uint64_t ms = now_ms() - t0, nc = 0;
+    uint64_t ms = tsc() - t0, nc = 0;
     read(r[0], &nc, sizeof nc);
     waitpid(pid, NULL, 0);
     uint64_t sw = switches() - s0;
-    printf("AURORA_BENCH name=yield yields=%llu ms=%llu ns_per_yield=%llu kernel_switches=%llu\n",
-           (unsigned long long)(n + nc), (unsigned long long)ms, (unsigned long long)(ms * 1000000 / (n + nc)),
-           (unsigned long long)sw);
+    printf("AURORA_BENCH name=yield yields=%llu cyc=%llu kernel_switches=%llu\n", (unsigned long long)(n + nc),
+           (unsigned long long)ms, (unsigned long long)sw);
     return 0;
 }
 
@@ -161,7 +174,7 @@ static int bench_file(const char *dir, int count, size_t size)
     for (size_t i = 0; i < size; i++)
         buf[i] = (uint8_t)(i * 13 + (i >> 9));
     uint32_t want = crc32_update(0, buf, size);
-    uint64_t t0 = now_ms();
+    uint64_t t0 = tsc();
     for (int i = 0; i < count; i++) {
         snprintf(path, sizeof path, "%s/bench%03d.dat", dir, i);
         int fd = open(path, O_CREAT | O_TRUNC | O_WRONLY, 0644);
@@ -170,13 +183,13 @@ static int bench_file(const char *dir, int count, size_t size)
             return 1;
         }
     }
-    uint64_t wms = now_ms() - t0;
+    uint64_t wms = tsc() - t0;
     /* Pass 0 checks the contents (untimed); then whole passes over all
-     * files are timed until RUN_MS has passed. */
+     * files are timed until run_cyc has passed. */
     int bad = 0;
     uint64_t rms = 0, rbytes = 0;
-    for (int pass = 0; pass == 0 || rms < RUN_MS; pass++) {
-        t0 = now_ms();
+    for (int pass = 0; pass == 0 || rms < run_cyc; pass++) {
+        t0 = tsc();
         for (int i = 0; i < count; i++) {
             snprintf(path, sizeof path, "%s/bench%03d.dat", dir, i);
             int fd = open(path, O_RDONLY);
@@ -193,7 +206,7 @@ static int bench_file(const char *dir, int count, size_t size)
                 bad += crc32_update(0, rbuf, size) != want;
         }
         if (pass > 0) {
-            rms += now_ms() - t0;
+            rms += tsc() - t0;
             rbytes += (uint64_t)count * size;
         }
     }
@@ -203,10 +216,9 @@ static int bench_file(const char *dir, int count, size_t size)
     }
     sync();
     uint64_t total = (uint64_t)count * size;
-    printf("AURORA_BENCH name=file files=%d size=%zu bytes=%llu write_ms=%llu read_ms=%llu write_kib_s=%llu "
-           "read_kib_s=%llu read_bytes=%llu bad=%d\n", count, size, (unsigned long long)total,
-           (unsigned long long)wms, (unsigned long long)rms, (unsigned long long)(wms ? total * 1000 / 1024 / wms : 0),
-           (unsigned long long)(rms ? rbytes * 1000 / 1024 / rms : 0), (unsigned long long)rbytes, bad);
+    printf("AURORA_BENCH name=file files=%d size=%zu bytes=%llu write_cyc=%llu read_cyc=%llu read_bytes=%llu "
+           "bad=%d\n", count, size, (unsigned long long)total, (unsigned long long)wms, (unsigned long long)rms,
+           (unsigned long long)rbytes, bad);
     return bad != 0;
 }
 
@@ -232,7 +244,7 @@ static int bench_tcp(const char *ip, const char *port, uint64_t bytes)
     int s = tcp_connect(ip, port);
     if (s < 0)
         return 1;
-    uint64_t t0 = now_ms(), sent = 0;
+    uint64_t t0 = tsc(), sent = 0;
     while (sent < bytes) {
         size_t chunk = bytes - sent < 16384 ? (size_t)(bytes - sent) : 16384;
         long w = aurora_send(s, buf + (sent % 32768), chunk);
@@ -244,14 +256,13 @@ static int bench_tcp(const char *ip, const char *port, uint64_t bytes)
     }
     char ok[2];
     long r = aurora_recv(s, ok, 2, 60000);
-    uint64_t ms = now_ms() - t0;
+    uint64_t ms = tsc() - t0;
     close(s);
     if (r != 2 || ok[0] != 'O' || ok[1] != 'K') {
         printf("bench: no OK from the sink\n");
         return 1;
     }
-    printf("AURORA_BENCH name=tcp_send bytes=%llu ms=%llu kib_s=%llu\n", (unsigned long long)bytes,
-           (unsigned long long)ms, (unsigned long long)(ms ? bytes * 1000 / 1024 / ms : 0));
+    printf("AURORA_BENCH name=tcp_send bytes=%llu cyc=%llu\n", (unsigned long long)bytes, (unsigned long long)ms);
     return 0;
 }
 
@@ -260,7 +271,7 @@ static int bench_tcprecv(const char *ip, const char *port, uint64_t bytes)
     int s = tcp_connect(ip, port);
     if (s < 0)
         return 1;
-    uint64_t t0 = now_ms(), got = 0;
+    uint64_t t0 = tsc(), got = 0;
     uint32_t crc = 0;
     if (aurora_send(s, "G", 1) != 1)
         return 1;
@@ -273,10 +284,10 @@ static int bench_tcprecv(const char *ip, const char *port, uint64_t bytes)
         crc = crc32_update(crc, rbuf, (size_t)r);
         got += (uint64_t)r;
     }
-    uint64_t ms = now_ms() - t0;
+    uint64_t ms = tsc() - t0;
     close(s);
-    printf("AURORA_BENCH name=tcp_recv bytes=%llu ms=%llu kib_s=%llu crc=%08x\n", (unsigned long long)got,
-           (unsigned long long)ms, (unsigned long long)(ms ? got * 1000 / 1024 / ms : 0), (unsigned)crc);
+    printf("AURORA_BENCH name=tcp_recv bytes=%llu cyc=%llu crc=%08x\n", (unsigned long long)got,
+           (unsigned long long)ms, (unsigned)crc);
     return 0;
 }
 
@@ -327,6 +338,12 @@ int main(int argc, char **argv)
     const char *c = argc > 1 ? argv[1] : "";
     if (!strcmp(c, "settle"))
         return settle(argc > 2);
+    uint64_t m0 = now_ms(), t0 = tsc();
+    while (now_ms() < m0 + 200)
+        ;
+    run_cyc = (tsc() - t0) * 5;
+    if (!strcmp(c, "tscmark"))
+        return tscmark(argc > 2 ? argv[2] : "x");
     if (!strcmp(c, "calib"))
         return calib();
     if (!strcmp(c, "syscall"))
@@ -345,7 +362,7 @@ int main(int argc, char **argv)
         return signal_display(SIGUSR2);
     if (!strcmp(c, "framedump"))
         return signal_display(SIGUSR1);
-    fprintf(stderr, "usage: bench calib|syscall|ctxsw|yield|file DIR [N] [SIZE]|tcp IP PORT BYTES|"
+    fprintf(stderr, "usage: bench settle [net]|calib|tscmark TAG|syscall|ctxsw|yield|file DIR [N] [SIZE]|tcp IP PORT BYTES|"
                     "tcprecv IP PORT BYTES|frames|framedump\n");
     return 2;
 }
