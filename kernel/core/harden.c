@@ -130,10 +130,13 @@ __attribute__((noinline)) static int recurse(int n)
     return recurse(n + 1) + buf[0] + buf[511];
 }
 
+/* Overruns a local array just far enough to clobber the stack canary (which
+ * -fstack-protector-strong places just below the saved RBP) without reaching
+ * the caller's frame, so the epilogue's check fires in this function. */
 __attribute__((noinline)) static void smash(volatile size_t n)
 {
     char buf[16];
-    memset(buf, 0x41, n); /* n > 16: runs over the canary */
+    memset(buf, 0x41, n);
     __asm__ volatile("" : : "r"(buf) : "memory");
 }
 
@@ -234,7 +237,7 @@ static void run_test(int id, struct aurora_harden_result *r)
             recurse(0);
             break;
         case AURORA_HT_CANARY:
-            smash(64);
+            smash(32); /* buf(16) + canary(8) + saved rbp(8): stops before the caller's frame */
             break;
         case AURORA_HT_HEAP_OVERFLOW: {
             volatile uint8_t *p = kmalloc(40);
@@ -262,9 +265,8 @@ static void run_test(int id, struct aurora_harden_result *r)
             break;
         }
         case AURORA_HT_UBSAN: {
-            volatile int s = 70;
-            volatile uint32_t x = 1;
-            x = x << s;
+            extern uint32_t harden_ubsan_trigger(volatile int);
+            volatile uint32_t x = harden_ubsan_trigger(70); /* instrumented (ubsan_trigger.c) */
             (void)x;
             break;
         }
