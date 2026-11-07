@@ -26,9 +26,27 @@ static void log_release(uint64_t f)
     irq_restore(f);
 }
 
+void serial_stall_info(unsigned *n, uint8_t regs[4]);
+
+static void report_serial_stall(void)
+{
+    static unsigned reported;
+    unsigned n;
+    uint8_t r[4];
+    serial_stall_info(&n, r);
+    if (n == reported)
+        return;
+    reported = n;
+    char b[96];
+    int len = k_snprintf(b, sizeof b, "serial: transmitter stalled (%u), reprogrammed; ier=%x lcr=%x mcr=%x lsr=%x\n",
+                         n, r[0], r[1], r[2], r[3]);
+    serial_write(b, (size_t)len);
+}
+
 void klog_raw(const char *s)
 {
     uint64_t f = log_acquire();
+    report_serial_stall();
     serial_write(s, strlen(s));
     if (console_enabled)
         console_write(s);
