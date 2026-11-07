@@ -67,15 +67,20 @@ class Desktop:
     def move_to(self, x, y):
         x = max(0, min(self.screen[0] - 1, x))
         y = max(0, min(self.screen[1] - 1, y))
-        for _ in range(3):
-            dx, dy = x - self.cursor[0], y - self.cursor[1]
-            if dx == 0 and dy == 0:
-                return
+        # One PS/2 step at a time, each confirmed by the guest before the
+        # next. QEMU's PS/2 queue holds 4 packets; motion that arrives while
+        # it is full (a vCPU stalled by host load) is accumulated and only
+        # sent on the next input event, so a burst of steps could leave the
+        # end of a move inside QEMU and the cursor short of its target (seen
+        # at -smp 1 under load: 87 px of a dock move never arrived).
+        while self.cursor != (x, y):
+            cx, cy = self.cursor
+            sx = max(-60, min(60, x - cx))
+            sy = max(-60, min(60, y - cy))
             since = self.g.mark()
-            self.g.mouse_move(dx, dy)
-            m = self.g.wait_for(rf"@@CURSOR x={x} y={y}\b", timeout=15, since=since)
-            self.cursor = (x, y)
-            return
+            self.g.mouse_move(sx, sy)
+            self.g.wait_for(rf"@@CURSOR x={cx + sx} y={cy + sy}\b", timeout=30, since=since)
+            self.cursor = (cx + sx, cy + sy)
 
     def click(self, x, y, double=False):
         self.move_to(x, y)
