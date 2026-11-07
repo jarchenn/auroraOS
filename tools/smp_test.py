@@ -212,12 +212,21 @@ def t_stress(seconds):
             # window churn: open and close apps while the work runs
             for _ in range(3):
                 app = rng.choice(["2", "3", "4"])
+                name = {"2": "Files", "3": "Notes", "4": "Settings"}[app]
+                # Apps are single-instance: a Ctrl+N while the previous
+                # instance is still exiting goes to that dying client and
+                # opens nothing. So wait for this app's own window to open
+                # (not any @@FOCUS, which the previous close also emits),
+                # and after Ctrl+W for its client to be gone. A launch
+                # under 3 fsstress + 4 CPU hogs + TCP on a loaded host can
+                # take far longer than an idle one; the timeout bounds a
+                # hang, it is not a latency claim.
                 since = g.mark()
                 g.key("ctrl", app)
-                g.wait_for(r"@@WIN_OPEN id=\d+|@@FOCUS", timeout=20, since=since)
-                time.sleep(0.3)
+                g.wait_for(rf"@@WIN_OPEN id=\d+ app={name}\b", timeout=120, since=since)
+                since = g.mark()
                 g.key("ctrl", "w")
-                time.sleep(0.3)
+                g.wait_for(rf"@@CLIENT_GONE app={name} ", timeout=120, since=since)
                 churn += 1
             g.key("ctrl", "1")  # back to the Terminal
             time.sleep(0.5)
