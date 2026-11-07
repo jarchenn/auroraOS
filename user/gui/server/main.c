@@ -5,6 +5,7 @@
  * restarts it if it exits. */
 #include "server.h"
 #include "compose.h"
+#include "ime.h"
 #include "lib.h"
 #include <aurora.h>
 #include <errno.h>
@@ -88,8 +89,73 @@ static struct menu_item app_items[] = {
 #define MENU_W 220
 #define SETTINGS_FILE "/home/.display.conf"
 
+/* 1.6: drag and drop. A drag starts when the app holding the pointer
+ * sends C_DRAG_START; the server then owns the pointer until the button
+ * is released and delivers S_DROP to the window under it. */
+static struct {
+    bool active;
+    struct client *src;
+    char mime[32];
+    char label[64];
+    char *data;
+    uint32_t len;
+    struct rect drawn;   /* label badge on screen */
+} dnd;
+
+/* 1.6: accessibility queries being collected for one requester. */
+static struct {
+    struct client *req;
+    uint32_t serial;
+    int outstanding;
+    uint64_t deadline;
+} a11yq;
+
+static void paint_dnd(struct surface *s);
+static struct rect dnd_rect(void);
+
 int32_t desktop_width(void) { return scr_w; }
 int32_t desktop_height(void) { return scr_h; }
+
+/* ---- 1.6: outputs ---------------------------------------------------------------- */
+
+static struct rect outputs[AURORA_DISP_MAX_OUTPUTS];
+static int noutputs;
+static uint32_t out_driver;
+
+static void read_outputs(void)
+{
+    struct aurora_display_outputs o;
+    noutputs = 0;
+    if (ioctl(disp_fd, AURORA_DISP_OUTPUTS, &o) == 0 && o.n > 0) {
+        out_driver = o.driver;
+        for (uint32_t i = 0; i < o.n && i < AURORA_DISP_MAX_OUTPUTS; i++)
+            outputs[noutputs++] = rect_make(o.out[i].x, o.out[i].y, o.out[i].w, o.out[i].h);
+    }
+    if (!noutputs)
+        outputs[noutputs++] = rect_make(0, 0, scr_w, scr_h);
+    if (noutputs == 1)
+        outputs[0] = rect_make(0, 0, scr_w, scr_h); /* a single output is the whole screen */
+}
+
+struct rect desktop_primary(void) { return outputs[0]; }
+int desktop_outputs(void) { return noutputs; }
+struct rect desktop_output(int i) { return i >= 0 && i < noutputs ? outputs[i] : outputs[0]; }
+
+int desktop_output_at(int32_t x, int32_t y)
+{
+    for (int i = 0; i < noutputs; i++)
+        if (rect_contains(outputs[i], x, y))
+            return i;
+    return -1;
+}
+
+struct rect desktop_output_area(int32_t x, int32_t y)
+{
+    int i = desktop_output_at(x, y);
+    if (i <= 0)
+        return wm_work_area();
+    return outputs[i];
+}
 void desktop_damage(struct rect r) { compositor_damage(r); }
 
 struct rect dock_rect(void)
@@ -97,7 +163,8 @@ struct rect dock_rect(void)
     int32_t n = 4;
     int32_t w = n * DOCK_ICON + (n - 1) * DOCK_GAP + 2 * DOCK_PAD;
     int32_t h = DOCK_ICON + 2 * DOCK_PAD;
-    return rect_make((scr_w - w) / 2, scr_h - h - DOCK_MARGIN, w, h);
+    struct rect p = desktop_primary(); /* 1.6 */
+    return rect_make(p.x + (p.w - w) / 2, p.y + p.h - h - DOCK_MARGIN, w, h);
 }
 
 static struct rect dock_item_rect(int i)
@@ -123,10 +190,23 @@ void send_to(struct client *c, uint16_t type, uint32_t win, const void *p, size_
         c->alive = false; /* reaped in the main loop */
 }
 
+static void ime_caret_for(struct window *w)
+{
+    if (!w)
+        return;
+    struct rect c = wm_content_rect(w);
+    if (w->has_caret)
+        ime_set_caret(rect_make(c.x + w->caret.x, c.y + w->caret.y, w->caret.w, w->caret.h));
+    else
+        ime_set_caret(rect_make(c.x + 16, c.y + 16, 2, 18));
+}
+
 void send_focus_change(struct window *old, struct window *now)
 {
     if (old == now)
         return;
+    ime_focus_changed(); /* 1.6: a composition goes to the window it was typed in */
+    ime_caret_for(now);
     struct m_focus f0 = { 0 }, f1 = { 1 };
     if (old)
         send_to(old->c, S_FOCUS, old->cid, &f0, sizeof f0);
@@ -151,6 +231,10 @@ static void report_mem(const char *why)
 
 static void drop_client(struct client *c)
 {
+    if (a11yq.req == c)
+        memset(&a11yq, 0, sizeof a11yq);
+    if (dnd.active && dnd.src == c)
+        dnd.src = NULL; /* the drop still happens; nobody to tell */
     wm_destroy_client(c);
     close(c->fd);
     TEST_EVENT("CLIENT_GONE app=%s pid=%d", c->name[0] ? c->name : "?", c->pid);
@@ -166,8 +250,8 @@ static void save_settings(void)
     FILE *f = fopen(SETTINGS_FILE, "w");
     if (!f)
         return;
-    fprintf(f, "dark=%d\nkeymap=%s\nrepeat_delay=%u\nrepeat_rate=%u\n", g_theme->dark ? 1 : 0, keymap_name(),
-            repeat_delay, repeat_rate);
+    fprintf(f, "dark=%d\nkeymap=%s\nrepeat_delay=%u\nrepeat_rate=%u\nime=%s\n", g_theme->mode, keymap_name(),
+            repeat_delay, repeat_rate, ime_selected()); /* 1.6: dark = theme mode, ime */
     fclose(f);
 }
 
@@ -185,7 +269,9 @@ static void load_settings(void)
             *eq = 0;
             const char *v = eq + 1;
             if (!strcmp(line, "dark"))
-                theme_set(atoi(v) != 0);
+                theme_set_mode(atoi(v));
+            else if (!strcmp(line, "ime"))
+                ime_select(v);
             else if (!strcmp(line, "keymap"))
                 loaded = keymap_load(v);
             else if (!strcmp(line, "repeat_delay"))
@@ -217,7 +303,10 @@ static void fill_settings(struct m_settings *s)
             s->modes[i].h = (int32_t)info.modes[i].height;
         }
     }
-    s->dark = g_theme->dark;
+    s->dark = g_theme->mode;
+    str_copy(s->ime, ime_selected(), sizeof s->ime);
+    s->nimes = (uint32_t)ime_list(s->imes, 4);
+    s->noutputs = (uint32_t)noutputs;
 }
 
 static void broadcast_settings(void)
@@ -241,14 +330,15 @@ static void layout_menubar(void)
     mb_app_rect = rect_make(mb_aurora_rect.x + mb_aurora_rect.w + 4, 2,
                             text_width(FONT_UI_BOLD, focused_app_name()) + 18, MENUBAR_H - 4);
     int32_t cw = text_width(FONT_UI, "Uptime 00:00:00") + 16;
-    mb_clock_rect = rect_make(scr_w - cw - 4, 0, cw + 4, MENUBAR_H);
+    mb_clock_rect = rect_make(desktop_primary().w - cw - 4, 0, cw + 4, MENUBAR_H);
 }
 
 static void paint_menubar(struct surface *s)
 {
     const struct theme *t = g_theme;
-    draw_blend(s, rect_make(0, 0, scr_w, MENUBAR_H), t->menubar_bg, t->menubar_alpha);
-    draw_hline(s, 0, MENUBAR_H - 1, scr_w, t->dark ? RGB(0, 0, 0) : RGB(0xC8, 0xC8, 0xD2));
+    int32_t pw = desktop_primary().w; /* 1.6: the menu bar is on the primary output */
+    draw_blend(s, rect_make(0, 0, pw, MENUBAR_H), t->menubar_bg, t->menubar_alpha);
+    draw_hline(s, 0, MENUBAR_H - 1, pw, t->dark ? RGB(0, 0, 0) : RGB(0xC8, 0xC8, 0xD2));
     if (menu_open == MENU_AURORA)
         draw_round_rect(s, mb_aurora_rect, 5, t->accent, 60, 0xF);
     if (menu_open == MENU_APP)
@@ -262,6 +352,13 @@ static void paint_menubar(struct surface *s)
     snprintf(up, sizeof up, "Uptime %u:%02u:%02u", (unsigned)(sec / 3600), (unsigned)(sec / 60 % 60),
              (unsigned)(sec % 60));
     text_draw(s, FONT_UI, mb_clock_rect.x + 8, ty, up, t->menubar_text);
+    /* 1.6: input method indicator, left of the clock. */
+    const char *badge = ime_badge();
+    int32_t bw = MAX(text_width(FONT_UI_BOLD, badge) + 10, 22);
+    struct rect br = rect_make(mb_clock_rect.x - bw - 6, 4, bw, MENUBAR_H - 8);
+    draw_round_rect(s, br, 4, ime_on() ? t->accent : t->menubar_text, ime_on() ? 255 : 40, 0xF);
+    text_draw(s, FONT_UI_BOLD, br.x + (bw - text_width(FONT_UI_BOLD, badge)) / 2, ty, badge,
+              ime_on() ? t->accent_text : t->menubar_text);
 }
 
 static void paint_dock(struct surface *s)
@@ -398,6 +495,8 @@ static void compose(struct surface *s, struct rect clip)
         draw_frame(s, rect_inset(resize_ghost, 1), g_theme->accent);
     }
     paint_menu(s);
+    ime_paint(s);  /* 1.6 */
+    paint_dnd(s);
 }
 
 /* ---- actions -------------------------------------------------------------------- */
@@ -451,16 +550,16 @@ static void launch_app(int app, const char *arg)
         launch(app_programs[app], arg);
 }
 
-static void set_theme(bool dark)
+static void set_theme(int mode) /* 1.6: enum theme_mode */
 {
-    theme_set(dark);
+    theme_set_mode(mode);
     aurora_items[3].label = g_theme->dark ? "Light Appearance" : "Dark Appearance";
     wallpaper_generate(&wallpaper);
     compositor_damage_all();
-    struct m_theme m = { dark };
+    struct m_theme m = { g_theme->mode };
     broadcast(S_THEME, &m, sizeof m);
     save_settings();
-    TEST_EVENT("THEME %s", g_theme->dark ? "dark" : "light");
+    TEST_EVENT("THEME %s", theme_mode_name(g_theme->mode));
 }
 
 static void run_action(int act)
@@ -470,7 +569,7 @@ static void run_action(int act)
     case ACT_ABOUT: launch("settings", "about"); break;
     case ACT_SETTINGS: launch_app(APP_SETTINGS, NULL); break;
     case ACT_WELCOME: launch_app(APP_WELCOME, NULL); break;
-    case ACT_THEME: set_theme(!g_theme->dark); break;
+    case ACT_THEME: set_theme(g_theme->dark ? THEME_LIGHT : THEME_DARK); break;
     case ACT_REBOOT: aurora_power(1); break;
     case ACT_POWEROFF: aurora_power(2); break;
     case ACT_MINIMIZE: if (f) wm_minimize(f); break;
@@ -506,6 +605,9 @@ static void open_menu(int which)
 
 static void publish_screen(void)
 {
+    for (int i = 0; i < noutputs; i++)
+        TEST_EVENT("OUTPUT index=%d x=%d y=%d w=%d h=%d driver=%s", i, outputs[i].x, outputs[i].y, outputs[i].w,
+                   outputs[i].h, out_driver == 1 ? "virtio-gpu" : "fb");
     TEST_EVENT("SCREEN w=%d h=%d", scr_w, scr_h);
     for (int i = 0; i < 4; i++) {
         struct rect r = dock_item_rect(i);
@@ -526,6 +628,7 @@ static bool set_mode(int32_t w, int32_t h)
     scr_w = (int32_t)info.width;
     scr_h = (int32_t)info.height;
     generation = info.generation;
+    read_outputs();
     free(wallpaper.px);
     if (!surface_alloc(&wallpaper, scr_w, scr_h) || !compositor_resize(scr_w, scr_h)) {
         fprintf(stderr, "display: out of memory for %dx%d\n", scr_w, scr_h);
@@ -629,8 +732,98 @@ static void handle_press(void)
     send_mouse(w, MK_DOWN, clicks, 0);
 }
 
+/* ---- 1.6: drag and drop ---------------------------------------------------------------- */
+
+static struct rect dnd_rect(void)
+{
+    if (!dnd.active)
+        return rect_make(0, 0, 0, 0);
+    int32_t w = text_width(FONT_UI, dnd.label) + 34;
+    return rect_make(cur_x + 14, cur_y + 18, w, 24);
+}
+
+static void paint_dnd(struct surface *s)
+{
+    struct rect r = dnd_rect();
+    dnd.drawn = r;
+    if (!r.w)
+        return;
+    const struct theme *t = g_theme;
+    draw_shadow(s, r, 6, 8, 60);
+    draw_round_rect(s, r, 6, t->accent, 230, 0xF);
+    draw_round_rect(s, rect_make(r.x + 8, r.y + 5, 12, 14), 2, RGB(0xFF, 0xFF, 0xFF), 255, 0xF);
+    draw_round_frame(s, rect_make(r.x + 8, r.y + 5, 12, 14), 2, RGB(0x60, 0x60, 0x70), 255);
+    text_draw(s, FONT_UI, r.x + 26, r.y + (r.h - text_height(FONT_UI)) / 2, dnd.label, t->accent_text);
+}
+
+static void dnd_moved(void)
+{
+    compositor_damage(rect_inset(dnd.drawn, -10));
+    compositor_damage(rect_inset(dnd_rect(), -10));
+}
+
+static void dnd_start(struct client *c, const struct m_drag *m, const uint8_t *data)
+{
+    struct window *src = wm_get(capture_id);
+    if (!src || src->c != c || !(buttons & 1) || dnd.active)
+        return; /* only the app holding the pointer can start a drag */
+    char *copy = malloc(m->len + 1);
+    if (!copy)
+        return;
+    memcpy(copy, data, m->len);
+    copy[m->len] = 0;
+    dnd.active = true;
+    dnd.src = c;
+    memcpy(dnd.mime, m->mime, sizeof dnd.mime);
+    dnd.mime[sizeof dnd.mime - 1] = 0;
+    memcpy(dnd.label, m->label, sizeof dnd.label);
+    dnd.label[sizeof dnd.label - 1] = 0;
+    dnd.data = copy;
+    dnd.len = m->len;
+    /* The source loses the pointer: it sees the button go up. */
+    send_mouse(src, MK_UP, 1, 0);
+    capture_id = 0;
+    TEST_EVENT("DRAG_START from=%s mime=%s len=%u label=%s", c->name, dnd.mime, dnd.len, dnd.label);
+    dnd_moved();
+}
+
+static void dnd_finish(bool cancel)
+{
+    if (!dnd.active)
+        return;
+    struct window *w = cancel ? NULL : wm_top_at(cur_x, cur_y);
+    bool dropped = false;
+    if (w && cur_y >= w->frame.y + TITLE_H && !rect_contains(dock_rect(), cur_x, cur_y)) {
+        static uint8_t buf[sizeof(struct m_drop) + DRAG_MAX];
+        struct m_drop d;
+        memset(&d, 0, sizeof d);
+        struct rect c = wm_content_rect(w);
+        d.x = cur_x - c.x;
+        d.y = cur_y - c.y;
+        memcpy(d.mime, dnd.mime, sizeof d.mime);
+        d.len = MIN(dnd.len, (uint32_t)DRAG_MAX);
+        memcpy(buf, &d, sizeof d);
+        memcpy(buf + sizeof d, dnd.data, d.len);
+        send_to(w->c, S_DROP, w->cid, buf, sizeof d + d.len);
+        wm_focus(w);
+        dropped = true;
+        TEST_EVENT("DROP to=%s win=%u x=%d y=%d mime=%s len=%u", app_names[w->app], w->id, d.x, d.y, d.mime, d.len);
+    } else {
+        TEST_EVENT("DROP to=none");
+    }
+    struct m_drag_end e = { dropped ? 1 : 0, { 0 } };
+    send_to(dnd.src, S_DRAG_END, 0, &e, sizeof e);
+    compositor_damage(rect_inset(dnd.drawn, -10));
+    free(dnd.data);
+    memset(&dnd, 0, sizeof dnd);
+}
+
 static void handle_release(void)
 {
+    if (dnd.active) {
+        dnd_finish(false);
+        return;
+    }
     if (menu_open && rect_contains(menu_rect, cur_x, cur_y)) {
         int count;
         struct menu_item *it = menu_items(&count);
@@ -698,6 +891,10 @@ static void handle_release(void)
 
 static void handle_motion(void)
 {
+    if (dnd.active) {
+        dnd_moved();
+        return;
+    }
     if (resize_id) {
         struct window *w = wm_get(resize_id);
         if (!w) {
@@ -793,12 +990,92 @@ static void handle_mouse(const struct aurora_input_event *e)
     }
 }
 
-static bool handle_shortcut(const struct key_event *e)
+static void menu_key_hover(int dir)
 {
-    if (e->key == KEY_ESC && menu_open) {
-        close_menu();
+    int count;
+    struct menu_item *it = menu_items(&count);
+    int h = menu_hover;
+    for (int k = 0; k < count; k++) {
+        h = (h + dir + count) % count;
+        if (h < 0)
+            h = 0;
+        if (it[h].label)
+            break;
+    }
+    menu_hover = h;
+    compositor_damage(menu_rect);
+    TEST_EVENT("MENU_HOVER item=%s", it[h].label ? it[h].label : "");
+}
+
+/* 1.6: the menu bar from the keyboard: F10 opens the Aurora menu,
+ * Left/Right switch menus, Up/Down move, Enter runs, Escape closes. */
+static bool menu_keys(const struct key_event *e)
+{
+    if (e->key == KEY_F10 && !menu_open) {
+        open_menu(MENU_AURORA);
+        menu_hover = -1;
+        menu_key_hover(1);
         return true;
     }
+    if (!menu_open)
+        return false;
+    switch (e->key) {
+    case KEY_ESC: case KEY_F10: close_menu(); return true;
+    case KEY_DOWN: menu_key_hover(1); return true;
+    case KEY_UP: menu_key_hover(-1); return true;
+    case KEY_LEFT: case KEY_RIGHT:
+        open_menu(menu_open == MENU_AURORA ? MENU_APP : MENU_AURORA);
+        menu_hover = -1;
+        menu_key_hover(1);
+        return true;
+    case KEY_ENTER: {
+        int count;
+        struct menu_item *it = menu_items(&count);
+        bool enabled = menu_open == MENU_AURORA || wm_focused();
+        int act = menu_hover >= 0 && menu_hover < count && it[menu_hover].label ? it[menu_hover].action : ACT_NONE;
+        close_menu();
+        if (enabled)
+            run_action(act);
+        return true;
+    }
+    default:
+        return true; /* the open menu has the keyboard */
+    }
+}
+
+static bool ctrl_alt_keys(const struct key_event *e)
+{
+    /* 1.6: Ctrl+Alt+Up maximizes / restores the focused window. */
+    if ((e->mods & (MOD_CTRL | MOD_ALT)) != (MOD_CTRL | MOD_ALT))
+        return false;
+    struct window *f = wm_focused();
+    if (e->key == KEY_UP && f) {
+        wm_toggle_maximize(f);
+        return true;
+    }
+    /* Ctrl+Alt+Left/Right: the focused window to the previous/next output. */
+    if ((e->key == KEY_LEFT || e->key == KEY_RIGHT) && f && noutputs > 1) {
+        int cur = desktop_output_at(f->frame.x + f->frame.w / 2, f->frame.y + TITLE_H / 2);
+        if (cur < 0)
+            cur = 0;
+        int next = (cur + (e->key == KEY_RIGHT ? 1 : noutputs - 1)) % noutputs;
+        struct rect o = next == 0 ? wm_work_area() : outputs[next];
+        if (f->state == WIN_MAXIMIZED)
+            wm_toggle_maximize(f);
+        wm_move(f, o.x + (o.w - f->frame.w) / 2, o.y + MAX(0, (o.h - f->frame.h) / 3));
+        wm_report(f);
+        TEST_EVENT("WIN_OUTPUT id=%u app=%s output=%d", f->id, app_names[f->app], next);
+        return true;
+    }
+    return false;
+}
+
+static bool handle_shortcut(const struct key_event *e)
+{
+    if (ctrl_alt_keys(e))
+        return true;
+    if (menu_keys(e))
+        return true;
     /* Alt+Tab cycles windows (Alt+Shift+Tab too, in the same order). */
     if (e->key == KEY_TAB && (e->mods & MOD_ALT) && !(e->mods & MOD_CTRL)) {
         wm_cycle();
@@ -814,6 +1091,10 @@ static bool handle_shortcut(const struct key_event *e)
     }
     if (e->key != KEY_CHAR)
         return false;
+    if (e->ascii == '5') { /* 1.6: Images */
+        launch_app(APP_VIEWER, NULL);
+        return true;
+    }
     switch (e->ascii) {
     case 'w': case 'W':
         if (f)
@@ -831,6 +1112,32 @@ static bool handle_shortcut(const struct key_event *e)
     }
 }
 
+/* 1.6: committed input-method text: S_TEXT events of at most 15 bytes,
+ * split at code point boundaries. */
+void ime_deliver(const char *utf8)
+{
+    struct window *f = wm_focused();
+    if (!f)
+        return;
+    size_t n = strlen(utf8);
+    for (size_t i = 0; i < n;) {
+        size_t k = i;
+        while (k < n && k - i < 15) {
+            size_t nx = utf8_next(utf8, n, k);
+            if (nx - i > 15)
+                break;
+            k = nx;
+        }
+        if (k == i)
+            break;
+        struct m_text t;
+        memset(&t, 0, sizeof t);
+        memcpy(t.utf8, utf8 + i, k - i);
+        send_to(f->c, S_TEXT, f->cid, &t, sizeof t);
+        i = k;
+    }
+}
+
 static void deliver_key(const struct key_out *o, bool repeat)
 {
     const struct key_event *e = &o->key;
@@ -839,6 +1146,8 @@ static void deliver_key(const struct key_out *o, bool repeat)
         if (handle_shortcut(e))
             return;
     }
+    if (ime_key(o)) /* 1.6: the input method took it */
+        return;
     struct window *f = wm_focused();
     if (!f)
         return;
@@ -906,6 +1215,56 @@ static void key_repeat(uint64_t now)
 
 /* ---- messages from apps --------------------------------------------------------------- */
 
+/* ---- 1.6: accessibility queries ------------------------------------------------------- */
+
+static void a11y_done(void)
+{
+    if (!a11yq.req)
+        return;
+    struct m_a11y_tree end;
+    memset(&end, 0, sizeof end);
+    end.serial = a11yq.serial;
+    end.count = 0xFFFFFFFFu;
+    send_to(a11yq.req, S_A11Y_TREE, 0, &end, sizeof end);
+    TEST_EVENT("A11Y_DONE serial=%u missing=%d", a11yq.serial, a11yq.outstanding);
+    memset(&a11yq, 0, sizeof a11yq);
+}
+
+static void a11y_query(struct client *c, const struct m_a11y_query *q)
+{
+    if (a11yq.req)
+        a11y_done(); /* one query at a time */
+    a11yq.req = c;
+    a11yq.serial = q->serial;
+    a11yq.outstanding = 0;
+    a11yq.deadline = gui_now_ms() + 2000;
+    struct window *only = q->window == 0xFFFFFFFFu ? wm_focused() : q->window ? wm_get(q->window) : NULL;
+    for (int i = wm_count() - 1; i >= 0; i--) {
+        struct window *w = wm_at_z(i);
+        if (!w->mapped || w->c == c || (q->window && w != only))
+            continue;
+        struct m_a11y_query fwd = { w->id, q->serial };
+        send_to(w->c, S_A11Y_QUERY, w->cid, &fwd, sizeof fwd);
+        a11yq.outstanding++;
+    }
+    if (!a11yq.outstanding)
+        a11y_done();
+}
+
+static void a11y_reply(struct client *c, struct window *w, uint8_t *p, size_t len)
+{
+    struct m_a11y_tree t;
+    memcpy(&t, p, sizeof t);
+    if (!a11yq.req || t.serial != a11yq.serial || !w)
+        return;
+    t.window = w->id;
+    memcpy(p, &t, sizeof t);
+    send_to(a11yq.req, S_A11Y_TREE, 0, p, len);
+    TEST_EVENT("A11Y_TREE app=%s win=%u nodes=%u", c->name, w->id, t.count);
+    if (--a11yq.outstanding <= 0)
+        a11y_done();
+}
+
 static void handle_message(struct client *c, uint8_t *buf, long n, int *fds, unsigned nfds)
 {
     if (n < (long)sizeof(struct msg_hdr)) {
@@ -930,7 +1289,7 @@ static void handle_message(struct client *c, uint8_t *buf, long n, int *fds, uns
         str_copy(c->name, m.name, sizeof c->name);
         c->pid = m.pid;
         struct rect wa = wm_work_area();
-        struct m_welcome wel = { PROTO_VERSION, scr_w, scr_h, { wa.x, wa.y, wa.w, wa.h }, g_theme->dark, { 0 } };
+        struct m_welcome wel = { PROTO_VERSION, scr_w, scr_h, { wa.x, wa.y, wa.w, wa.h }, g_theme->mode, { 0 } };
         send_to(c, S_WELCOME, 0, &wel, sizeof wel);
         TEST_EVENT("CLIENT app=%s pid=%d", c->name, c->pid);
         break;
@@ -1035,8 +1394,8 @@ static void handle_message(struct client *c, uint8_t *buf, long n, int *fds, uns
     }
     case C_SET_THEME: {
         NEED(struct m_theme);
-        if (p[0] != (g_theme->dark ? 1 : 0))
-            set_theme(p[0] != 0);
+        if (p[0] != g_theme->mode)
+            set_theme(p[0] <= THEME_CONTRAST ? p[0] : THEME_LIGHT);
         break;
     }
     case C_SET_MODE: {
@@ -1073,6 +1432,53 @@ static void handle_message(struct client *c, uint8_t *buf, long n, int *fds, uns
         struct m_settings s;
         fill_settings(&s);
         send_to(c, S_SETTINGS, 0, &s, sizeof s);
+        break;
+    }
+    case C_TEXT_CURSOR: { /* 1.6 */
+        NEED(struct m_rect);
+        if (!w)
+            break;
+        struct m_rect m;
+        memcpy(&m, p, sizeof m);
+        w->caret = rect_make(m.x, m.y, MAX(m.w, 1), CLAMP(m.h, 1, 200));
+        w->has_caret = true;
+        if (w == wm_focused())
+            ime_caret_for(w);
+        break;
+    }
+    case C_DRAG_START: {
+        NEED(struct m_drag);
+        struct m_drag m;
+        memcpy(&m, p, sizeof m);
+        if (m.len > len - sizeof m || m.len > DRAG_MAX)
+            break;
+        dnd_start(c, &m, p + sizeof m);
+        break;
+    }
+    case C_SET_IME: {
+        NEED(struct m_name);
+        struct m_name m;
+        memcpy(&m, p, sizeof m);
+        m.name[sizeof m.name - 1] = 0;
+        if (ime_select(m.name)) {
+            if (strcmp(m.name, "direct") && !ime_on())
+                ime_toggle(); /* choosing an engine turns it on */
+            save_settings();
+            broadcast_settings();
+            compositor_damage(rect_make(0, 0, scr_w, MENUBAR_H));
+        }
+        break;
+    }
+    case C_A11Y_QUERY: {
+        NEED(struct m_a11y_query);
+        struct m_a11y_query q;
+        memcpy(&q, p, sizeof q);
+        a11y_query(c, &q);
+        break;
+    }
+    case C_A11Y_TREE: {
+        NEED(struct m_a11y_tree);
+        a11y_reply(c, w, p, len);
         break;
     }
     case C_POWER: {
@@ -1178,6 +1584,7 @@ int main(int argc, char **argv)
         return 1;
     }
     bool fonts = text_init();
+    ime_init();
     load_settings();
     aurora_items[3].label = g_theme->dark ? "Light Appearance" : "Dark Appearance";
     struct aurora_display_info info;
@@ -1186,13 +1593,14 @@ int main(int argc, char **argv)
     scr_w = (int32_t)info.width;
     scr_h = (int32_t)info.height;
     generation = info.generation;
+    read_outputs();
     if (!surface_alloc(&wallpaper, scr_w, scr_h) || !compositor_init(disp_fd, scr_w, scr_h, compose, paint_cursor)) {
         fprintf(stderr, "display: cannot allocate %dx%d buffers\n", scr_w, scr_h);
         return 1;
     }
     wallpaper_generate(&wallpaper);
-    cur_x = scr_w / 2;
-    cur_y = scr_h / 2;
+    cur_x = desktop_primary().w / 2;
+    cur_y = desktop_primary().h / 2;
     compositor_move_cursor(cur_x, cur_y);
     layout_menubar();
     publish_screen();
@@ -1242,6 +1650,8 @@ int main(int argc, char **argv)
                 drop_client(&clients[i]);
         now = gui_now_ms();
         key_repeat(now);
+        if (a11yq.req && now > a11yq.deadline)
+            a11y_done(); /* an app did not answer in time */
         if (now / 1000 != last_second) {
             last_second = now / 1000;
             compositor_damage(mb_clock_rect);

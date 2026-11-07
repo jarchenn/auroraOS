@@ -36,6 +36,12 @@ struct window_ops {
     void (*destroyed)(struct window *w);
     void (*tick)(struct window *w, uint64_t now_ms); /* every 250 ms */
     void (*resized)(struct window *w);
+    /* 1.6: something was dropped on the window (content coordinates);
+     * data is NUL-terminated (len excludes the NUL). */
+    void (*drop)(struct window *w, int32_t x, int32_t y, const char *mime, const char *data, size_t len);
+    /* 1.6: the window's accessibility tree below the window node: fill
+     * up to max nodes (depth 1 = direct children); returns the count. */
+    int (*a11y)(struct window *w, struct a11y_node *out, int max);
 };
 
 struct ui_buffer {
@@ -105,6 +111,22 @@ typedef void (*ui_clip_fn)(void *ctx, const char *data, size_t len);
 void ui_clipboard_get(ui_clip_fn fn, void *ctx);
 void ui_launch(const char *program, const char *arg);
 void ui_set_theme(bool dark);
+/* ---- 1.6 ---- */
+void ui_set_theme_mode(int mode);            /* THEME_LIGHT / DARK / CONTRAST */
+void ui_set_ime(const char *engine);         /* "direct", "kana" */
+/* Where the text caret is (content coordinates): the input method puts
+ * its composition window there. Cheap to call on every draw. */
+void ui_text_cursor(struct window *w, struct rect caret);
+/* Starts a drag from the window that holds the pointer (call from a
+ * mouse-move with the button down). mime "text/uri-list" carries paths. */
+void ui_drag_start(const char *mime, const char *label, const char *data, size_t len);
+/* Accessibility trees of every window (window 0) or of one; fn gets one
+ * call per window, then one with count < 0 when all have answered. */
+typedef void (*ui_a11y_fn)(void *ctx, const struct m_a11y_tree *t, const struct a11y_node *nodes, int count);
+void ui_a11y_query(uint32_t window, ui_a11y_fn fn, void *ctx);
+/* Keeps the event loop running without windows (command-line clients). */
+void ui_keep_running(bool on);
+const char *a11y_role_name(int role);
 void ui_set_mode(int32_t w, int32_t h);
 void ui_set_keymap(const char *name);
 void ui_set_repeat(uint32_t delay_ms, uint32_t rate_hz);

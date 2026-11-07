@@ -63,6 +63,33 @@ def lld():
     return _find(["ld.lld"], _WIN_LLVM, env="AURORA_LD")
 
 
+def clangxx():
+    """1.6: clang++ for the HarfBuzz port (same LLVM as clang)."""
+    cc = clang()
+    if not cc:
+        return None
+    cand = Path(cc).with_name("clang++" + EXE)
+    return str(cand) if cand.exists() else _find(["clang++"], _WIN_LLVM, env="AURORA_CXX")
+
+
+def libcxx_include():
+    """1.6: libc++ headers (used header-only by the HarfBuzz port; Aurora
+    supplies its own __config_site). Searched next to the host and target
+    compilers, then in the usual Linux locations."""
+    if os.environ.get("AURORA_LIBCXX"):
+        return os.environ["AURORA_LIBCXX"]
+    dirs = []
+    for c in (host_cc(), clang()):
+        if c:
+            dirs.append(Path(c).resolve().parent.parent / "include" / "c++" / "v1")
+    dirs += [Path("/usr/include/c++/v1"), Path("/usr/local/include/c++/v1")]
+    dirs += sorted(Path("/usr/lib").glob("llvm-*/include/c++/v1"), reverse=True)
+    for d in dirs:
+        if (d / "type_traits").exists():
+            return str(d)
+    return None
+
+
 def llvm_tool(name):
     """llvm-ar and friends (user-space archives, 0.6)."""
     return require(name, _find([name], _WIN_LLVM))

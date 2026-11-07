@@ -12,7 +12,15 @@
  * /dev/audio (root only, one opener: the mixer service) takes PCM writes
  * into the ring ahead of the hardware position and blocks while the ring
  * is full. The interrupt handler tracks the position and zeroes segments
- * that have played, so an underrun plays silence, not stale audio. */
+ * that have played, so an underrun plays silence, not stale audio.
+ *
+ * 1.6: capture. A path from an ADC back to an input pin (line in, then
+ * microphone, then any input-capable pin) is set up like the output path;
+ * the first input stream descriptor runs into its own 64 KiB ring.
+ * /dev/audioin (root only, one opener) starts the stream on open and
+ * returns captured PCM (48 kHz, 16-bit, stereo) from read; if the reader
+ * falls more than a ring behind, the oldest data is dropped and counted
+ * as an overrun (D-1.6-7). */
 #include "drivers/hda.h"
 #include "drivers/pci.h"
 #include "drivers/virtio.h"
@@ -61,6 +69,7 @@
 #define SEG (RING / NSEG)
 #define FMT_48K_16_2 0x0011
 #define STREAM_TAG 1
+#define IN_STREAM_TAG 2
 
 static volatile uint8_t *regs;
 static struct pci_irq irq;
@@ -80,6 +89,21 @@ static bool running;
 static char codec_name[48];
 static uint8_t path[8];
 static int path_len;
+
+/* 1.6: capture */
+static bool have_in;
+static int in_adc = -1, in_pin = -1;
+static unsigned in_sd_off;
+static uint8_t *in_ring;
+static phys_addr_t in_ring_phys;
+static uint64_t *in_bdl;
+static phys_addr_t in_bdl_phys;
+static bool in_running;
+static uint64_t in_abs, in_rpos, in_overruns, in_irqs;
+static uint32_t in_last_lpib;
+static struct file *in_owner;
+static uint8_t in_path[8];
+static int in_path_len;
 
 static DEFINE_SPINLOCK(alock, "hda");
 static uint64_t hw_abs, zero_upto, wpos;
@@ -188,6 +212,26 @@ static bool dfs(int nid, int depth)
     return false;
 }
 
+/* 1.6: from an ADC back to an input-capable pin (pin capability bit 5). */
+static bool dfs_in(int nid, int depth, int want_dev)
+{
+    if (nid < wfirst || nid >= wfirst + wcount || depth >= 8)
+        return false;
+    in_path[depth] = (uint8_t)nid;
+    if (w[nid].type == 4) {
+        uint32_t dev = (w[nid].config >> 20) & 0xF;
+        if ((w[nid].pincaps & (1u << 5)) && (want_dev < 0 || (int)dev == want_dev)) {
+            in_path_len = depth + 1;
+            return true;
+        }
+        return false;
+    }
+    for (int i = 0; i < w[nid].nconn; i++)
+        if (dfs_in(w[nid].conn[i], depth + 1, want_dev))
+            return true;
+    return false;
+}
+
 static void amp_unmute(int nid, bool out, int index)
 {
     uint32_t caps = param(nid, out ? 0x12 : 0x0D);
@@ -279,6 +323,43 @@ static bool setup_codec(void)
     klog("hda: codec %d (%s): %d widgets, %d pins, %d DACs; output path pin %s (type %s)", cad, codec_name, wcount,
          npins, ndacs, ps, (const char *[]){ "line out", "speaker", "headphone" }[((w[pin].config >> 20) & 0xF) % 3]);
     TEST_EVENT("HDA codec=%s widgets=%d pins=%d dacs=%d path=%s", codec_name, wcount, npins, ndacs, ps);
+    /* 1.6: input path: line in (device 8), microphone (10), any input pin. */
+    static const int in_prefs[] = { 8, 10, -1 };
+    for (size_t pi = 0; pi < ARRAY_LEN(in_prefs) && in_adc < 0; pi++)
+        for (int n = wfirst; n < wfirst + wcount && in_adc < 0; n++)
+            if (w[n].type == 1 && dfs_in(n, 0, in_prefs[pi])) {
+                in_adc = n;
+                in_pin = in_path[in_path_len - 1];
+            }
+    if (in_adc >= 0) {
+        for (int i = 0; i < in_path_len; i++) {
+            int n = in_path[i];
+            cmd(verb12(n, 0x705, 0), NULL);
+            if (i + 1 < in_path_len) {
+                int next = in_path[i + 1], idx = 0;
+                for (int k = 0; k < w[n].nconn; k++)
+                    if (w[n].conn[k] == next)
+                        idx = k;
+                if (w[n].type == 3 || (w[n].type == 1 && w[n].nconn > 1))
+                    cmd(verb12(n, 0x701, (uint32_t)idx), NULL);
+                if (w[n].caps & (1u << 1))
+                    amp_unmute(n, false, idx);
+            }
+            if ((w[n].caps & (1u << 2)) && w[n].type != 1)
+                amp_unmute(n, true, 0);
+        }
+        cmd(verb12(in_pin, 0x707, 0x20), NULL); /* input enable */
+        cmd(verb4(in_adc, 0x2, FMT_48K_16_2), NULL);
+        cmd(verb12(in_adc, 0x706, IN_STREAM_TAG << 4), NULL);
+        int ip = 0;
+        char ips[40];
+        for (int i = 0; i < in_path_len; i++)
+            ip += k_snprintf(ips + ip, sizeof ips - (size_t)ip, i ? "->%d" : "%d", in_path[i]);
+        klog("hda: input path adc %s (pin %d)", ips, in_pin);
+        TEST_EVENT("HDA_IN path=%s pin=%d", ips, in_pin);
+    } else {
+        klog("hda: no input path (capture unavailable)");
+    }
     return true;
 }
 
@@ -301,6 +382,20 @@ static void update_position(void) /* alock held */
     }
 }
 
+/* 1.6: capture position (alock held). */
+static void update_in_position(void)
+{
+    if (!in_running)
+        return;
+    uint32_t lpib = r32(in_sd_off + SD_LPIB) % RING;
+    in_abs += (lpib + RING - in_last_lpib) % RING;
+    in_last_lpib = lpib;
+    if (in_abs - in_rpos > RING - SEG) { /* the reader fell a ring behind */
+        in_overruns++;
+        in_rpos = in_abs - (RING - SEG);
+    }
+}
+
 static void on_irq(void *ctx, int index)
 {
     UNUSED(ctx);
@@ -308,6 +403,13 @@ static void on_irq(void *ctx, int index)
     uint32_t is = r32(INTSTS);
     if (!is)
         return;
+    if (have_in) {
+        uint8_t ist = r8(in_sd_off + SD_STS);
+        if (ist & 0x1C) {
+            w8(in_sd_off + SD_STS, ist & 0x1C);
+            in_irqs++;
+        }
+    }
     uint8_t st = r8(sd_off + SD_STS);
     w8(sd_off + SD_STS, st & 0x1C); /* W1C */
     if (r8(RIRBSTS) & 5)
@@ -315,6 +417,7 @@ static void on_irq(void *ctx, int index)
     irq_count++;
     uint64_t f = spin_lock_irqsave(&alock);
     update_position();
+    update_in_position();
     spin_unlock_irqrestore(&alock, f);
     sched_wake_all(&wq);
 }
@@ -475,11 +578,134 @@ static int a_poll(void *ctx, struct file *f, int events)
 static const struct dev8_ops audio_ops = { .open = a_open, .close = a_close, .write = a_write, .ioctl = a_ioctl,
                                            .poll = a_poll };
 
+/* ---- 1.6: /dev/audioin ------------------------------------------------------------- */
+
+static void in_start(void)
+{
+    w8(in_sd_off + SD_CTL, 0);
+    wait_bits(in_sd_off + SD_CTL, 2, 0, 1, 100);
+    w8(in_sd_off + SD_CTL, 1);
+    wait_bits(in_sd_off + SD_CTL, 1, 1, 1, 100);
+    w8(in_sd_off + SD_CTL, 0);
+    wait_bits(in_sd_off + SD_CTL, 1, 0, 1, 100);
+    memset(in_ring, 0, RING);
+    for (int i = 0; i < NSEG; i++) {
+        in_bdl[i * 2] = in_ring_phys + (uint64_t)i * SEG;
+        in_bdl[i * 2 + 1] = (uint64_t)SEG | (1ull << 32);
+    }
+    w32(in_sd_off + SD_CBL, RING);
+    w16(in_sd_off + SD_LVI, NSEG - 1);
+    w16(in_sd_off + SD_FMT, FMT_48K_16_2);
+    w32(in_sd_off + SD_BDPL, (uint32_t)in_bdl_phys);
+    w32(in_sd_off + SD_BDPU, (uint32_t)(in_bdl_phys >> 32));
+    w8(in_sd_off + SD_CTL + 2, IN_STREAM_TAG << 4);
+    w8(in_sd_off + SD_STS, 0x1C);
+    w32(INTCTL, r32(INTCTL) | (1u << 31) | 1u); /* input stream descriptor 0 */
+    uint64_t f = spin_lock_irqsave(&alock);
+    in_abs = in_rpos = 0;
+    in_last_lpib = 0;
+    in_running = true;
+    spin_unlock_irqrestore(&alock, f);
+    w8(in_sd_off + SD_CTL, 0x04 | 0x02);
+}
+
+static int ai_open(void *ctx, struct file *f)
+{
+    UNUSED(ctx);
+    if (in_owner)
+        return AE_BUSY;
+    in_owner = f;
+    in_overruns = 0;
+    in_start();
+    return 0;
+}
+
+static void ai_close(void *ctx, struct file *f)
+{
+    UNUSED(ctx);
+    if (in_owner != f)
+        return;
+    w8(in_sd_off + SD_CTL, 0);
+    in_running = false;
+    in_owner = NULL;
+}
+
+static long ai_read(void *ctx, struct file *f, uint64_t pos, void *buf, size_t len)
+{
+    UNUSED(ctx);
+    UNUSED(pos);
+    len &= ~(size_t)3;
+    if (!len)
+        return 0;
+    for (;;) {
+        uint64_t fl = spin_lock_irqsave(&alock);
+        update_in_position();
+        size_t n = (size_t)MIN((uint64_t)len, in_abs - in_rpos);
+        if (n) {
+            size_t at = (size_t)(in_rpos % RING);
+            size_t first = MIN(n, (size_t)RING - at);
+            memcpy(buf, in_ring + at, first);
+            memcpy((uint8_t *)buf + first, in_ring, n - first);
+            in_rpos += n;
+        }
+        spin_unlock_irqrestore(&alock, fl);
+        if (n)
+            return (long)n;
+        if (f->flags & AURORA_O_NONBLOCK)
+            return AE_AGAIN;
+        if (task_interrupted(sched_current()))
+            return AE_INTR;
+        uint64_t s = irq_save();
+        sched_wait_on(&wq, 20);
+        irq_restore(s);
+    }
+}
+
+static long ai_ioctl(void *ctx, struct file *f, struct process *p, uint64_t req, uint64_t arg)
+{
+    UNUSED(ctx);
+    UNUSED(f);
+    if (req != AURORA_AUDIO_GETINFO)
+        return AE_NOTTY;
+    struct aurora_audioinfo ai;
+    memset(&ai, 0, sizeof ai);
+    ai.rate = 48000;
+    ai.channels = 2;
+    ai.bits = 16;
+    ai.buffer_bytes = RING;
+    uint64_t fl = spin_lock_irqsave(&alock);
+    update_in_position();
+    ai.written = in_abs;   /* captured by the hardware */
+    ai.played = in_rpos;   /* read by the owner */
+    spin_unlock_irqrestore(&alock, fl);
+    ai.underruns = in_overruns;
+    ai.interrupts = in_irqs;
+    str_copy(ai.codec, codec_name, sizeof ai.codec);
+    return copy_to_user(p, arg, &ai, sizeof ai);
+}
+
+static int ai_poll(void *ctx, struct file *f, int events)
+{
+    UNUSED(ctx);
+    UNUSED(f);
+    uint64_t fl = spin_lock_irqsave(&alock);
+    update_in_position();
+    bool data = in_abs > in_rpos;
+    spin_unlock_irqrestore(&alock, fl);
+    return (data ? AURORA_POLLIN : 0) & events;
+}
+
+static const struct dev8_ops audioin_ops = { .open = ai_open, .close = ai_close, .read = ai_read,
+                                             .ioctl = ai_ioctl, .poll = ai_poll };
+
 static size_t info(char *t, size_t cap)
 {
-    return (size_t)k_snprintf(t, cap, "hda codec=%s irq=%s irqs=%llu running=%d written=%llu played=%llu underruns=%llu\n",
+    return (size_t)k_snprintf(t, cap, "hda codec=%s irq=%s irqs=%llu running=%d written=%llu played=%llu underruns=%llu "
+                              "capture=%d captured=%llu read=%llu overruns=%llu\n",
                               codec_name, pci_irq_mode_name(irq.mode), (unsigned long long)irq_count, running ? 1 : 0,
-                              (unsigned long long)wpos, (unsigned long long)hw_abs, (unsigned long long)underruns);
+                              (unsigned long long)wpos, (unsigned long long)hw_abs, (unsigned long long)underruns,
+                              have_in ? 1 : 0, (unsigned long long)in_abs, (unsigned long long)in_rpos,
+                              (unsigned long long)in_overruns);
 }
 
 bool hda_init(void)
@@ -555,6 +781,15 @@ bool hda_init(void)
     pci_irq_setup(d, 1, on_irq, NULL, &irq);
 
     dev8_register("/dev/audio", &audio_ops, NULL, DEV8_ROOT_ONLY | DEV8_STREAM);
+    if (in_adc >= 0 && iss > 0) { /* 1.6 */
+        in_sd_off = 0x80; /* input stream descriptor 0 */
+        in_ring = dma_alloc(RING / 4096, &in_ring_phys);
+        in_bdl = dma_alloc(1, &in_bdl_phys);
+        if (in_ring && in_bdl) {
+            have_in = true;
+            dev8_register("/dev/audioin", &audioin_ops, NULL, DEV8_ROOT_ONLY | DEV8_STREAM);
+        }
+    }
     hwinfo_register(info);
     klog("hda: %04x:%04x, %u output stream(s), stream descriptor %u, irq %s; /dev/audio is 48 kHz 16-bit stereo",
          d->vendor, d->device, oss, sd_index, pci_irq_mode_name(irq.mode));

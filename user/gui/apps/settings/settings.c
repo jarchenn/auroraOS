@@ -1,6 +1,9 @@
 /* Settings (0.7, on the toolkit): appearance, display resolution,
  * keyboard layout and repeat, shortcuts, and an About page with real
- * system information. Every control does something. */
+ * system information. Every control does something. 1.6: a Language page
+ * (input method, sample text in Arabic, Hebrew and Japanese), an
+ * Accessibility page, the high-contrast theme, and keyboard access to
+ * every control. */
 #include "desktop/desktop.h"
 #include "gui/tk.h"
 #include "apps/app_util.h"
@@ -11,8 +14,24 @@
 #include <string.h>
 #include <sys/utsname.h>
 
-enum { TAB_APPEARANCE = 0, TAB_DISPLAY, TAB_KEYBOARD, TAB_SHORTCUTS, TAB_ABOUT, NTABS };
-static const char *const tab_names[NTABS] = { "Appearance", "Display", "Keyboard", "Shortcuts", "About" };
+enum { TAB_APPEARANCE = 0, TAB_DISPLAY, TAB_KEYBOARD, TAB_LANGUAGE, TAB_ACCESS, TAB_SHORTCUTS, TAB_ABOUT, NTABS };
+static const char *const tab_names[NTABS] = { "Appearance", "Display", "Keyboard", "Language", "Accessibility",
+                                              "Shortcuts", "About" };
+#define TAB_W 84
+#define NCARDS 3
+
+/* 1.6: sample text (also the Arabic and Japanese golden screenshots). */
+static const char *const samples[][2] = {
+    { "Arabic", "\xD9\x85\xD8\xB1\xD8\xAD\xD8\xA8\xD8\xA7 \xD8\xA8\xD8\xA7\xD9\x84\xD8\xB9\xD8\xA7\xD9\x84\xD9\x85" },
+    { "Mixed", "\xD8\xA7\xD9\x84\xD9\x86\xD8\xB8\xD8\xA7\xD9\x85 Aurora 1.6 \xD9\x8A\xD8\xAF\xD8\xB9\xD9\x85 "
+               "\xD8\xA7\xD9\x84\xD8\xB9\xD8\xB1\xD8\xA8\xD9\x8A\xD8\xA9 (\xD9\xA2\xD9\xA0\xD9\xA2\xD9\xA6)" },
+    { "Hebrew", "\xD7\xA9\xD7\x9C\xD7\x95\xD7\x9D \xD7\xA2\xD7\x95\xD7\x9C\xD7\x9D" },
+    { "Japanese", "\xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E\xE3\x81\xAE\xE3\x83\x86\xE3\x82\xAD\xE3\x82\xB9"
+                  "\xE3\x83\x88\xE3\x80\x81\xE3\x81\x93\xE3\x82\x93\xE3\x81\xAB\xE3\x81\xA1\xE3\x81\xAF"
+                  "\xE4\xB8\x96\xE7\x95\x8C\xE3\x80\x82" },
+    { "Mixed", "\xE3\x82\xA2\xE3\x82\xA6\xE3\x83\xAD\xE3\x83\xA9 OS \xE3\x81\xA7\xE6\x97\xA5\xE6\x9C\xAC"
+               "\xE8\xAA\x9E\xE3\x82\x92\xE5\x85\xA5\xE5\x8A\x9B\xE3\x81\x99\xE3\x82\x8B" },
+};
 
 static struct {
     uint32_t win_id;
@@ -25,6 +44,11 @@ static struct {
     struct tk_widget *map_list, *map_apply, *delay_menu, *rate_menu, *kbd_note, *test_field;
     char mode_names[SETTINGS_MODES][24];
     char map_names[8][40];
+    /* 1.6 */
+    struct tk_panel lang, access;
+    struct tk_widget *ime_list, *ime_apply, *lang_field, *hc_button, *hc_note;
+    char ime_names[4][48];
+    int card_focus;      /* Appearance: keyboard focus on a theme card, -1 = none */
 } S;
 
 static const char *const delays[] = { "250 ms", "400 ms", "500 ms", "750 ms", "1000 ms" };
@@ -34,11 +58,11 @@ static const uint32_t rate_hz[] = { 0, 10, 20, 30, 40 };
 
 static struct rect tab_rect(struct surface *s, int i)
 {
-    int32_t w = 100, total = w * NTABS;
+    int32_t w = TAB_W, total = w * NTABS;
     return rect_make((s->w - total) / 2 + i * w, 12, w, 26);
 }
 
-static struct rect theme_card(int dark) { return rect_make(24 + dark * 200, 96, 180, 130); }
+static struct rect theme_card(int mode) { return rect_make(24 + mode * 196, 96, 180, 130); }
 
 static void row(struct surface *s, int32_t *y, const char *k, const char *v)
 {
@@ -101,8 +125,8 @@ static void render_about(struct surface *s)
     y += 20;
     draw_round_rect(s, rect_make(20, y - 4, s->w - 40, 60), 6, t->warning_bg, 255, 0xF);
     app_draw_wrapped(s, FONT_UI, 30, y + 2, s->w - 60, 17,
-                     "Software rendering only, one monitor, Latin text without shaping. "
-                     "No audio or USB. Tested only in QEMU.",
+                     "Software rendering only. Text shaping covers the scripts of the shipped fonts "
+                     "(Latin, Greek, Cyrillic, Arabic, Hebrew, Japanese). Tested only in QEMU.",
                      t->warning_text);
 }
 
@@ -122,12 +146,16 @@ static void render_shortcuts(struct surface *s)
         { "Up / Down", "Terminal: command history" },
         { "PgUp / PgDn, wheel", "Scroll back" },
         { "Esc", "Close a menu or dialog" },
+        { "Ctrl+5", "Open Images" },
+        { "Ctrl+Space", "Input method on / off (Japanese)" },
+        { "F10", "Menu bar (arrows, Enter)" },
+        { "Ctrl+Alt+Up", "Maximize or restore the focused window" },
     };
     int32_t y = 60;
     for (size_t i = 0; i < ARRAY_LEN(keys); i++) {
         widget_badge(s, 24, y - 1, keys[i][0], t->sidebar_bg, t->text);
         text_draw(s, FONT_UI, 200, y, keys[i][1], t->text);
-        y += 26;
+        y += 24;
     }
 }
 
@@ -135,31 +163,41 @@ static void render_appearance(struct surface *s)
 {
     const struct theme *t = g_theme;
     text_draw(s, FONT_UI_BOLD, 24, 62, "Theme", t->text);
-    for (int d = 0; d < 2; d++) {
+    for (int d = 0; d < NCARDS; d++) {
         struct rect c = theme_card(d);
-        bool sel = t->dark == (bool)d;
+        bool sel = t->mode == d;
         draw_round_rect(s, c, 10, t->field_bg, 255, 0xF);
         draw_round_frame(s, c, 10, sel ? t->accent : t->field_border, 255);
         if (sel)
             draw_round_frame(s, rect_inset(c, 1), 9, t->accent, 255);
         else if (S.hover == 10 + d)
             draw_round_frame(s, rect_inset(c, 1), 9, t->field_border, 255);
+        if (S.card_focus == d) /* 1.6: keyboard focus */
+            draw_round_frame(s, rect_inset(c, -3), 13, t->focus_ring, 255);
         struct rect pv = rect_make(c.x + 14, c.y + 14, c.w - 28, 74);
-        draw_round_rect_gradient(s, pv, 6, RGB(0x10, 0x1A, 0x48), RGB(0x46, 0x2C, 0x78));
-        uint32_t wbg = d ? RGB(0x24, 0x25, 0x2B) : RGB(0xF7, 0xF7, 0xF9);
-        uint32_t wtb = d ? RGB(0x30, 0x31, 0x38) : RGB(0xEC, 0xEC, 0xF0);
+        if (d == THEME_CONTRAST)
+            draw_round_rect(s, pv, 6, RGB(0, 0, 0), 255, 0xF);
+        else
+            draw_round_rect_gradient(s, pv, 6, RGB(0x10, 0x1A, 0x48), RGB(0x46, 0x2C, 0x78));
+        uint32_t wbg = d == THEME_DARK ? RGB(0x24, 0x25, 0x2B) : d ? RGB(0, 0, 0) : RGB(0xF7, 0xF7, 0xF9);
+        uint32_t wtb = d == THEME_DARK ? RGB(0x30, 0x31, 0x38) : d ? RGB(0, 0, 0) : RGB(0xEC, 0xEC, 0xF0);
         struct rect mw = rect_make(pv.x + 22, pv.y + 14, pv.w - 44, 48);
         draw_round_rect(s, mw, 5, wbg, 255, 0xF);
         draw_round_rect(s, rect_make(mw.x, mw.y, mw.w, 14), 5, wtb, 255, 1 | 2);
         draw_circle(s, mw.x + 8, mw.y + 7, 3, RGB(0xFF, 0x5F, 0x57), 255);
         draw_circle(s, mw.x + 17, mw.y + 7, 3, RGB(0xFE, 0xBC, 0x2E), 255);
         draw_circle(s, mw.x + 26, mw.y + 7, 3, RGB(0x28, 0xC8, 0x40), 255);
-        const char *lbl = d ? "Dark" : "Light";
+        if (d == THEME_CONTRAST) {
+            draw_round_frame(s, mw, 5, RGB(0xFF, 0xFF, 0xFF), 255);
+            text_draw(s, FONT_UI_BOLD, mw.x + 10, mw.y + 20, "Aa", RGB(0xFF, 0xFF, 0x00));
+        }
+        const char *lbl = d == THEME_CONTRAST ? "High contrast" : d ? "Dark" : "Light";
         text_draw(s, FONT_UI, c.x + (c.w - text_width(FONT_UI, lbl)) / 2, c.y + c.h - 30, lbl,
                   sel ? t->accent : t->text);
     }
     text_draw(s, FONT_UI, 24, 246, "Changes apply immediately to every window.", t->text_dim);
-    text_draw(s, FONT_UI, 24, 266, "Also available: 'theme light|dark' in Terminal.", t->text_dim);
+    text_draw(s, FONT_UI, 24, 266, "Also available: 'theme light|dark|contrast' in Terminal. Tab and Enter pick a theme.",
+              t->text_dim);
     /* Text samples at three sizes (also used by the golden screenshots). */
     text_draw(s, FONT_UI_BOLD, 24, 300, "Text", t->text);
     text_draw(s, text_font_at(0, 11), 24, 324, "Small 11 px: The quick brown fox jumps over the lazy dog.", t->text);
@@ -188,12 +226,55 @@ static void render_keyboard(struct surface *s)
     tk_render(&S.kbd, s);
 }
 
+static void render_language(struct surface *s)
+{
+    const struct theme *t = g_theme;
+    text_draw(s, FONT_UI_BOLD, 24, 62, "Input method", t->text);
+    text_draw(s, FONT_UI, 290, 62, "Ctrl+Space turns it on and off.", t->text_dim);
+    text_draw(s, FONT_UI_BOLD, 24, 218, "Sample text", t->text);
+    int32_t y = 242;
+    for (size_t i = 0; i < ARRAY_LEN(samples); i++) {
+        text_draw(s, FONT_UI, 24, y + 3, samples[i][0], t->text_dim);
+        const struct text_font *f = text_font_at(0, 18);
+        int32_t x = 110;
+        size_t n = strlen(samples[i][1]);
+        if (text_is_rtl(samples[i][1], n)) /* right-to-left paragraphs align right */
+            x = s->w - 24 - text_width_n(f, samples[i][1], n);
+        text_draw(s, f, x, y, samples[i][1], t->text);
+        y += 30;
+    }
+    text_draw(s, FONT_UI_BOLD, 24, 400, "Try it", t->text);
+    tk_render(&S.lang, s);
+}
+
+static void render_access(struct surface *s)
+{
+    const struct theme *t = g_theme;
+    text_draw(s, FONT_UI_BOLD, 24, 62, "High contrast", t->text);
+    tk_set_text(S.hc_button, t->mode == THEME_CONTRAST ? "Turn High Contrast Off" : "Turn High Contrast On");
+    text_draw(s, FONT_UI_BOLD, 24, 160, "Keyboard", t->text);
+    static const char *const lines[] = {
+        "Every app works without a mouse: Tab moves between controls, Enter or",
+        "Space activates, arrows move in lists, Escape closes dialogs and menus.",
+        "F10 opens the menu bar; Ctrl+1..5 open the apps; Alt+Tab switches windows.",
+        "Ctrl+Alt+Up maximizes. In Files, Tab moves between the list and Locations.",
+    };
+    for (size_t i = 0; i < ARRAY_LEN(lines); i++)
+        text_draw(s, FONT_UI, 24, 184 + (int32_t)i * 20, lines[i], t->text);
+    text_draw(s, FONT_UI_BOLD, 24, 280, "Assistive technology", t->text);
+    app_draw_wrapped(s, FONT_UI, 24, 304, s->w - 48, 19,
+                     "Every window describes itself as a tree of roles and names (window, button, list, text "
+                     "field...). Run 'a11y' in the Terminal to print the tree of every open window.",
+                     t->text);
+    tk_render(&S.access, s);
+}
+
 static void render(struct window *w, struct surface *s)
 {
     (void)w;
     const struct theme *t = g_theme;
     draw_fill(s, rect_make(0, 0, s->w, s->h), t->win_bg);
-    struct rect all = rect_make(tab_rect(s, 0).x, 12, tab_rect(s, NTABS - 1).x + 100 - tab_rect(s, 0).x, 26);
+    struct rect all = rect_make(tab_rect(s, 0).x, 12, tab_rect(s, NTABS - 1).x + TAB_W - tab_rect(s, 0).x, 26);
     draw_round_rect(s, all, 7, t->sidebar_bg, 255, 0xF);
     for (int i = 0; i < NTABS; i++) {
         struct rect r = tab_rect(s, i);
@@ -210,6 +291,8 @@ static void render(struct window *w, struct surface *s)
     case TAB_APPEARANCE: render_appearance(s); break;
     case TAB_DISPLAY: render_display(s); break;
     case TAB_KEYBOARD: render_keyboard(s); break;
+    case TAB_LANGUAGE: render_language(s); break;
+    case TAB_ACCESS: render_access(s); break;
     case TAB_SHORTCUTS: render_shortcuts(s); break;
     default: render_about(s); break;
     }
@@ -273,6 +356,8 @@ static void label_menus(void)
     tk_set_text(S.rate_menu, r);
 }
 
+static const char *ime_item(void *ctx, int i, int *icon);
+
 static void on_settings(const struct m_settings *s)
 {
     S.set = *s;
@@ -300,9 +385,55 @@ static void on_settings(const struct m_settings *s)
     if (S.map_list->selected < 0)
         tk_list_select(S.map_list, curmap);
     label_menus();
+    int curime = -1;
+    for (uint32_t i = 0; i < s->nimes && i < 4; i++) {
+        const char *label = !strcmp(s->imes[i], "kana") ? "Japanese (romaji to kana)"
+                            : !strcmp(s->imes[i], "direct") ? "Direct (keyboard layout only)" : s->imes[i];
+        snprintf(S.ime_names[i], sizeof S.ime_names[i], "%s%s", label, !strcmp(s->imes[i], s->ime) ? "  (active)" : "");
+        if (!strcmp(s->imes[i], s->ime))
+            curime = (int)i;
+    }
+    tk_list_set(S.ime_list, (int)s->nimes, ime_item, NULL);
+    if (S.ime_list->selected < 0)
+        tk_list_select(S.ime_list, curime);
+    tk_set_text(S.hc_button, s->dark == THEME_CONTRAST ? "Turn High Contrast Off" : "Turn High Contrast On");
     TEST_EVENT("SETTINGS_STATE w=%d h=%d keymap=%s delay=%u rate=%u modes=%u", s->screen_w, s->screen_h, s->keymap,
                s->delay_ms, s->rate_hz, s->nmodes);
     wm_invalidate(wm_get(S.win_id));
+}
+
+static const char *ime_item(void *ctx, int i, int *icon)
+{
+    (void)ctx;
+    *icon = 0;
+    return S.ime_names[i];
+}
+
+static void apply_ime(struct tk_widget *w, void *ctx)
+{
+    (void)w;
+    (void)ctx;
+    int i = S.ime_list->selected;
+    if (!S.have_settings || i < 0 || i >= (int)S.set.nimes)
+        return;
+    TEST_EVENT("SETTINGS_IME name=%s", S.set.imes[i]);
+    ui_set_ime(S.set.imes[i]);
+    ui_on_settings(on_settings);
+}
+
+static void toggle_contrast(struct tk_widget *w, void *ctx)
+{
+    (void)w;
+    (void)ctx;
+    int mode = g_theme->mode == THEME_CONTRAST ? THEME_LIGHT : THEME_CONTRAST;
+    TEST_EVENT("SETTINGS_THEME mode=%s", theme_mode_name(mode));
+    ui_set_theme_mode(mode);
+}
+
+static void lang_typed(struct tk_widget *w, void *ctx)
+{
+    (void)ctx;
+    TEST_EVENT("SETTINGS_LANG_TYPED text=%s", w->text);
 }
 
 static void build_pages(struct window *w)
@@ -338,11 +469,51 @@ static void build_pages(struct window *w)
     S.kbd_note = tk_add(&S.kbd, TK_LABEL, rect_make(24, 322, 446, 22),
                         "Caps Lock lights the keyboard LED. Dead keys combine with the next letter.");
     S.kbd_note->style = 1;
+
+    tk_init(&S.lang, w);
+    S.ime_list = tk_add(&S.lang, TK_LIST, rect_make(24, 84, 250, 74), NULL);
+    S.ime_list->on_activate = apply_ime;
+    S.ime_apply = tk_add(&S.lang, TK_BUTTON, rect_make(24, 166, 150, 28), "Use Input Method");
+    S.ime_apply->style = BTN_PRIMARY;
+    S.ime_apply->on_activate = apply_ime;
+    S.lang_field = tk_add(&S.lang, TK_FIELD, rect_make(24, 424, 560, 28), "");
+    str_copy(S.lang_field->placeholder, "Type here (Ctrl+Space: Japanese input)", sizeof S.lang_field->placeholder);
+    S.lang_field->on_change = lang_typed;
+
+    tk_init(&S.access, w);
+    S.hc_button = tk_add(&S.access, TK_BUTTON, rect_make(24, 86, 200, 28), "Turn High Contrast On");
+    S.hc_button->style = BTN_PRIMARY;
+    S.hc_button->on_activate = toggle_contrast;
+    S.hc_note = tk_add(&S.access, TK_LABEL, rect_make(24, 122, 560, 22),
+                       "White on black, yellow focus rings, opaque menu bar and dock.");
+    S.hc_note->style = 1;
 }
 
 static struct tk_panel *page(void)
 {
-    return S.tab == TAB_DISPLAY ? &S.disp : S.tab == TAB_KEYBOARD ? &S.kbd : NULL;
+    switch (S.tab) {
+    case TAB_DISPLAY: return &S.disp;
+    case TAB_KEYBOARD: return &S.kbd;
+    case TAB_LANGUAGE: return &S.lang;
+    case TAB_ACCESS: return &S.access;
+    default: return NULL;
+    }
+}
+
+static void tab_changed(void)
+{
+    TEST_EVENT("SETTINGS tab=%s", tab_names[S.tab]);
+    S.card_focus = -1;
+    if (S.tab == TAB_DISPLAY || S.tab == TAB_KEYBOARD || S.tab == TAB_LANGUAGE || S.tab == TAB_ACCESS)
+        ui_on_settings(on_settings);
+    struct tk_panel *p = page();
+    if (p && !tk_focused(p)) { /* keyboard users land on the first control */
+        for (int i = 0; i < p->n; i++)
+            if (p->w[i].visible && p->w[i].enabled && p->w[i].kind != TK_LABEL) {
+                tk_focus(p, &p->w[i]);
+                break;
+            }
+    }
 }
 
 static void mouse(struct window *w, const struct win_mouse *m)
@@ -359,7 +530,7 @@ static void mouse(struct window *w, const struct win_mouse *m)
         if (rect_contains(tab_rect(s, i), m->x, m->y))
             h = 1 + i;
     if (S.tab == TAB_APPEARANCE)
-        for (int d = 0; d < 2; d++)
+        for (int d = 0; d < NCARDS; d++)
             if (rect_contains(theme_card(d), m->x, m->y))
                 h = 10 + d;
     if (m->kind == WM_MOUSE_MOVE) {
@@ -373,12 +544,10 @@ static void mouse(struct window *w, const struct win_mouse *m)
         return;
     if (h >= 1 && h <= NTABS) {
         S.tab = h - 1;
-        TEST_EVENT("SETTINGS tab=%s", tab_names[S.tab]);
-        if (S.tab == TAB_DISPLAY || S.tab == TAB_KEYBOARD)
-            ui_on_settings(on_settings);
+        tab_changed();
     } else if (h >= 10) {
-        if (g_theme->dark != (h == 11))
-            ui_set_theme(h == 11);
+        if (g_theme->mode != h - 10)
+            ui_set_theme_mode(h - 10);
     }
     wm_invalidate(w);
 }
@@ -386,18 +555,33 @@ static void mouse(struct window *w, const struct win_mouse *m)
 static void key(struct window *w, const struct key_event *e)
 {
     struct tk_panel *p = page();
-    if (p && tk_key(p, e))
+    /* Ctrl+PgUp / Ctrl+PgDn switch pages even while a control has the
+     * keyboard (Left/Right do when no control uses them). */
+    bool ctrl = (e->mods & MOD_CTRL) != 0;
+    if (!(ctrl && (e->key == KEY_PGUP || e->key == KEY_PGDN)) && p && tk_key(p, e))
         return;
-    if ((e->mods & MOD_CTRL) && e->key == KEY_TAB)
+    if (ctrl && e->key == KEY_TAB)
         return;
-    if (e->key == KEY_LEFT && S.tab > 0)
+    /* 1.6: Appearance from the keyboard: Tab moves between the theme
+     * cards, Enter or Space applies the focused one. */
+    if (S.tab == TAB_APPEARANCE && e->key == KEY_TAB) {
+        S.card_focus = (S.card_focus + ((e->mods & MOD_SHIFT) ? NCARDS - 1 : 1) + NCARDS) % NCARDS;
+        TEST_EVENT("SETTINGS_CARD focus=%s", theme_mode_name(S.card_focus));
+        wm_invalidate(w);
+        return;
+    }
+    if (S.tab == TAB_APPEARANCE && S.card_focus >= 0 && e->key == KEY_ENTER) {
+        if (g_theme->mode != S.card_focus)
+            ui_set_theme_mode(S.card_focus);
+        return;
+    }
+    if ((e->key == KEY_LEFT || (ctrl && e->key == KEY_PGUP)) && S.tab > 0)
         S.tab--;
-    else if (e->key == KEY_RIGHT && S.tab < NTABS - 1)
+    else if ((e->key == KEY_RIGHT || (ctrl && e->key == KEY_PGDN)) && S.tab < NTABS - 1)
         S.tab++;
     else
         return;
-    if (S.tab == TAB_DISPLAY || S.tab == TAB_KEYBOARD)
-        ui_on_settings(on_settings);
+    tab_changed();
     wm_invalidate(w);
 }
 
@@ -408,6 +592,9 @@ static void text(struct window *w, const char *utf8)
         if (S.tab == TAB_KEYBOARD)
             TEST_EVENT("SETTINGS_TYPED text=%s", S.test_field->text);
         wm_invalidate(w);
+    } else if (S.tab == TAB_APPEARANCE && S.card_focus >= 0 && !strcmp(utf8, " ")) {
+        if (g_theme->mode != S.card_focus)
+            ui_set_theme_mode(S.card_focus);
     }
 }
 
@@ -431,9 +618,33 @@ static void destroyed(struct window *w)
 
 static void resized(struct window *w) { wm_invalidate(w); }
 
+static int a11y(struct window *w, struct a11y_node *out, int max)
+{
+    struct surface *s = &w->content;
+    int n = 0;
+    for (int i = 0; i < NTABS && n < max; i++)
+        a11y_node_set(&out[n++], A11Y_TAB, 1, tab_rect(s, i), tab_names[i], NULL, i == S.tab ? A11Y_SELECTED : 0);
+    if (n < max)
+        a11y_node_set(&out[n++], A11Y_PANE, 1, rect_make(0, 49, s->w, s->h - 49), tab_names[S.tab], NULL, 0);
+    if (S.tab == TAB_APPEARANCE) {
+        static const char *const cards[NCARDS] = { "Light", "Dark", "High contrast" };
+        for (int d = 0; d < NCARDS && n < max; d++)
+            a11y_node_set(&out[n++], A11Y_BUTTON, 2, theme_card(d), cards[d], NULL,
+                          (g_theme->mode == d ? A11Y_SELECTED : 0) | (S.card_focus == d ? A11Y_FOCUSED : 0));
+    } else if (S.tab == TAB_LANGUAGE) {
+        for (size_t i = 0; i < ARRAY_LEN(samples) && n < max; i++)
+            a11y_node_set(&out[n++], A11Y_LABEL, 2, rect_make(24, 242 + (int32_t)i * 30, s->w - 48, 28), samples[i][0],
+                          samples[i][1], 0);
+    }
+    struct tk_panel *p = page();
+    if (p)
+        n += tk_a11y(p, out + n, max - n, 2);
+    return n;
+}
+
 static const struct window_ops ops = {
     .render = render, .key = key, .text = text, .mouse = mouse, .tick = tick, .destroyed = destroyed,
-    .resized = resized,
+    .resized = resized, .a11y = a11y,
 };
 
 static struct window *settings_open(const char *arg)
@@ -445,9 +656,14 @@ static struct window *settings_open(const char *arg)
         tab = TAB_DISPLAY;
     else if (arg && !strcmp(arg, "keyboard"))
         tab = TAB_KEYBOARD;
+    else if (arg && !strcmp(arg, "language"))
+        tab = TAB_LANGUAGE;
+    else if (arg && !strcmp(arg, "accessibility"))
+        tab = TAB_ACCESS;
     struct window *w = wm_get(S.win_id);
     if (!w) {
-        w = wm_create_ex(APP_SETTINGS, "Settings", 560, 520, WINF_RESIZABLE, 520, 440, 0, 0, &ops, NULL);
+        w = wm_create_ex(APP_SETTINGS, "Settings", 640, 520, WINF_RESIZABLE, 610, 480, 0, 0, &ops, NULL);
+        S.card_focus = -1;
         if (!w)
             return NULL;
         S.win_id = w->id;
@@ -458,7 +674,7 @@ static struct window *settings_open(const char *arg)
     wm_set_title(w, S.tab == TAB_ABOUT ? "About Aurora" : "Settings");
     wm_invalidate(w);
     wm_focus(w);
-    TEST_EVENT("SETTINGS tab=%s", tab_names[S.tab]);
+    tab_changed();
     return w;
 }
 

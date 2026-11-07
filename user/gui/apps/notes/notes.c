@@ -90,9 +90,17 @@ static void update_title(void)
     wm_invalidate(w);
 }
 
-/* ---- Text layout (character wrap, one cell per code point) ---------------- */
+/* ---- Text layout (character wrap; 1.6: wide CJK characters take two cells) ---- */
 
 static bool is_cont(char c) { return ((unsigned char)c & 0xC0) == 0x80; }
+
+/* Cells of the code point starting at byte i. */
+static int cells_at(size_t i)
+{
+    size_t len;
+    uint32_t cp = utf8_decode(N.tb.data + i, N.tb.len - i, &len);
+    return text_cp_cells(cp);
+}
 
 static int wrap_cols(struct surface *s)
 {
@@ -109,7 +117,15 @@ static void pos_to_rc(int cols, size_t pos, int *row, int *col)
         if (N.tb.data[i] == '\n') {
             r++;
             c = 0;
-        } else if (++c >= cols) {
+            continue;
+        }
+        int w = cells_at(i);
+        if (c + w > cols) { /* a wide character that does not fit starts the next row */
+            r++;
+            c = 0;
+        }
+        c += w;
+        if (c >= cols) {
             r++;
             c = 0;
         }
@@ -124,6 +140,13 @@ static size_t rc_to_pos(int cols, int row, int col)
     for (size_t i = 0; i < N.tb.len; i++) {
         if (is_cont(N.tb.data[i]))
             continue;
+        int w = N.tb.data[i] == '\n' ? 1 : cells_at(i);
+        if (N.tb.data[i] != '\n' && c + w > cols) {
+            r++;
+            c = 0;
+            if (r > row)
+                return i;
+        }
         if (r == row && c >= col)
             return i;
         if (N.tb.data[i] == '\n') {
@@ -131,7 +154,7 @@ static size_t rc_to_pos(int cols, int row, int col)
                 return i;
             r++;
             c = 0;
-        } else if (++c >= cols) {
+        } else if ((c += w) >= cols) {
             r++;
             c = 0;
             if (r > row) {
@@ -202,10 +225,30 @@ static void render(struct window *w, struct surface *s)
     surface_set_clip(s, area);
     if (N.tb.len == 0 && !N.dialog)
         text_draw(s, FONT_UI, PAD, TEXT_Y, "Start typing...", t->text_dim);
+    size_t row_start = 0;
+    bool row_shaped = false;
     for (size_t i = 0; i < N.tb.len;) {
         size_t len;
         uint32_t cp = utf8_decode(N.tb.data + i, N.tb.len - i, &len);
         bool in_sel = has_sel && i >= sel_a && i < sel_b;
+        if (i == row_start) {
+            /* 1.6: a row with right-to-left or joining text is drawn as one
+             * shaped, reordered run (the grid still places the caret). */
+            size_t e = i;
+            int c2 = 0;
+            while (e < N.tb.len && N.tb.data[e] != '\n') {
+                int w = cells_at(e);
+                if (c2 + w > cols)
+                    break;
+                c2 += w;
+                e = utf8_next(N.tb.data, N.tb.len, e);
+                if (c2 >= cols)
+                    break;
+            }
+            row_shaped = text_needs_shaping(N.tb.data + i, e - i);
+            if (row_shaped && row >= N.scroll && row < N.scroll + rows)
+                text_draw_n(s, FONT_MONO, PAD, TEXT_Y + (row - N.scroll) * LINE_H, N.tb.data + i, e - i, t->text);
+        }
         if (cp == '\n') {
             if (in_sel && row >= N.scroll && row < N.scroll + rows)
                 draw_fill(s, rect_make(PAD + col * cw, TEXT_Y + (row - N.scroll) * LINE_H - 1, cw - 2, LINE_H),
@@ -213,24 +256,38 @@ static void render(struct window *w, struct surface *s)
             row++;
             col = 0;
             i += len;
+            row_start = i;
             continue;
+        }
+        int wcells = text_cp_cells(cp);
+        if (col + wcells > cols) {
+            row++;
+            col = 0;
+            row_start = i;
+            continue; /* this character starts the next row */
         }
         if (row >= N.scroll && row < N.scroll + rows) {
             int32_t gy = TEXT_Y + (row - N.scroll) * LINE_H;
             if (in_sel)
-                draw_fill(s, rect_make(PAD + col * cw, gy - 1, cw, LINE_H), t->selection);
-            text_draw_cp(s, FONT_MONO, PAD + col * cw, gy, cp == '\t' ? ' ' : cp, in_sel ? t->sel_text : t->text);
+                draw_fill(s, rect_make(PAD + col * cw, gy - 1, cw * wcells, LINE_H), t->selection);
+            if (!row_shaped)
+                text_draw_cp(s, FONT_MONO, PAD + col * cw, gy, cp == '\t' ? ' ' : cp,
+                             in_sel ? t->sel_text : t->text);
         }
         i += len;
-        if (++col >= cols) {
+        col += wcells;
+        if (col >= cols) {
             row++;
             col = 0;
+            row_start = i;
         }
         if (row >= N.scroll + rows)
             break;
     }
     if (w->focused && N.caret && !N.dialog && !w->sheet && crow >= N.scroll && crow < N.scroll + rows)
         draw_fill(s, rect_make(PAD + ccol * cw, TEXT_Y + (crow - N.scroll) * LINE_H - 1, 2, LINE_H), t->accent);
+    if (w->focused && !N.dialog && !w->sheet) /* 1.6: the input method follows the caret */
+        ui_text_cursor(w, rect_make(PAD + ccol * cw, TEXT_Y + (crow - N.scroll) * LINE_H - 1, 2, LINE_H));
     surface_reset_clip(s);
 
     int32_t fy = s->h - FOOTER_H;
@@ -716,9 +773,64 @@ static void resized(struct window *w)
     wm_invalidate(w);
 }
 
+/* 1.6: a file dropped from Files opens (after the unsaved-changes
+ * question, as for Open); dropped text is inserted at the caret. */
+static void drop(struct window *w, int32_t x, int32_t y, const char *mime, const char *data, size_t len)
+{
+    (void)x;
+    (void)y;
+    if (!strcmp(mime, "text/uri-list")) {
+        char path[VFS_PATH_MAX + 1];
+        size_t n = strcspn(data, "\r\n");
+        if (n == 0 || n > VFS_PATH_MAX)
+            return;
+        memcpy(path, data, n);
+        path[n] = 0;
+        TEST_EVENT("NOTES_DROP kind=file path=%s", path);
+        request(PEND_OPEN, path);
+    } else if (!strncmp(mime, "text/plain", 10)) {
+        bool ok = tb_insert_text(&N.tb, data, len);
+        TEST_EVENT("NOTES_DROP kind=text len=%zu ok=%d", len, ok);
+        changed_now(ok, ok);
+    }
+    ensure_visible(&w->content);
+    wm_invalidate(w);
+}
+
+static int a11y(struct window *w, struct a11y_node *out, int max)
+{
+    struct surface *s = &w->content;
+    static const struct { int b; const char *name; } tools[] = {
+        { B_NEW, "New" }, { B_OPEN, "Open" }, { B_SAVE, "Save" }, { B_SAVEAS, "Save As" },
+    };
+    int n = 0;
+    for (size_t i = 0; i < ARRAY_LEN(tools) && n < max; i++)
+        a11y_node_set(&out[n++], A11Y_BUTTON, 1, btn_rect(tools[i].b, s), tools[i].name, NULL, 0);
+    char v[64];
+    size_t k = MIN(N.tb.len, sizeof v - 1);
+    while (k > 0 && is_cont(N.tb.data[k]))
+        k--; /* never cut a code point */
+    memcpy(v, N.tb.data, k);
+    v[k] = 0;
+    if (n < max)
+        a11y_node_set(&out[n++], A11Y_TEXT_AREA, 1, rect_make(0, TOOLBAR_H, s->w, s->h - TOOLBAR_H - FOOTER_H),
+                      display_name(), v, N.dialog ? 0 : A11Y_FOCUSED);
+    if (n < max)
+        a11y_node_set(&out[n++], A11Y_LABEL, 1, rect_make(0, s->h - FOOTER_H, s->w, FOOTER_H), N.status, NULL, 0);
+    if (N.dialog == DLG_UNSAVED && n + 3 < max) {
+        a11y_node_set(&out[n++], A11Y_DIALOG, 1, rect_make((s->w - 380) / 2, (s->h - 150) / 2, 380, 150),
+                      "Save changes?", NULL, A11Y_FOCUSED);
+        a11y_node_set(&out[n++], A11Y_BUTTON, 2, btn_rect(B_DLG_DISCARD, s), "Don't Save", NULL, 0);
+        a11y_node_set(&out[n++], A11Y_BUTTON, 2, btn_rect(B_DLG_CANCEL, s), "Cancel", NULL, 0);
+        a11y_node_set(&out[n++], A11Y_BUTTON, 2, btn_rect(B_DLG_SAVE, s), "Save", NULL, A11Y_FOCUSED);
+    }
+    return n;
+}
+
 static const struct window_ops ops = {
     .render = render, .key = key, .text = text, .mouse = mouse, .tick = tick,
     .close_request = close_request, .destroyed = destroyed, .resized = resized,
+    .drop = drop, .a11y = a11y,
 };
 
 static struct window *notes_open(void)

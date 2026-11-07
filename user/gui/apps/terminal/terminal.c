@@ -177,7 +177,7 @@ static void cmd_help(void)
         "  sync / df            flush the data disk / show storage use",
         "  cd [path] / pwd      change / show the current directory",
         "  open <app|path>      terminal, files, notes, settings, about, or a path",
-        "  theme <light|dark>   switch the desktop theme",
+        "  theme <light|dark|contrast>  switch the desktop theme",
         "  display <w>x<h>      change the screen resolution",
         "  keymap <name>        keyboard layout: us, us-intl (dead keys)",
         "  run <prog> [args] [&] start a user program from /system/bin (& = background)",
@@ -440,13 +440,14 @@ static void cmd_open(int argc, char **argv)
 
 static void cmd_theme(int argc, char **argv)
 {
-    if (argc < 2 || (!ieq(argv[1], "light") && !ieq(argv[1], "dark"))) {
-        out_color(C_ERROR, "usage: theme <light|dark>");
+    /* 1.6: "contrast" is the high-contrast theme */
+    if (argc < 2 || (!ieq(argv[1], "light") && !ieq(argv[1], "dark") && !ieq(argv[1], "contrast"))) {
+        out_color(C_ERROR, "usage: theme <light|dark|contrast>");
         return;
     }
-    bool dark = ieq(argv[1], "dark");
-    ui_set_theme(dark);
-    outf(C_DIM, "theme set to %s", dark ? "dark" : "light");
+    int mode = ieq(argv[1], "contrast") ? THEME_CONTRAST : ieq(argv[1], "dark") ? THEME_DARK : THEME_LIGHT;
+    ui_set_theme_mode(mode);
+    outf(C_DIM, "theme set to %s", theme_mode_name(mode));
 }
 
 /* ---- Programs ----------------------------------------------------------- */

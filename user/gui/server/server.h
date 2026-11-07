@@ -35,6 +35,8 @@ struct window {
     uint32_t cfg_serial; /* last CONFIGURE sent */
     uint32_t acked;      /* last serial the app acknowledged */
     bool mapped;         /* first commit arrived */
+    struct rect caret;   /* 1.6: text caret (content coordinates), from C_TEXT_CURSOR */
+    bool has_caret;
 };
 
 struct client {
@@ -80,6 +82,15 @@ void wm_report(struct window *w);
 void desktop_damage(struct rect r);
 int32_t desktop_width(void);
 int32_t desktop_height(void);
+/* 1.6: multiple outputs. The desktop is their bounding box; the menu bar
+ * and the dock live on the primary output (output 0, at the origin). */
+struct rect desktop_primary(void);
+int desktop_outputs(void);
+struct rect desktop_output(int i);
+int desktop_output_at(int32_t x, int32_t y);  /* -1 if outside every output */
+/* The usable area of the output containing (x, y) (the primary output
+ * minus the menu bar and dock). */
+struct rect desktop_output_area(int32_t x, int32_t y);
 struct rect dock_rect(void);
 void send_to(struct client *c, uint16_t type, uint32_t win, const void *p, size_t n);
 void send_focus_change(struct window *old, struct window *now);
