@@ -13,6 +13,7 @@
 struct net_config g_net;
 static struct task *net_task_ptr;
 static uint8_t txbuf[ETH_FRAME_MAX];
+static struct netdev ndev; /* 0.8g: the NIC in use */
 static const uint8_t bcast_mac[6] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
 
 const struct net_config *net_info(void) { return &g_net; }
@@ -55,7 +56,7 @@ static void eth_send(const uint8_t dst[6], uint16_t type, const void *payload, s
     txbuf[12] = (uint8_t)(type >> 8);
     txbuf[13] = (uint8_t)type;
     memcpy(txbuf + 14, payload, len);
-    if (vnet_send(txbuf, len + 14))
+    if (!ndev.send || ndev.send(txbuf, len + 14))
         g_net.tx_errors++;
     else
         g_net.tx_packets++;
@@ -773,25 +774,30 @@ static void net_main(void *arg)
     UNUSED(arg);
     dhcp_start();
     for (;;) {
-        vnet_poll(net_rx);
+        ndev.poll(net_rx);
         uint64_t now = time_ms();
         dhcp_tick(now);
         tcp_timers(now);
         netlog_poll();
-        sched_sleep_ms(4); /* poll at roughly the timer rate */
+        if (ndev.wait)
+            ndev.wait(4);
+        else
+            sched_sleep_ms(4); /* poll at roughly the timer rate */
     }
 }
 
 void net_init(void)
 {
     netlog_configure();
-    if (!vnet_init(g_net.mac)) {
+    if (vnet_init(g_net.mac)) {
+        ndev = (struct netdev){ "virtio-net", vnet_send, vnet_poll, NULL };
+    } else if (!e1000e_init(g_net.mac, &ndev)) {
         klog("net: no network card");
         return;
     }
-    str_copy(g_net.driver, "virtio-net", sizeof g_net.driver);
+    str_copy(g_net.driver, ndev.name, sizeof g_net.driver);
     g_net.up = true;
-    klog("net: virtio-net, MAC %02x:%02x:%02x:%02x:%02x:%02x", g_net.mac[0], g_net.mac[1], g_net.mac[2],
+    klog("net: %s, MAC %02x:%02x:%02x:%02x:%02x:%02x", ndev.name, g_net.mac[0], g_net.mac[1], g_net.mac[2],
          g_net.mac[3], g_net.mac[4], g_net.mac[5]);
     net_task_ptr = task_create("net", net_main, NULL, NULL);
     if (!net_task_ptr)

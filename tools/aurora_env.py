@@ -132,7 +132,9 @@ def qemu_command(image, vars_copy, memory="256M", firmware="uefi", serial=None,
         # User-mode networking (slirp): guest 10.0.2.15, gateway/host 10.0.2.2,
         # DNS 10.0.2.3. `network` may carry extra netdev options.
         opts = "" if network is True else "," + network
-        cmd += ["-netdev", f"user,id=n0{opts}", "-device", "virtio-net-pci,netdev=n0"]
+        # 0.8g: AURORA_TEST_NIC=e1000e runs a suite on the Intel 82574L model.
+        nic = os.environ.get("AURORA_TEST_NIC", "virtio-net-pci")
+        cmd += ["-netdev", f"user,id=n0{opts}", "-device", f"{nic},netdev=n0"]
     else:
         cmd += ["-nic", "none"]
     if firmware == "uefi":
