@@ -4,26 +4,30 @@ Status values: **implemented+tested** (emulator evidence), **implemented+host-te
 (unit tests only), **implemented, manual**, **incomplete**, **not implemented**.
 "Emulator" means the real kernel running in QEMU 11.1.0 (TCG, `pc` machine);
 "host" means portable modules compiled into host unit tests with ASan+UBSan.
-Results below are from the 0.7 run on 2026-11-07 (Windows 11 x86-64 host,
-16 cores) on the code as committed. Every guest suite was run at `-smp 1`
+The summary table is from the 0.8 run on 2026-11-07 (Windows 11 x86-64
+host, 16 cores) on commit e6dbc52 (the last code change of 0.8; later
+commits touch documentation only). Every guest suite was run at `-smp 1`
 and at `-smp 4` (`AURORA_TEST_SMP=4`) and fails on any lock-validator
-(`LOCKDEP`) report. The 0.5 SMP stress and the soak were re-run on 0.7.
+(`LOCKDEP`) report. The 30-minute SMP stress and the soak were **not**
+re-run on 0.8 (their rows are the 0.7 results). Since 0.8 all UEFI boots use
+the pinned OVMF. **All results are from QEMU; none from real hardware.**
 
 ## Summary of the final run
 
 | Suite | Command | Result |
 |---|---|---|
-| Host unit tests | `make test` | 11/11 suites, 7525 checks, 0 failures |
-| Image checks | `make check` | 27/27 (incl. 51 user programs: static, non-PIE, W^X) |
+| Host unit tests | `make test` | 14/14 suites, 7840 checks, 0 failures (new: gpt 37, fat32 219, hid 59) |
+| Image checks | `make check` | 27/27 (incl. 57 user programs: static, non-PIE, W^X) |
 | Boot smoke | `make smoke` | 5/5 at -smp 1 and 5/5 at -smp 4 (incl. 128 MiB) |
 | Guest interaction | `make integration` | 23/23 at -smp 1 and 23/23 at -smp 4 |
 | Desktop (0.7) | `make desktop` | 10/10 at -smp 1 and 10/10 at -smp 4 |
 | Persistent storage | `make storage` | 5/5 at -smp 1 and 5/5 at -smp 4 |
 | Networking | `make network` | 9/9 at -smp 1 and 9/9 at -smp 4 |
-| SMP + ACPI | `make smp` | 8/8 (boot at 1/2/4/8, per-CPU work, TLB, power button, 120 s stress) |
-| SMP stress | `make stress` | 1800 s at -smp 8: 552 fsstress runs, 62,983,200 bytes verified, 184 TCP transfers identical, 552 window open/close cycles, 0 panics, 0 lockdep reports |
+| SMP + ACPI | `make smp` | 8/8, run twice (boot at 1/2/4/8, per-CPU work, TLB, power button, 120 s stress) |
+| Hardware drivers in QEMU (0.8) | `make hardware` | 12/12 at -smp 1 and 12/12 at -smp 4 (emulated devices only) |
+| SMP stress | `make stress` | (0.7 run, not repeated on 0.8) 1800 s at -smp 8: 552 fsstress runs, 62,983,200 bytes verified, 184 TCP transfers identical, 552 window open/close cycles, 0 panics, 0 lockdep reports |
 | POSIX userland | `make posix` | 10/10 at -smp 1 and 10/10 at -smp 4 (incl. the Lua 5.4.9 test suite) |
-| Soak | `make soak` | 240 s at -smp 4, 1064 random actions, no panic or reset |
+| Soak | `make soak` | (0.7 run, not repeated on 0.8) 240 s at -smp 4, 1064 random actions, no panic or reset |
 
 ## Release 0.1 acceptance matrix
 
