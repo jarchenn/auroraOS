@@ -1,0 +1,174 @@
+#!/usr/bin/env python3
+"""0.9d: build and run the host-side parser fuzzers.
+
+Each harness links the real portable kernel parser it targets with
+libFuzzer (clang's -fsanitize=fuzzer,address,undefined). If the host clang
+has no libFuzzer, a deterministic mutation harness is built instead (ASan +
+UBSan, same entry point, a fixed-seed mutator) and that choice is recorded
+as decision D-0.9-11.
+
+Usage:
+  python tools/fuzz_build.py build              # build every fuzzer
+  python tools/fuzz_build.py run [--seconds N]  # build, then run each a while
+  python tools/fuzz_build.py ci                 # replay the repo corpus only
+Crashes are written to tools/fuzz/findings/<name>/ and the minimized input
+is added to the corpus (tools/fuzz/corpus/<name>/) as a regression seed.
+"""
+import argparse
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import aurora_env as env  # noqa: E402
+
+ROOT = env.ROOT
+FUZZ = ROOT / "tools" / "fuzz"
+BUILD = env.BUILD / "fuzz"
+HARNESS = FUZZ / "harness"
+CORPUS = FUZZ / "corpus"
+FINDINGS = FUZZ / "findings"
+
+# name -> (harness source, extra kernel sources, extra defines)
+TARGETS = {
+    "elf": ("fuzz_elf.c", ["kernel/core/elf.c", "kernel/lib/string.c"], []),
+    "pfs": ("fuzz_pfs.c", ["kernel/fs/pfs.c", "kernel/lib/crc32.c", "kernel/lib/string.c"], []),
+    "net": ("fuzz_net.c", ["kernel/net/stack.c", "kernel/net/tcp.c", "kernel/net/proto.c",
+                           "kernel/lib/string.c", "kernel/lib/crc32.c", "kernel/lib/format.c",
+                           "tools/fuzz/harness/net_stubs.c"], ["-DAURORA_FUZZ=1"]),
+    "font": ("fuzz_font.c", ["kernel/graphics/font_check.c"], []),
+    "usbhid": ("fuzz_usbhid.c", ["kernel/lib/usbhid.c", "kernel/lib/string.c"], []),
+}
+
+BASE = ["-g", "-O1", "-std=c11", "-DAURORA_HOST=1", "-DAURORA_FUZZ=1",
+        '-DAURORA_VERSION="fuzz"', '-DAURORA_BUILD_ID="fuzz"', '-DAURORA_VARIANT="fuzz"',
+        "-Wall", "-Wno-unused-function", "-Wno-unused-parameter", "-fno-omit-frame-pointer"]
+
+
+def clang():
+    # Prefer the full LLVM clang (ships libFuzzer on Windows) over the
+    # llvm-mingw clang that `make test` uses (ASan only).
+    for d in env._WIN_LLVM:
+        c = Path(d) / ("clang" + env.EXE)
+        if c.exists():
+            return str(c)
+    return env._find(["clang"], env._WIN_LLVM) or env.host_cc()
+
+
+def has_libfuzzer(cc) -> bool:
+    BUILD.mkdir(parents=True, exist_ok=True)
+    probe = BUILD / "probe.c"
+    probe.write_text("#include <stdint.h>\n#include <stddef.h>\n"
+                     "int LLVMFuzzerTestOneInput(const uint8_t*d,size_t n){return 0;}\n")
+    exe = BUILD / ("probe" + env.EXE)
+    r = subprocess.run([cc, "-fsanitize=fuzzer,address", str(probe), "-o", str(exe)], capture_output=True)
+    if r.returncode != 0:
+        return False
+    run = subprocess.run([str(exe), "-runs=1"], capture_output=True, env=_san_env())
+    return run.returncode == 0
+
+
+def _san_env():
+    """clang on Windows needs the compiler-rt DLL dir on PATH for ASan."""
+    e = dict(os.environ)
+    cc = clang()
+    if cc and env.IS_WINDOWS:
+        base = Path(cc).resolve().parent.parent / "lib" / "clang"
+        for d in base.glob("*/lib/windows") if base.exists() else []:
+            e["PATH"] = str(d) + os.pathsep + e.get("PATH", "")
+    return e
+
+
+def build_one(cc, name, libfuzzer, stb_inc):
+    src, extra, defs = TARGETS[name]
+    out = BUILD / (name + env.EXE)
+    sources = [str(HARNESS / src)] + [str(ROOT / s) for s in extra]
+    san = ["-fsanitize=fuzzer,address,undefined"] if libfuzzer else ["-fsanitize=address,undefined"]
+    if not libfuzzer:
+        sources.append(str(HARNESS / "driver_main.c"))
+    inc = ["-I", str(ROOT / "kernel/include"), "-I", str(ROOT / "kernel")] + stb_inc
+    cmd = [cc] + BASE + defs + san + inc + sources + ["-o", str(out)]
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode != 0:
+        print(f"  BUILD FAIL {name}\n{r.stdout}{r.stderr}")
+        return None
+    print(f"  built {name}")
+    return out
+
+
+def corpus_dir(name):
+    d = CORPUS / name
+    d.mkdir(parents=True, exist_ok=True)
+    if not any(d.iterdir()):
+        (d / "seed").write_bytes(b"\0" * 64)  # a trivial seed so the dir is non-empty
+    return d
+
+
+def run_one(exe, name, seconds, libfuzzer):
+    cdir = corpus_dir(name)
+    fdir = FINDINGS / name
+    fdir.mkdir(parents=True, exist_ok=True)
+    e = _san_env()
+    if libfuzzer:
+        cmd = [str(exe), str(cdir), f"-max_total_time={seconds}", f"-artifact_prefix={fdir}{os.sep}",
+               "-print_final_stats=1", "-max_len=65536"]
+    else:
+        cmd = [str(exe), str(cdir), str(fdir), str(seconds)]
+    r = subprocess.run(cmd, capture_output=True, text=True, env=e)
+    tail = (r.stdout + r.stderr).strip().splitlines()[-6:]
+    crashed = r.returncode != 0
+    print(f"  {name}: {'CRASH' if crashed else 'ok'} (exit {r.returncode})")
+    for l in tail:
+        print(f"    {l}")
+    return not crashed
+
+
+def ci_one(exe, name, libfuzzer):
+    cdir = corpus_dir(name)
+    e = _san_env()
+    # Replay every corpus file once; any crash fails CI.
+    if libfuzzer:
+        r = subprocess.run([str(exe), str(cdir), "-runs=0"], capture_output=True, text=True, env=e)
+    else:
+        r = subprocess.run([str(exe), str(cdir), "--replay"], capture_output=True, text=True, env=e)
+    ok = r.returncode == 0
+    print(f"  {name}: {'ok' if ok else 'CRASH'} replaying {sum(1 for _ in cdir.iterdir())} inputs")
+    return ok
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("cmd", choices=["build", "run", "ci"])
+    ap.add_argument("--seconds", type=int, default=60)
+    ap.add_argument("--only", nargs="*")
+    a = ap.parse_args()
+    cc = clang()
+    if not cc:
+        sys.exit("error: no clang for the fuzzers")
+    BUILD.mkdir(parents=True, exist_ok=True)
+    import fetch_deps
+    stb_inc = ["-I", str(fetch_deps.file_dir("stb_truetype"))]
+    libfuzzer = has_libfuzzer(cc)
+    print(f"fuzzer: {'libFuzzer' if libfuzzer else 'deterministic mutation harness (no libFuzzer)'} ({cc})")
+    names = [n for n in TARGETS if not a.only or n in a.only]
+    exes = {}
+    for n in names:
+        exe = build_one(cc, n, libfuzzer, stb_inc)
+        if exe:
+            exes[n] = exe
+    if a.cmd == "build":
+        return 0 if len(exes) == len(names) else 1
+    ok = True
+    for n, exe in exes.items():
+        if a.cmd == "run":
+            ok &= run_one(exe, n, a.seconds, libfuzzer)
+        else:
+            ok &= ci_one(exe, n, libfuzzer)
+    ok &= len(exes) == len(names)
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

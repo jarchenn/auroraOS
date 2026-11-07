@@ -194,6 +194,9 @@ class Guest:
             if fail_on_panic and "LOCKDEP:" in text:
                 # the lock validator (test build) found an ordering bug
                 raise GuestError("lock validator report:\n" + text[text.find("LOCKDEP:") - 20:][:1500])
+            if fail_on_panic and "UBSAN:" in text:
+                # 0.9c: the kernel's undefined-behaviour checker reported something
+                raise GuestError("UBSan report:\n" + text[text.find("UBSAN:") - 20:][:1500])
             if not self.alive():
                 raise GuestError(f"QEMU exited while waiting for {pattern!r}\n--- serial tail ---\n{text[-3000:]}")
             if time.time() > deadline:
@@ -213,6 +216,9 @@ class Guest:
     def type_text(self, text):
         for ch in text:
             self.key(*char_keys(ch))
+        # Let the last key be fully delivered before the caller does
+        # something else (e.g. a mouse drag), so no final keystroke is lost.
+        time.sleep(0.15)
 
     def mouse_move(self, dx, dy):
         """Relative PS/2 motion, split into small steps (the PS/2 protocol

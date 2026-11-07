@@ -786,6 +786,22 @@ static void net_main(void *arg)
     }
 }
 
+#ifdef AURORA_FUZZ
+/* 0.9d: host fuzzer entry. Overwrites the destination MAC so the frame
+ * always reaches ip_input, then runs the real receive path. */
+void net_rx_fuzz(const uint8_t *frame, size_t len);
+void net_rx_fuzz(const uint8_t *frame, size_t len)
+{
+    static uint8_t buf[ETH_FRAME_MAX];
+    if (len > sizeof buf)
+        len = sizeof buf;
+    memcpy(buf, frame, len);
+    if (len >= 6)
+        memset(buf, 0, 6); /* g_net.mac is zero in the harness */
+    net_rx(buf, len);
+}
+#endif
+
 void net_init(void)
 {
     netlog_configure();

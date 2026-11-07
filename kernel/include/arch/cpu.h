@@ -50,9 +50,14 @@ uint64_t interrupt_unexpected_count(void);
 struct cpu_features {
     bool nx, pat, apic, x2apic, invariant_tsc;
     char vendor[13];
+    /* 0.9 */
+    bool smep, smap, umip, rdrand, rdseed, arch_cap, rdcl_no;
+    uint32_t family, model;
+    const char *meltdown;
 };
 extern struct cpu_features g_cpu;
 void cpu_detect(void);
+void cpu_enable_protections(void); /* 0.9a: CR0.WP, CR4.SMEP/SMAP/UMIP */
 void cpu_enable_sse(void); /* FXSAVE/SSE for user code */
 
 /* Switches to a new stack and calls fn(); never returns. (entry.S) */

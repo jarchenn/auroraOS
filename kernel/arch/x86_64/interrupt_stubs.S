@@ -39,6 +39,7 @@ isr_common:
     push %r14
     push %r15
     cld                         /* SysV ABI requires DF = 0 on C entry */
+    call uaccess_clac_entry     /* 0.9a: user mode may have set AC (SMAP) */
     /* GS: switch to the kernel's per-CPU base when coming from ring 3
      * (see arch/percpu.h). r12 remembers whether SWAPGS ran; it is
      * callee-saved, so it survives a task switch inside the handler, and

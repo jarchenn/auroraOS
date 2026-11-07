@@ -6,6 +6,8 @@
  * diagnostic console. Not for use from IRQ context. */
 void klog(const char *fmt, ...) PRINTF_LIKE(1, 2);
 void klog_raw(const char *s);
+/* 0.9a: serial only (never the screen console); for kernel addresses. */
+void klog_serial(const char *fmt, ...) PRINTF_LIKE(1, 2);
 void klog_set_console(bool enabled);
 void klog_force_unlock(void);
 

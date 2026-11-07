@@ -6,6 +6,7 @@
 #include "core/sched.h"
 #include "core/time.h"
 #include "core/log.h"
+#include "core/random.h"
 #include "arch/cpu.h"
 #include "arch/x86_64/io.h"
 #include "net/net.h"
@@ -133,20 +134,9 @@ int file_pipe(struct file **rd, struct file **wr)
 
 /* ---- devices -------------------------------------------------------------- */
 
-static uint64_t rng_state;
-
-uint64_t file_random64(void)
-{
-    /* xorshift64* seeded from the TSC; mixed with the TSC on every call.
-     * Not a cryptographic generator (documented in docs/userland.md). */
-    if (!rng_state)
-        rng_state = rdtsc() | 1;
-    rng_state ^= rdtsc() << 7;
-    rng_state ^= rng_state >> 12;
-    rng_state ^= rng_state << 25;
-    rng_state ^= rng_state >> 27;
-    return rng_state * 0x2545F4914F6CDD1Dull;
-}
+/* 0.9f: backed by the kernel CSPRNG (core/random.c); was xorshift64* on
+ * the TSC before. */
+uint64_t file_random64(void) { return random_u64(); }
 
 static const struct { const char *path; uint8_t kind; uint32_t ino; } devices[] = {
     { "/dev/null", FK_NULL, 1 },
@@ -244,9 +234,14 @@ static long pipe_read(struct process *p, struct file *f, uint64_t ubuf, uint64_t
             if (!user_range_ok(p, ubuf, len, true))
                 return AE_FAULT;
             uint64_t n = MIN(len, (uint64_t)avail);
-            uint8_t *dst = (uint8_t *)(uintptr_t)ubuf;
-            for (uint64_t i = 0; i < n; i++)
-                dst[i] = pp->buf[pp->r++ % PIPE_SIZE];
+            uint8_t chunk[256];
+            for (uint64_t i = 0; i < n;) {
+                uint64_t c = MIN(n - i, (uint64_t)sizeof chunk);
+                for (uint64_t k = 0; k < c; k++)
+                    chunk[k] = pp->buf[pp->r++ % PIPE_SIZE];
+                uaccess_copy_to(ubuf + i, chunk, c);
+                i += c;
+            }
             sched_wake_all(pp);
             file_poll_wake();
             return (long)n;
@@ -281,9 +276,14 @@ static long pipe_write(struct process *p, struct file *f, uint64_t ubuf, uint64_
             if (!user_range_ok(p, ubuf + done, left, false))
                 return done ? (long)done : AE_FAULT;
             uint64_t n = MIN(left, (uint64_t)space);
-            const uint8_t *src = (const uint8_t *)(uintptr_t)(ubuf + done);
-            for (uint64_t i = 0; i < n; i++)
-                pp->buf[pp->w++ % PIPE_SIZE] = src[i];
+            uint8_t chunk[256];
+            for (uint64_t i = 0; i < n;) {
+                uint64_t c = MIN(n - i, (uint64_t)sizeof chunk);
+                uaccess_copy_from(chunk, ubuf + done + i, c);
+                for (uint64_t k = 0; k < c; k++)
+                    pp->buf[pp->w++ % PIPE_SIZE] = chunk[k];
+                i += c;
+            }
             done += n;
             sched_wake_all(pp);
             file_poll_wake();
@@ -315,7 +315,7 @@ static long vfs_read_user(struct process *p, struct file *f, uint64_t ubuf, uint
         r = vfs_read(f->handle, tmp, n);
         if (r <= 0)
             break;
-        memcpy((void *)(uintptr_t)(ubuf + done), tmp, (size_t)r);
+        uaccess_copy_to(ubuf + done, tmp, (size_t)r);
         done += (uint64_t)r;
         if ((uint64_t)r < n)
             break;
@@ -335,7 +335,7 @@ static long vfs_write_user(struct process *p, struct file *f, uint64_t ubuf, uin
     long r = 0;
     while (done < len) {
         uint64_t n = MIN(len - done, (uint64_t)IO_CHUNK);
-        memcpy(tmp, (const void *)(uintptr_t)(ubuf + done), n);
+        uaccess_copy_from(tmp, ubuf + done, n);
         r = vfs_write(f->handle, tmp, n);
         if (r < 0)
             break;
@@ -375,9 +375,16 @@ long file_read(struct process *p, struct file *f, uint64_t ubuf, uint64_t len)
     case FK_RANDOM: {
         if (!user_range_ok(p, ubuf, len, true))
             return AE_FAULT;
-        uint8_t *d = (uint8_t *)(uintptr_t)ubuf;
-        for (uint64_t i = 0; i < len; i++)
-            d[i] = f->kind == FK_ZERO ? 0 : (uint8_t)file_random64();
+        uint8_t chunk[256];
+        for (uint64_t i = 0; i < len;) {
+            uint64_t c = MIN(len - i, (uint64_t)sizeof chunk);
+            if (f->kind == FK_ZERO)
+                memset(chunk, 0, c);
+            else
+                random_bytes(chunk, c);
+            uaccess_copy_to(ubuf + i, chunk, c);
+            i += c;
+        }
         return (long)len;
     }
     case FK_TTY: return pty_read(p, f->pty, ubuf, len, (f->flags & AURORA_O_NONBLOCK) != 0);
@@ -521,14 +528,29 @@ int file_stat(struct file *f, struct aurora_stat *st)
     }
 }
 
-/* Directory entries as aurora_dirent records, starting at f->dir_index. */
+static long getdents_into(struct file *f, uint8_t *out, uint64_t len);
+
+/* Directory entries as aurora_dirent records, starting at f->dir_index.
+ * Built in a kernel buffer, then copied out (SMAP, 0.9a). */
 long file_getdents(struct process *p, struct file *f, uint64_t ubuf, uint64_t len)
 {
     if (f->kind != FK_DIR)
         return VFS_ENOTDIR;
+    len = MIN(len, 65536ull);
     if (!user_range_ok(p, ubuf, len, true))
         return AE_FAULT;
-    uint8_t *out = (uint8_t *)(uintptr_t)ubuf;
+    uint8_t *out = kmalloc(len ? len : 1);
+    if (!out)
+        return AE_NOMEM;
+    long r = getdents_into(f, out, len);
+    if (r > 0)
+        uaccess_copy_to(ubuf, out, (size_t)r);
+    kfree(out);
+    return r;
+}
+
+static long getdents_into(struct file *f, uint8_t *out, uint64_t len)
+{
     uint64_t used = 0;
     for (;;) {
         struct vfs_dirent d;

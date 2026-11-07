@@ -53,9 +53,15 @@ def boot(smp, **kw):
     g = Guest(IMG, name=f"smp{smp}", smp=smp, keep_dir=OUT / f"smp-{smp}", **kw)
     g.start()
     g.wait_for(r"AURORA_DESKTOP_READY", timeout=300)
+    # Dismiss Welcome only once it is focused: otherwise it can appear
+    # after the Terminal and take the keys typed for it.
+    g.wait_for(r"@@FOCUS id=\d+ app=Welcome", timeout=60)
     g.key("ret")
+    g.wait_for(r"@@WIN_CLOSE id=\d+", timeout=15)
+    time.sleep(0.3)
+    s = g.mark()
     g.key("ctrl", "1")
-    g.wait_for(r"@@WIN_OPEN id=\d+ app=Terminal", timeout=30)
+    g.wait_for(r"@@WIN_OPEN id=\d+ app=Terminal", timeout=30, since=s)
     time.sleep(0.5)
     return g
 

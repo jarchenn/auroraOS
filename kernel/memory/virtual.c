@@ -175,7 +175,7 @@ void vmm_init(void)
 
     write_cr3(kernel_pml4_phys);
     g_vmm.table_pages = paging_table_pages;
-    klog("vmm: CR3=%llx kernel=%llu pages, hhdm=%llu x 2M + %llu x 4K, fb=%llu pages (%s), NX=%s",
+    klog_serial("vmm: CR3=%llx kernel=%llu pages, hhdm=%llu x 2M + %llu x 4K, fb=%llu pages (%s), NX=%s",
          (unsigned long long)kernel_pml4_phys, (unsigned long long)g_vmm.kernel_pages,
          (unsigned long long)g_vmm.hhdm_pages_2m, (unsigned long long)g_vmm.hhdm_pages_4k,
          (unsigned long long)g_vmm.fb_pages, g_vmm.fb_write_combining ? "write-combining" : "uncached",
@@ -242,6 +242,25 @@ void vmm_kstack_free(int slot)
         if (pas[i])
             pmm_free_page(pas[i]);
 }
+
+/* 0.9a: IST stacks (#DF, NMI/#MC) per CPU, each above an unmapped guard
+ * page, in their own slots far above the task-stack slots. Never freed. */
+#define IST_REGION (VMM_STACK_BASE + 0x10000000ull)
+#define IST_SLOT (IST_STACK_BYTES + 2 * PAGE_SIZE)
+
+uint64_t vmm_ist_alloc(unsigned cpu, unsigned which)
+{
+    uint64_t bottom = IST_REGION + (uint64_t)(cpu * 2 + which) * IST_SLOT + PAGE_SIZE;
+    if (paging_get_pte(kernel_pml4, bottom))
+        return bottom + IST_STACK_BYTES; /* already mapped (CPU restarted) */
+    if (!vmm_map_fresh(bottom, IST_STACK_BYTES))
+        return 0;
+    return bottom + IST_STACK_BYTES;
+}
+
+/* Lowest mapped byte below which the guard page of the stack whose top is
+ * `top` lies; for diagnostics (hardening self-tests). */
+uint64_t vmm_stack_guard_of(uint64_t top, uint64_t size) { return top - size - PAGE_SIZE; }
 
 /* Single test page in a dedicated region (diagnostics: TLB test). */
 #define VMM_TEST_VA (VMM_MMIO_BASE + (2ull << 30))

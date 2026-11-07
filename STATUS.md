@@ -1,4 +1,9 @@
-# Status — Aurora OS 0.8.0
+# Status — Aurora OS 0.9.0
+
+> **0.9.0** = the 0.8 drivers (real-hardware work, tested on QEMU device
+> models) merged with the 0.9 hardening. The summary of the final merged run
+> is the next section; the per-release tables follow, and the 0.9 details are
+> at the end of the file.
 
 Status values: **implemented+tested** (emulator evidence), **implemented+host-tested**
 (unit tests only), **implemented, manual**, **incomplete**, **not implemented**.
@@ -249,7 +254,7 @@ CPUs other than the boot CPU.
 * **Interactive GTK window** (`make run`): same command as the tests apart
   from the display; not automated.
 * **Real hardware**: untested. The 0.8 drivers ran only on QEMU device models; see the 0.8 tables.
-* **Kernel stack guard pages**: mapped, but no test triggers an overflow.
+* **Kernel stack guard pages**: since 0.9 a self-test overflows a kernel stack into its guard page (`make hardening`); the IST guard pages are checked structurally and by a probing read, not by an actual IST overflow.
 
 ## Known limitations
 
@@ -269,3 +274,140 @@ CPUs other than the boot CPU.
 * Two keyboard layouts (US, US-International). QEMU's i8042 buffers 16 bytes, so input injected
   faster than that is dropped by the emulator (the kernel's drop counters stay
   at 0).
+
+## 0.9: Hardening
+
+Branch `roadmap-0.9`, version `0.9.0-pre` (0.8 not merged). Results below are
+from the 0.9 run on 2026-11-07 (Windows 11 x86-64, 16 cores), QEMU 11.1.0
+(TCG, `pc` machine, `-cpu qemu64,+nx,+smep,+smap,+umip,+rdrand,+rdseed`,
+`virtio-rng-pci`). The test build adds the heap debug allocator and the
+minimal UBSan runtime; every guest wait fails on `AURORA_PANIC`, `LOCKDEP:`
+or `UBSAN:`.
+
+### 0.9 suite results
+
+| Suite | Command | Result |
+|---|---|---|
+| Host unit tests | `make test` | 13/13 suites, 7700 checks, 0 failures (adds `random`, `font`; heap-debug, static-PIE and `pfs_fsck` cases) |
+| Image checks | `make check` | all pass (56 user programs static PIE ET_DYN W^X non-exec-stack; STAC/CLAC only in `uaccess_*`; kernel has the stack protector) |
+| Hardening | `make hardening` | 9/9 (status, 15 self-tests, ASLR-differs, getrandom fills, W^X, getrandom blocks until seeded, F-0.9-1 regression, fork-bomb limited, OOM no-panic) |
+| Crash consistency | `make crashcheck` | 1,000/1,000 cut points: fsck clean, every fsynced file intact, no cross-contamination (1054 writes, 150 fsync marks, 12 files) |
+| TLS | `make tls` | local CA-signed cert accepted; expired -> `expired`, self-signed -> `not-trusted`, wrong name -> `bad-server-name` (each rejected for exactly its reason); public HTTPS fetch of example.com succeeds with full chain + name + date validation (928 bytes) |
+| Host parser fuzzers | `make fuzz` | ELF, PFS, net (IPv4/UDP/TCP/DNS/DHCP), font, USB HID: libFuzzer + ASan; a first ~45 s pass found the font OOB read (fixed, gated by `font_file_ok`); then 120 s per target (ELF 21.6 M, PFS 33.3 M, net 15.8 M, font 27.3 M, USB HID 17.1 M executions) with no crash; the 849-input corpus replays clean |
+| Syscall fuzzer | `make syscall-fuzz` | `-smp 4`, 4 threads: see "Syscall fuzzer" below |
+
+The 0.1–0.7 suites were re-run on the 0.9 kernel at `-smp 1` and `-smp 4`:
+
+| Suite | `-smp 1` | `-smp 4` |
+|---|---|---|
+| smoke | 5/5 | 5/5 |
+| interaction | 23/23 | 23/23 |
+| posix | 10/10 | 10/10 |
+| desktop | 10/10 | 10/10 |
+| storage | 5/5 | 5/5 |
+| network | 10/10 | 10/10 |
+| smp | 8/8 | 8/8 |
+| hardening | 9/9 | 9/9 |
+
+How these were reached, honestly: the first `-smp 1` pass ran at the same
+time as a 1-hour syscall-fuzzer QEMU and showed 4 timeouts (interaction
+`input-limits` and `reboot-resets-ramfs`, posix `rename-unlink-reboot`,
+network `errors`) where the guest's serial output arrived later than the
+harness waited; interaction and posix were re-run alone and passed 23/23
+and 10/10. Network `errors` failed for a real reason — `fetch https://` now
+runs the TLS client instead of printing "not supported" — and the test was
+updated; at `-smp 4` its slirp-timeout steps needed 60 s instead of 20 s with
+the slower debug kernel. ASLR and SMAP changes were absorbed (the memory-isolation
+scenario now maps its own page at the peer's address; the static-PIE link
+replaced the fixed 0x400000 load address).
+
+Final run (after the 64 KiB heap-debug cap, commit `1fb3fde`): all eight
+suites at `-smp 4` passed except network `internet-dns-optional` (one key
+auto-repeated after a lost key-up: "nslookup exxxx..."); at `-smp 1`
+interaction `input-limits` timed out once, network `dhcp` and four smp
+scenarios timed out because the Welcome window took focus after the
+Terminal had opened and swallowed the typed command. `network_test.py`,
+`smp_test.py` and `tls_test.py` now wait for Welcome focus before dismissing
+it (as posix/storage already did). Re-runs: smp 8/8 and network 10/10 at
+`-smp 1`, network 10/10 at `-smp 4`, `input-limits` 3/3. That `-smp 1` smp
+run also logged one `LOCKDEP: pmm held for 216 ms (cpu 1)`; every pmm
+critical section is at most a bitmap scan (memsets run outside the lock), it
+did not recur in the re-run or in the 120 s `-smp 8` stress, and the host
+was running other QEMU instances, so it is recorded as an unexplained
+single observation, most likely a descheduled vCPU. The 1-hour syscall-fuzzer
+run predates the 64 KiB heap cap (the cap only shortens heap-lock holds).
+
+### 0.9 acceptance matrix
+
+| # | Criterion (roadmap 0.9 acceptance test) | Status | Evidence |
+|---|---|---|---|
+| 1 | Self-tests fault as expected: executing a data page, the kernel writing its own text, the kernel touching user memory outside the copy helpers, a kernel stack overflow hitting its guard page | implemented+tested | `make hardening` `harden-selftests` (15/15, incl. these four; the stack overflow lands in the task's guard page). Also NX stack/heap, rodata write, SMEP, canary, heap overflow/UAF/double-free, UBSan |
+| 2 | Two runs of one program get different stack, heap and mmap bases | implemented+tested | `make hardening` `aslr-differs` (stack, heap, mmap and code bases all differ; PIE) |
+| 3 | Syscall fuzzer: 24 hours at `-smp 4` with no panic/hang/sanitizer report, or every finding fixed with a reproducer | **partial** | 62-minute run at `-smp 4` (40.4 M calls, 0 panics, 0 UBSan, 0 lockdep, 0 stuck workers) after fixing F-0.9-1. The 24-hour criterion is **not yet met**; command: `make syscall-fuzz SECONDS=86400` (or `python tools/syscall_fuzz.py --smp 4 --seconds 86400`) |
+| 4 | Each parser fuzzer runs with no new crashes | implemented+tested | `make fuzz` replays the repo corpus clean; `make fuzz-run` fuzzes. One finding (font OOB) fixed and added as a regression seed |
+| 5 | Power-loss harness: 1,000 random cut points, all passing the three checks | implemented+tested | `make crashcheck`: 1,000/1,000 (virtio-blk; NVMe pending 0.8, D-0.9-12) |
+| 6 | `getrandom` blocks before seeding and never after | implemented+tested | `make hardening` `getrandom-blocks-until-seeded`: after the seed is forgotten (test op, CPU/virtio sources distrusted) a non-blocking call gets EAGAIN, a blocking call waited 30.5 s (-smp 1) / 13.6 s (-smp 4) for interrupt entropy, then 1000/1000 non-blocking calls succeed; at boot the pool is seeded at ~60-240 ms (RDSEED, jitter, virtio-rng), before init starts |
+| 7 | HTTPS fetch from a public site succeeds; expired, self-signed and wrong-hostname certs are rejected each time | implemented+tested | `make tls`: example.com fetched over HTTPS with full validation against the shipped CA bundle; local servers with an expired, a self-signed and a wrong-name certificate each rejected for exactly that reason, and the valid local certificate accepted (D-0.9-14) |
+| 8 | A non-root fork bomb hits its limit; the desktop stays responsive | implemented+tested | `make hardening` `forkbomb-limited` (EAGAIN at `RLIMIT_NPROC`; Files opens afterwards) and `oom-no-panic` |
+| 9a | Monotonic and wall clocks separate; SNTP client service | implemented+tested | `make network` `sntp-wall-clock` (10/10 at -smp 1 and 4): `sntp` against a host SNTP server steps CLOCK_REALTIME to 2030-01-01 while CLOCK_MONOTONIC moves 0 ms; `sntp -d SECONDS` runs as a periodic service (init does not start it by default: no default server is reachable in the test environment) |
+| 9 | Threat model written | done | `docs/threat-model.md` (trusted vs untrusted, every syscall reviewed, a gap table) |
+
+### Meltdown / KPTI
+
+`cpu_detect` reads the CPU's Meltdown status. On the reference CPU
+(`qemu64`, vendor AuthenticAMD) it reports **not affected**, logged at boot
+(`harden: … meltdown=not-affected-amd`). KPTI is not implemented; the gap
+(and what it would mean on an affected CPU) is recorded in D-0.9-2 and
+`docs/threat-model.md`. The 0.2 isolation claim stands unqualified on the
+reference CPU.
+
+### Crash-consistency claim
+
+Aurora's `/home` on PFS (virtio-blk) is crash-consistent against power loss:
+over 1,000 random cut points of the recorded block-write stream, `pfs_fsck`
+is clean, every file that was `fsync`ed before the cut is present and intact,
+and no file holds another file's data (PFS commits by writing the new
+superblock last, so a prefix shows the old or new committed state, never a
+mix). This covers the virtio-blk FLUSH path. It does **not** yet cover an
+NVMe device's FLUSH/FUA, which depends on 0.8's NVMe driver and is marked
+pending (D-0.9-12). The earlier 0.3 claim (QEMU process kills with
+`cache=writeback`, and the host model of a crash after every write) still
+holds.
+
+### Syscall fuzzer
+
+Final run (on the last fuzzer revision): `python tools/syscall_fuzz.py --smp 4
+--threads 4 --seconds 3720`, fuzz kernel (test build + trace-pc coverage on
+the system-call surface), `init` running `sysfuzz` with 4 worker threads.
+
+| Measure | Value |
+|---|---|
+| Wall-clock duration of the QEMU run | 3,734.5 s (62.2 min), incl. ~2 min boot |
+| Guest fuzzing time (guest clock; TCG runs slower than wall time) | 2,311 s |
+| System calls executed | 40,421,526 |
+| Distinct instrumented kernel basic blocks reached | 1,391 (growth flattened after ~20 min) |
+| Kernel panics / lock-validator reports / UBSan reports | 0 / 0 / 0 |
+| Workers stuck >10 s | 0 |
+
+Earlier runs, for the record: a first 1-hour run (3,618.8 s wall) stopped
+making progress after ~25 guest-seconds because all four workers ended up
+blocked in legitimately blocking calls (not a kernel hang; fixed in the
+fuzzer); a second 1-hour run (3,734.6 s wall, 4.5 M calls, 0 crashes)
+reported an inflated coverage figure because random large reads into the
+scratch buffer overwrote the fuzzer's own coverage buffer (fixed with guard
+pages). Short runs before those found F-0.9-1 below.
+
+**The 24-hour criterion is not yet met.** Command for the acceptance run:
+`make syscall-fuzz SECONDS=86400` (or `python tools/syscall_fuzz.py --smp 4
+--threads 4 --seconds 86400`).
+
+Found and fixed one kernel crash, **F-0.9-1**: a use-after-free in
+`local_recv` on a blocking local socket when another thread closes the fd
+during the sleep (the syscall held no reference to the file across the
+big-kernel-lock release; the 0.9c poison-on-free turned it into a clean GP
+fault). Fixed by holding a `file_ref` across the blocking
+read/write/sendmsg/recvmsg/accept path (`kernel/core/syscall.c`); recorded
+in `tools/fuzz/corpus/syscall/README.md`, with a reproducer in `make hardening`
+(`regress-F-0.9-1-close-while-blocked`: close an fd under a blocked reader,
+20 rounds). The reproducer was checked both ways: with the fix reverted it
+panics with the same GP fault; with the fix it passes 20/20.

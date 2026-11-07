@@ -211,7 +211,7 @@ void pmm_init(void)
         panic("pmm: cannot allocate the %zu-byte page share table", sbytes);
     share = phys_to_virt(sp);
     memset(share, 0, sbytes);
-    klog("pmm: %llu pages tracked, %llu usable (%llu MiB), bitmap %zu KiB at phys %llx",
+    klog_serial("pmm: %llu pages tracked, %llu usable (%llu MiB), bitmap %zu KiB at phys %llx",
          (unsigned long long)g_pmm.page_count, (unsigned long long)g_pmm.free_pages,
          (unsigned long long)(g_pmm.free_pages * PAGE_SIZE >> 20), bytes / 1024, (unsigned long long)home);
 }

@@ -1,0 +1,418 @@
+/* 0.9d: coverage-guided system-call fuzzer (guest side).
+ *
+ * Each worker thread drives random system calls with random arguments,
+ * using per-task kernel coverage (SYS_KCOV, -fsanitize-coverage=trace-pc in
+ * the fuzz build) as feedback: an input that reaches a new kernel PC is kept
+ * in a small corpus and mutated; inputs that do not are dropped. This is the
+ * classic coverage-guided loop, run inside QEMU against the real kernel.
+ *
+ * Arguments are drawn from a pool that mixes wild values with pointers into
+ * a scratch buffer and a few live descriptors, so the calls exercise the
+ * pointer/length validation paths without the fuzzer itself crashing. A
+ * handful of syscalls that would end or wedge the worker (exit, execve,
+ * fork bombs, blocking waits, power) are masked out.
+ *
+ * Findings: a system call must never crash the kernel (the harness watches
+ * the serial log for a panic, a lock-validator report or a UBSan report). A
+ * worker also polls the kernel's UBSan report counter; when it rises, the
+ * worker prints the stack hash of the coverage that produced it
+ * (@@FUZZ_FINDING), and the harness deduplicates findings by that hash.
+ *
+ * Markers: @@FUZZ_PROGRESS every second (iterations, corpus size, coverage),
+ * @@FUZZ_FINDING on a new UBSan report.
+ *
+ * Usage: sysfuzz [--threads N] [--seconds S] [--seed H]
+ */
+#include <errno.h>
+#include <pthread.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <stdarg.h>
+#include <signal.h>
+#include <sys/mman.h>
+#include <aurora_abi.h>
+#include <aurora.h>
+#include <aurora09.h>
+
+/* sysfuzz runs with stdout on the serial console (init execs it directly in
+ * the fuzz build), so its markers go out through printf, which is reliable
+ * regardless of the GUI. Redirect the test-event calls to printf. */
+static void fmark(const char *fmt, ...)
+{
+    char b[256];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(b, sizeof b, fmt, ap);
+    va_end(ap);
+    printf("@@%s\n", b);
+}
+#define aurora_test_event fmark
+
+int pipe2(int fds[2], int flags); /* libc layer (not declared by newlib) */
+
+#define COV_CAP 4096
+#define SCRATCH 8192
+#define POOL 32
+#define CORPUS 256
+#define ARGS 6
+
+static volatile int running = 1;
+static uint64_t g_seed;
+
+/* A large reserved region that memory-management syscalls are confined to,
+ * so the fuzzer can exercise mmap/munmap/mprotect without ever unmapping or
+ * reprotecting its own code, stack or heap. */
+static uintptr_t g_sandbox;
+static size_t g_sandbox_size;
+
+/* Coverage seen across all workers (bitset over a hash of the PC). */
+#define COVMAP (1u << 20)
+static uint8_t covmap[COVMAP / 8];
+static pthread_mutex_t cov_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static uint64_t last_ubsan;
+static uint64_t total_iters, total_new, findings;
+static pthread_mutex_t stat_lock = PTHREAD_MUTEX_INITIALIZER;
+
+/* System calls that would end or wedge a worker, or reset the machine. */
+static int masked(long nr)
+{
+    switch (nr) {
+    case SYS_EXIT: case SYS_THREAD_EXIT: case SYS_EXECVE: case SYS_FORK:
+    case SYS_SPAWN: case SYS_POWER: case SYS_WAITPID: case SYS_NANOSLEEP:
+    case SYS_SIGSUSPEND: case SYS_FUTEX: case SYS_POLL: case SYS_YIELD:
+    case SYS_SET_FSBASE: case SYS_SIGRETURN: case SYS_KCOV: case SYS_SETUID:
+    case SYS_SETGID: case SYS_SETSID:
+    /* Would spin up a thread at a user-controlled (garbage) entry point. */
+    case SYS_THREAD_CREATE:
+    /* Could redirect fd 1 (the serial marker channel) onto something else. */
+    case SYS_DUP3:
+        return 1;
+    /* Keep the fuzzer process itself alive and benign: no signals to itself
+     * or others, no disposition/mask changes, no clock stepping. */
+    case SYS_KILL: case SYS_SIGACTION: case SYS_SIGPROCMASK: case SYS_ALARM:
+    case SYS_CLOCK_SETTIME: case SYS_SETPGID: case SYS_HARDEN:
+    /* brk and shm would move/replace the fuzzer's own heap; mmap/munmap/
+     * mprotect are allowed but confined to the sandbox (sanitize_mem). */
+    case SYS_BRK: case SYS_SHM_CREATE:
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+struct worker {
+    uint64_t seed;
+    uint8_t *scratch;
+    uint64_t *cov;
+    long fds[8];
+    int nfds;
+    /* corpus of argument tuples that reached new coverage */
+    struct { long nr; long a[ARGS]; } corpus[CORPUS];
+    int ncorp;
+    /* published for the stall detector in main */
+    volatile long cur_nr;
+    volatile long cur_a[ARGS];
+    volatile uint64_t beats;
+};
+
+static uint64_t xr(uint64_t *s)
+{
+    uint64_t x = *s;
+    x ^= x << 13;
+    x ^= x >> 7;
+    x ^= x << 17;
+    *s = x;
+    return x;
+}
+
+static long rand_arg(struct worker *w)
+{
+    uint64_t r = xr(&w->seed);
+    switch (r % 8) {
+    case 0: return 0;
+    case 1: return (long)(r >> 8);                        /* wild value */
+    case 2: return (long)(uintptr_t)(w->scratch + (r % SCRATCH)); /* in-bounds ptr */
+    case 3: return (long)(uintptr_t)w->scratch - 4096;    /* just below scratch */
+    case 4: return (long)(r % SCRATCH);                   /* small length */
+    case 5: return w->nfds ? w->fds[r % (uint64_t)w->nfds] : (long)(r & 7); /* a live fd */
+    case 6: return (long)(0x7fffffffffff0000ull + (r & 0xffff)); /* near the user top */
+    default: return (long)((int32_t)r);                   /* signed-ish */
+    }
+}
+
+/* Confines a memory-management call's address/length to the sandbox so it
+ * can never touch the fuzzer's own mappings. */
+static void sanitize_mem(struct worker *w, long nr, long a[ARGS])
+{
+    if (!g_sandbox)
+        return;
+    if (nr == SYS_MMAP || nr == SYS_MUNMAP || nr == SYS_MPROTECT) {
+        uint64_t off = (xr(&w->seed) % (uint64_t)(g_sandbox_size - 65536)) & ~4095ull;
+        a[0] = (long)(g_sandbox + off);                       /* addr in the sandbox */
+        a[1] = (long)((xr(&w->seed) % 16 + 1) * 4096);        /* a few pages */
+        if (nr == SYS_MMAP) {
+            /* keep MAP_FIXED within the sandbox; random prot/flags otherwise */
+            a[3] = (long)((a[3] & ~(long)AURORA_MAP_SHARED) | AURORA_MAP_PRIVATE | AURORA_MAP_ANONYMOUS |
+                          AURORA_MAP_FIXED);
+            a[4] = -1;
+        }
+    }
+}
+
+/* Keeps a worker from parking forever in a legitimately blocking call (a
+ * blocked worker is not a kernel hang, it just stops fuzzing): every
+ * descriptor the fuzzer creates is non-blocking, message calls do not wait,
+ * and network timeouts are clamped to a few milliseconds. */
+static void sanitize_block(long nr, long a[ARGS])
+{
+    switch (nr) {
+    case SYS_OPEN: a[1] |= AURORA_O_NONBLOCK; break;
+    case SYS_PIPE2: case SYS_SOCKETPAIR: a[1] |= AURORA_O_NONBLOCK; break;
+    case SYS_LOCAL_LISTEN: a[2] |= AURORA_O_NONBLOCK; break;
+    case SYS_LOCAL_CONNECT: case SYS_ACCEPT: case SYS_SHM_CREATE: a[1] |= AURORA_O_NONBLOCK; break;
+    case SYS_CONNECT: a[3] = a[3] & 31; break;      /* timeout_ms */
+    case SYS_RECV: a[3] = a[3] & 31; break;
+    case SYS_RECVFROM: a[4] = a[4] & 31; break;
+    case SYS_RESOLVE: a[2] = a[2] & 31; break;
+    case SYS_PING: a[2] = a[2] & 31; break;
+    case SYS_FCNTL:
+        if (a[1] == AURORA_F_SETFL)
+            a[2] |= AURORA_O_NONBLOCK; /* never make a descriptor blocking again */
+        break;
+    default: break;
+    }
+}
+
+static long do_syscall(long nr, long a, long b, long c, long d, long e, long f)
+{
+    long r;
+    register long r10 __asm__("r10") = d;
+    register long r8 __asm__("r8") = e;
+    register long r9 __asm__("r9") = f;
+    __asm__ volatile("int $0x80"
+                     : "=a"(r)
+                     : "a"(nr), "D"(a), "S"(b), "d"(c), "r"(r10), "r"(r8), "r"(r9)
+                     : "memory", "rcx", "r11");
+    return r;
+}
+
+/* Folds the coverage buffer into the shared map; returns how many PCs were new. */
+static int fold_cov(const uint64_t *cov, long n)
+{
+    int added = 0;
+    pthread_mutex_lock(&cov_lock);
+    for (long i = 0; i < n; i++) {
+        uint32_t h = (uint32_t)((cov[i] * 0x9E3779B97F4A7C15ull) >> 44) & (COVMAP - 1);
+        if (!(covmap[h / 8] & (1u << (h % 8)))) {
+            covmap[h / 8] |= (uint8_t)(1u << (h % 8));
+            added++;
+        }
+    }
+    pthread_mutex_unlock(&cov_lock);
+    return added;
+}
+
+static uint64_t stack_hash(const uint64_t *cov, long n)
+{
+    uint64_t h = 0xcbf29ce484222325ull;
+    for (long i = 0; i < n && i < 32; i++)
+        h = (h ^ cov[i]) * 0x100000001b3ull;
+    return h;
+}
+
+static void *worker_main(void *arg)
+{
+    struct worker *w = arg;
+    /* The scratch buffer that syscalls may write into lives in its own
+     * mapping between two PROT_NONE guard pages: a random read() with a huge
+     * length then fails with EFAULT instead of overwriting the fuzzer's own
+     * coverage buffer and corpus (which an earlier version did). */
+    uint8_t *region = mmap(NULL, SCRATCH + 2 * 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    mprotect(region, 4096, PROT_NONE);
+    mprotect(region + 4096 + SCRATCH, 4096, PROT_NONE);
+    w->scratch = region + 4096;
+    w->cov = malloc(COV_CAP * sizeof(uint64_t));
+    memset(w->scratch, 0x41, SCRATCH);
+    /* Live descriptors for fd arguments. Never 0/1/2: the fuzzer must not
+     * write to the serial console (it would corrupt the marker channel and
+     * could leak the kcov buffer's kernel pointers). */
+    long fd = open("/dev/null", O_RDWR | O_NONBLOCK, 0);
+    if (fd >= 0)
+        w->fds[w->nfds++] = fd;
+    fd = open("/system/bin/sh", O_RDONLY | O_NONBLOCK, 0);
+    if (fd >= 0)
+        w->fds[w->nfds++] = fd;
+    fd = open("/home", O_RDONLY | O_NONBLOCK, 0); /* a directory */
+    if (fd >= 0)
+        w->fds[w->nfds++] = fd;
+    int pfd[2];
+    if (pipe2(pfd, O_NONBLOCK) == 0) {
+        w->fds[w->nfds++] = pfd[0];
+        w->fds[w->nfds++] = pfd[1];
+    }
+    long iters = 0, newcov = 0;
+    while (running) {
+        /* Pick an input: mutate a corpus entry, or draw a fresh one. */
+        long nr, a[ARGS];
+        if (w->ncorp && (xr(&w->seed) & 3)) {
+            int i = (int)(xr(&w->seed) % (uint64_t)w->ncorp);
+            nr = w->corpus[i].nr;
+            memcpy(a, w->corpus[i].a, sizeof a);
+            int k = (int)(xr(&w->seed) % ARGS);
+            a[k] = rand_arg(w);
+        } else {
+            do {
+                nr = (long)(xr(&w->seed) % SYS_COUNT_09);
+            } while (masked(nr));
+            for (int k = 0; k < ARGS; k++)
+                a[k] = rand_arg(w);
+        }
+        sanitize_mem(w, nr, a);
+        sanitize_block(nr, a);
+        /* Collect coverage for this one call. */
+        w->cur_nr = nr;
+        for (int k = 0; k < ARGS; k++)
+            w->cur_a[k] = a[k];
+        w->beats++;
+        aurora_kcov(AURORA_KCOV_ENABLE, COV_CAP, NULL);
+        do_syscall(nr, a[0], a[1], a[2], a[3], a[4], a[5]);
+        long n = aurora_kcov(AURORA_KCOV_READ, COV_CAP, w->cov);
+        aurora_kcov(AURORA_KCOV_DISABLE, 0, NULL);
+        iters++;
+        if (n > 0) {
+            int added = fold_cov(w->cov, n);
+            if (added && w->ncorp < CORPUS) {
+                w->corpus[w->ncorp].nr = nr;
+                memcpy(w->corpus[w->ncorp].a, a, sizeof a);
+                w->ncorp++;
+                newcov += added;
+            }
+            /* A new UBSan report is a finding; dedup by stack hash. */
+            long ub = aurora_harden(AURORA_HARDEN_UBSAN_COUNT, 0, NULL);
+            if (ub > 0) {
+                pthread_mutex_lock(&stat_lock);
+                if ((uint64_t)ub > last_ubsan) {
+                    last_ubsan = (uint64_t)ub;
+                    findings++;
+                    aurora_test_event("FUZZ_FINDING kind=ubsan stackhash=%016llx nr=%ld",
+                                      (unsigned long long)stack_hash(w->cov, n), nr);
+                }
+                pthread_mutex_unlock(&stat_lock);
+            }
+        }
+        if ((iters & 0x1FF) == 0) {
+            pthread_mutex_lock(&stat_lock);
+            total_iters += iters;
+            total_new += newcov;
+            iters = newcov = 0;
+            pthread_mutex_unlock(&stat_lock);
+        }
+    }
+    pthread_mutex_lock(&stat_lock);
+    total_iters += iters;
+    total_new += newcov;
+    pthread_mutex_unlock(&stat_lock);
+    return NULL;
+}
+
+int main(int argc, char **argv)
+{
+    setvbuf(stdout, NULL, _IOLBF, 0);
+    int threads = 2, seconds = 60;
+    g_seed = 0x9e3779b97f4a7c15ull;
+    for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "--threads") && i + 1 < argc)
+            threads = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--seconds") && i + 1 < argc)
+            seconds = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--seed") && i + 1 < argc)
+            g_seed = strtoull(argv[++i], NULL, 0);
+    }
+    /* Block every blockable signal so a stray self-directed signal (from a
+     * random syscall that slipped through) cannot kill the fuzzer. */
+    sigset_t all;
+    sigfillset(&all);
+    sigprocmask(SIG_BLOCK, &all, NULL);
+    /* fd 0 is the console: a random read(0) would block forever. Make the
+     * console description non-blocking too (dups of fd 1/2 share it). */
+    int devnull = open("/dev/null", O_RDWR);
+    if (devnull >= 0) {
+        dup2(devnull, 0);
+        if (devnull != 0)
+            close(devnull);
+    }
+    fcntl(1, F_SETFL, fcntl(1, F_GETFL) | O_NONBLOCK);
+    fcntl(2, F_SETFL, fcntl(2, F_GETFL) | O_NONBLOCK);
+    if (aurora_kcov(AURORA_KCOV_AVAILABLE, 0, NULL) <= 0) {
+        aurora_test_event("FUZZ_NOCOV coverage unavailable (build the fuzz variant)");
+        return 1;
+    }
+    if (threads < 1)
+        threads = 1;
+    if (threads > 8)
+        threads = 8;
+    /* Reserve the memory-syscall sandbox. */
+    g_sandbox_size = 64 * 1024 * 1024;
+    void *sb = mmap(NULL, g_sandbox_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (sb != MAP_FAILED)
+        g_sandbox = (uintptr_t)sb;
+    aurora_test_event("FUZZ_START threads=%d seconds=%d syscalls=%d", threads, seconds, SYS_COUNT_09);
+    static struct worker workers[8];
+    pthread_t tid[8];
+    for (int i = 0; i < threads; i++) {
+        workers[i].seed = g_seed + (uint64_t)i * 0x1000193u + 1;
+        pthread_create(&tid[i], NULL, worker_main, &workers[i]);
+    }
+    uint64_t start = aurora_uptime_ms();
+    uint64_t next = start + 1000;
+    while (aurora_uptime_ms() - start < (uint64_t)seconds * 1000) {
+        if (aurora_uptime_ms() >= next) {
+            next += 1000;
+            pthread_mutex_lock(&stat_lock);
+            uint64_t it = total_iters, nw = total_new, fd = findings;
+            pthread_mutex_unlock(&stat_lock);
+            uint32_t cov = 0;
+            for (size_t b = 0; b < sizeof covmap; b++)
+                for (int k = 0; k < 8; k++)
+                    cov += (covmap[b] >> k) & 1;
+            uint64_t beats = 0;
+            for (int i = 0; i < threads; i++)
+                beats += workers[i].beats;
+            aurora_test_event("FUZZ_PROGRESS t=%llu iters=%llu coverage=%u corpus_new=%llu findings=%llu",
+                              (unsigned long long)((aurora_uptime_ms() - start) / 1000),
+                              (unsigned long long)(beats > it ? beats : it), cov, (unsigned long long)nw,
+                              (unsigned long long)fd);
+            /* Stall detector: a worker whose beat counter did not move for
+             * 10 s is reported with the call it is stuck in. */
+            static uint64_t lastbeat[8], stuck_for[8];
+            for (int i = 0; i < threads; i++) {
+                if (workers[i].beats == lastbeat[i]) {
+                    if (++stuck_for[i] == 10)
+                        aurora_test_event("FUZZ_STUCK worker=%d nr=%ld a0=%lx a1=%lx a2=%lx a3=%lx", i,
+                                          workers[i].cur_nr, (unsigned long)workers[i].cur_a[0],
+                                          (unsigned long)workers[i].cur_a[1], (unsigned long)workers[i].cur_a[2],
+                                          (unsigned long)workers[i].cur_a[3]);
+                } else {
+                    stuck_for[i] = 0;
+                }
+                lastbeat[i] = workers[i].beats;
+            }
+        }
+        usleep(100000);
+    }
+    running = 0;
+    for (int i = 0; i < threads; i++)
+        pthread_join(tid[i], NULL);
+    uint32_t cov = 0;
+    for (size_t b = 0; b < sizeof covmap; b++)
+        for (int k = 0; k < 8; k++)
+            cov += (covmap[b] >> k) & 1;
+    aurora_test_event("FUZZ_DONE iters=%llu coverage=%u findings=%llu seconds=%d",
+                      (unsigned long long)total_iters, cov, (unsigned long long)findings, seconds);
+    return 0;
+}

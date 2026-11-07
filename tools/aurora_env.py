@@ -118,10 +118,12 @@ def qemu_command(image, vars_copy, memory="256M", firmware="uefi", serial=None,
     """Build the reference QEMU command line as a list of arguments."""
     cmd = [require("qemu-system-x86_64", qemu()),
            "-machine", "pc",
-           "-cpu", "qemu64,+nx",
+           # 0.9: SMEP/SMAP/UMIP and RDRAND/RDSEED (all emulated by TCG).
+           "-cpu", "qemu64,+nx,+smep,+smap,+umip,+rdrand,+rdseed",
            "-smp", str(smp),
            "-m", memory,
-           "-vga", "std"]
+           "-vga", "std",
+           "-device", "virtio-rng-pci"]  # 0.9f: host entropy for the CSPRNG
     if image:
         cmd += ["-drive", f"file={image},format=raw,if=ide,index=0,media=disk"]
     if data_disk:

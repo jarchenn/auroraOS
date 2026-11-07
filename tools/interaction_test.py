@@ -563,8 +563,15 @@ def s_reboot(d):
     d.boot_after = d.g.mark()
     # Fresh session: cursor is back at the centre.
     d.cursor = (d.screen[0] // 2, d.screen[1] // 2)
+    # The Welcome window may appear after the Terminal and take its keys:
+    # dismiss it first, once it is focused.
+    d.g.wait_for(r"@@FOCUS id=\d+ app=Welcome", timeout=60, since=since)
+    d.g.key("ret")
+    d.g.wait_for(r"@@WIN_CLOSE id=\d+", timeout=15, since=since)
+    d.boot_after = d.g.mark()
     d.g.key("ctrl", "1")
     d.g.wait_for(r"@@WIN_OPEN id=\d+ app=Terminal", timeout=15, since=d.boot_after)
+    d.wait_focus("Terminal", d.boot_after)
     time.sleep(0.5)
     d.terminal("cat /home/notes/volatile.txt", r"@@TERM cat: /home/notes/volatile.txt: no such file or directory")
     d.terminal("cat /home/notes/example.txt", r"@@CAT path=/home/notes/example.txt len=\d+")
@@ -622,7 +629,7 @@ def s_user_programs(d):
     d.terminal("crash")
     # 0.6: a fault is a signal; the wait status is the signal number.
     d.g.wait_for(r"@@PROC_EXIT pid=\d+ name=crash status=11 reason=segmentation fault: write unmapped at 0 ", timeout=10, since=since)
-    for mode, sig, pat in (("kernel", 11, r"read denied at ffffffff80000000"), ("stack", 11, r"write unmapped at 7fff"),
+    for mode, sig, pat in (("kernel", 11, r"read denied at ffffffff80000000"), ("stack", 11, r"write unmapped at 7ff[0-9a-f]"),
                            ("ud", 4, r"invalid opcode"), ("gp", 11, r"general protection fault")):
         since = d.g.mark()
         d.terminal(f"crash {mode}")
@@ -639,8 +646,10 @@ def s_memory_isolation(d):
     d.terminal("memtest write SECRET-42 4000 &")
     m = d.g.wait_for(r"@@TERM memtest: pid (\d+) wrote SECRET-42 at (0x[0-9a-f]+)", timeout=10, since=since)
     writer, addr = m.group(1), m.group(2)
-    m2 = d.terminal("memtest read", r"@@TERM memtest: pid (\d+) reads (\S+) at (0x[0-9a-f]+)")
-    if m2.group(3) != addr or m2.group(2) != "untouched":
+    # 0.9b: ASLR places each process's data differently; the reader maps its
+    # own page at the writer's address and must not see the writer's data.
+    m2 = d.terminal(f"memtest read {addr[2:]}", r"@@TERM memtest: pid (\d+) reads (\S+) at (0x[0-9a-f]+)")
+    if m2.group(3) != addr or m2.group(2) == "SECRET-42":
         raise GuestError(f"isolation broken: reader saw {m2.group(2)!r} at {m2.group(3)} (writer {addr})")
     since = d.g.mark()
     d.terminal("memtest peek ffffffff80000000")
@@ -649,7 +658,8 @@ def s_memory_isolation(d):
     d.g.wait_for(r"@@PROC_EXIT pid=\d+ name=memtest status=11 reason=segmentation fault: read denied at ffff800000100000", timeout=10, since=since)
     d.g.wait_for(rf"@@TERM memtest: pid {writer} still sees SECRET-42", timeout=15, since=since)
     d.g.wait_for(rf"@@PROC_EXIT pid={writer} name=memtest status=0", timeout=10, since=since)
-    return f"same VA {addr}: writer kept SECRET-42, reader saw its own 'untouched'; kernel/HHDM reads faulted"
+    return (f"same VA {addr}: writer kept SECRET-42, reader saw its own page ({m2.group(2)!r}); "
+            "kernel/HHDM reads faulted")
 
 
 def s_concurrency(d):

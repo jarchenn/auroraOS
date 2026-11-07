@@ -31,6 +31,11 @@
 #include "core/pstore.h"
 #include "drivers/hpet.h"
 #include "drivers/hw.h"
+#include "core/harden.h"
+#include "core/random.h"
+#include "fs/wlog.h"
+#include "arch/percpu.h"
+void virtio_rng_init(void);
 #include "lib.h"
 void panic_halt_ipi(void);
 #include "limine.h"
@@ -74,18 +79,19 @@ static void selftest_pmm(void)
 
 void kmain_early(void)
 {
+    harden_init_canary(); /* 0.9a: before any protected function returns */
     serial_init();
     klog_raw("\n");
     klog("Aurora OS %s (%s build, id %s) - x86_64", AURORA_VERSION, AURORA_VARIANT, AURORA_BUILD_ID);
     klog("AURORA_MILESTONE serial");
 
     boot_collect();
-    klog("boot: %s %s, base revision %llu, firmware %s, HHDM %llx",
+    klog_serial("boot: %s %s, base revision %llu, firmware %s, HHDM %llx",
          g_boot.bootloader_name, g_boot.bootloader_version, (unsigned long long)g_boot.base_revision,
          g_boot.firmware_type == LIMINE_FIRMWARE_TYPE_EFI64 ? "UEFI x64" :
          g_boot.firmware_type == LIMINE_FIRMWARE_TYPE_X86BIOS ? "BIOS" : "other",
          (unsigned long long)g_boot.hhdm_offset);
-    klog("boot: kernel phys %llx virt %llx, %zu memmap entries, %zu module(s)",
+    klog_serial("boot: kernel phys %llx virt %llx, %zu memmap entries, %zu module(s)",
          (unsigned long long)g_boot.kernel_phys_base, (unsigned long long)g_boot.kernel_virt_base,
          g_boot.memmap_count, g_boot.module_count);
     uint64_t usable = 0;
@@ -116,6 +122,10 @@ void kmain_early(void)
 
     pmm_init();
     vmm_init();
+    /* 0.9a: SMEP/SMAP/UMIP/WP (APs copy CR0/CR4) and guarded IST stacks. */
+    cpu_enable_protections();
+    if (!gdt_guard_ist())
+        panic("gdt: cannot allocate guarded IST stacks");
     klog("AURORA_MILESTONE paging");
     /* Leave Limine's stack (bootloader-reclaimable) for our guarded stack. */
     switch_stack_and_call(g_vmm.stack_top, kmain_stage2);
@@ -123,7 +133,7 @@ void kmain_early(void)
 
 static NORETURN void kmain_stage2(void)
 {
-    klog("stack: switched to %llx (guard page at %llx)", (unsigned long long)g_vmm.stack_top,
+    klog_serial("stack: switched to %llx (guard page at %llx)", (unsigned long long)g_vmm.stack_top,
          (unsigned long long)g_vmm.stack_guard);
     /* All bootloader responses were copied into g_boot; Limine's GDT, page
      * tables and stack are no longer in use, so reclaim that memory. */
@@ -160,6 +170,8 @@ static NORETURN void kmain_stage2(void)
         smp_init();
     }
     acpi_setup_sci();
+    random_init(); /* 0.9f: RDSEED/RDRAND, jitter; interrupts feed it from now on */
+    harden_report();
     klog("AURORA_MILESTONE interrupts");
     hpet_init(); /* 0.8i */
 
@@ -209,12 +221,13 @@ static NORETURN void kmain_stage2(void)
                  (unsigned long long)size);
     }
     pci_init();
+    virtio_rng_init(); /* 0.9f: entropy from the host, if a virtio-rng device exists */
     display_init();
     sysnodes_init();
     hw_init_storage(); /* 0.8d: AHCI, NVMe (and partitions) */
     if (vblk_init()) {
         bool formatted = false;
-        int pr = vfs_attach_persistent(vblk_blockdev(), &formatted);
+        int pr = vfs_attach_persistent(wlog_wrap(vblk_blockdev()), &formatted); /* 0.9e: write log in tests */
         if (pr == VFS_OK)
             klog("vfs: /home is on the data disk (%s)", formatted ? "blank disk formatted" : "existing files loaded");
         else
