@@ -563,8 +563,15 @@ def s_reboot(d):
     d.boot_after = d.g.mark()
     # Fresh session: cursor is back at the centre.
     d.cursor = (d.screen[0] // 2, d.screen[1] // 2)
+    # The Welcome window may appear after the Terminal and take its keys:
+    # dismiss it first, once it is focused.
+    d.g.wait_for(r"@@FOCUS id=\d+ app=Welcome", timeout=60, since=since)
+    d.g.key("ret")
+    d.g.wait_for(r"@@WIN_CLOSE id=\d+", timeout=15, since=since)
+    d.boot_after = d.g.mark()
     d.g.key("ctrl", "1")
     d.g.wait_for(r"@@WIN_OPEN id=\d+ app=Terminal", timeout=15, since=d.boot_after)
+    d.wait_focus("Terminal", d.boot_after)
     time.sleep(0.5)
     d.terminal("cat /home/notes/volatile.txt", r"@@TERM cat: /home/notes/volatile.txt: no such file or directory")
     d.terminal("cat /home/notes/example.txt", r"@@CAT path=/home/notes/example.txt len=\d+")
