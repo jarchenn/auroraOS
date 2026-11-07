@@ -1,4 +1,4 @@
-# Status — Aurora OS 0.7.0
+# Status — Aurora OS 0.8.0
 
 Status values: **implemented+tested** (emulator evidence), **implemented+host-tested**
 (unit tests only), **implemented, manual**, **incomplete**, **not implemented**.
@@ -163,6 +163,70 @@ host test `inflate`, 195 checks).
 Not covered by tests: the bitmap-font fallback, Alt+Tab, the scroll-view
 widget, key-repeat timing, `Welcome` beyond opening and closing.
 
+## 0.8: Real hardware
+
+**Nothing in 0.8 has run on real hardware.** No reference machine was
+available (0.8a), so every driver was tested on QEMU 11.1.0's model of the
+device only (`make hardware`, decision D-0.8-1). The tables keep the two
+apart.
+
+### 0.8a reference machine
+
+| Item | Status |
+|---|---|
+| Machine (model, firmware version) | **not started, needs the user**: no machine has been chosen or recorded |
+
+### QEMU-verified (emulated devices)
+
+| Sub-milestone / criterion | Status | Evidence (`make hardware`, QEMU models) |
+|---|---|---|
+| 0.8b serial console | implemented+tested (QEMU) | every suite (COM1) |
+| 0.8b UDP log streaming | implemented+tested (QEMU) | `udp-log-streaming`: `netlog=10.0.2.2:PORT`, a host UDP socket received the log from its first line, all boot milestones and a line written after boot, nothing dropped |
+| 0.8b panic log that survives a warm reboot | implemented+tested (QEMU) | `panic-log-warm-reboot`: `echo panic > /dev/pstore`, QMP `system_reset`; the next boot printed the report (`pstore| ...`) and `/dev/pstore` returned it with the previous boot's log, under OVMF and under SeaBIOS |
+| 0.8c UEFI boot through OVMF in CI | implemented+tested (QEMU) | `uefi-ovmf-boot` on the pinned, hash-verified OVMF edk2-stable202605-r1; every UEFI boot of every suite uses it |
+| 0.8d MSI-X, MSI, INTx fallback | implemented+tested (QEMU) | `storage-irq-modes`: NVMe on MSI-X (3 vectors), AHCI on MSI; `pci=nomsix`, `pci=nomsi` force INTx (shared line); in every mode `irq_waits == commands`, `irq_missed = 0` |
+| 0.8d AHCI | implemented+tested (QEMU `ich9-ahci` + `ide-hd`) | `storage-irq-modes`: 1500-sector pattern written in 1-128-sector requests, read back in other sizes, CRC equal |
+| 0.8d NVMe (admin queue, I/O queue pairs, PRP lists, MSI-X completions) | implemented+tested (QEMU `nvme`) | `storage-irq-modes`: 2 I/O queue pairs, PRP lists used, MSI-X vectors 0 (admin) and 1 (I/O) fired for every completion |
+| 0.8d GPT | implemented+tested (QEMU + host) | `gpt-partitions` (table from an independent Python writer; damaged primary uses the backup); host `gpt` |
+| 0.8e xHCI, enumeration, hubs | implemented+tested (QEMU `qemu-xhci`, `usb-hub`) | `usb-hid-no-ps2`: keyboard enumerated behind a full-speed hub (route string, depth 1) |
+| 0.8e HID keyboard and mouse (boot protocol, report-descriptor parser) | implemented+tested (QEMU `usb-kbd`, `usb-mouse`) | `usb-hid-no-ps2` with `-machine i8042=off` (no PS/2 controller at all): Terminal opened and a command typed over USB; mouse in the report protocol moved the cursor and scrolled; host `hid` |
+| 0.8e USB mass storage (bulk-only) | implemented+tested (QEMU `usb-storage`) | `usb-mass-storage`; `install-and-boot` boots OVMF from it |
+| 0.8f FAT32 write support | implemented+tested (QEMU + host) | host `fat32`; OVMF and Limine boot from the ESP it writes |
+| 0.8f installer (GPT + ESP + OS partition, bootloader) | implemented+tested (QEMU disk images only) | `install-and-boot`: live image on a USB stick, `install --yes nvme0`, NVMe booted with the stick removed, `/home` on the new partition, a file intact after a power cycle |
+| 0.8g e1000e behind the 0.4 stack | implemented+tested (QEMU `e1000e`) | `e1000e-network`: the network suite on the 82574L model, plus MSI-X counters |
+| 0.8g RTL8168 | **deferred** | QEMU has no model; an untested driver was not written (D-0.8-12) |
+| 0.8h Intel HDA, codec walk, 48 kHz 16-bit stereo, mixer service, WAV playback | implemented+tested (QEMU `intel-hda` + `hda-duplex`) | `hda-wav-playback`: 48000 frames at 100 % and at 50 % volume bit-exact in QEMU's wav capture |
+| 0.8i invariant-TSC check, HPET calibration, RTC | implemented+tested (QEMU) | `time-hpet-tsc-rtc`: TSC calibrated against HPET; TSC, HPET and the host agree; RTC near host time; `qemu64` reports no invariant TSC, so the TSC is not used as a clock |
+| 0.8i display | unchanged | GOP framebuffer through Limine (0.1); native GPU drivers deferred by the roadmap |
+
+### Real-hardware acceptance tests
+
+| Roadmap acceptance test | Status |
+|---|---|
+| Boots from a USB stick on the reference machine to the desktop | **not run (no hardware)** |
+| USB keyboard and mouse work with legacy USB emulation disabled in firmware | **not run (no hardware)** (QEMU analogue: `usb-hid-no-ps2`) |
+| Installs to the internal disk and boots from it with the USB stick removed | **not run (no hardware)** (QEMU analogue: `install-and-boot`) |
+| A file saved on the internal disk is intact after a reboot | **not run (no hardware)** (QEMU analogue: `install-and-boot`) |
+| DHCP, DNS and an HTTP fetch succeed over the wired NIC | **not run (no hardware)** (QEMU analogue: `e1000e-network`) |
+| A WAV file plays through the headphone jack or speakers | **not run (no hardware)** (QEMU analogue: `hda-wav-playback`) |
+| A forced panic leaves a readable log after reboot | **not run (no hardware)** (QEMU analogue: `panic-log-warm-reboot`) |
+| The 0.1-0.7 matrix passes on the machine, with dated results | **not run (no hardware)** |
+| UEFI boot through OVMF passes in CI, and all QEMU suites still pass | implemented+tested: see the summary table |
+
+Bugs found in earlier code while doing 0.8: the C library (0.6) sized the
+TLS block with 16-byte rounding while the linker places variables with the
+segment's own (8-byte) alignment, so in programs whose TLS size was not a
+multiple of 16 every thread-local variable was read 8 bytes off (the
+installer saw `stderr` as NULL and crashed in its first `fprintf`); fixed in
+`user/libc/src/start.c`, checked by `stderrtest` (`libc-tls-regression`).
+Limine leaves the kernel file in bootloader-reclaimable memory, which 0.1
+reclaims; the pages are now taken back for `/dev/boot/kernel`.
+
+Not covered by tests: keyboard LEDs over USB (SET_REPORT is sent; QEMU
+shows no LED state), hot-plug on hub ports (root ports only), endpoint-halt
+recovery, NVMe namespaces other than 1, AHCI ATAPI, interrupt delivery to
+CPUs other than the boot CPU.
+
 ## Later items
 
 | Item | Status | Evidence |
@@ -173,14 +237,14 @@ widget, key-repeat timing, `Welcome` beyond opening and closing.
 | ACPI power-off | implemented+tested | `acpi-poweroff`: QEMU exits 0.1 s after `poweroff`, through `\_S5` |
 | SMP | implemented+tested (0.5) | see above |
 | Keyboard layouts, file dialogs, proportional fonts, graphics modes | implemented+tested (0.7) | see the 0.7 table |
-| Audio, USB | not implemented | `docs/roadmap.md` (0.8) |
+| Audio, USB | implemented+tested in QEMU (0.8) | see the 0.8 table; not run on real hardware |
 
 ## Not verified
 
 * **Linux/Docker build**: the `Dockerfile` and `tools/setup.sh` were not run.
 * **Interactive GTK window** (`make run`): same command as the tests apart
   from the display; not automated.
-* **Real hardware**: untested and unsupported.
+* **Real hardware**: untested. The 0.8 drivers ran only on QEMU device models; see the 0.8 tables.
 * **Kernel stack guard pages**: mapped, but no test triggers an overflow.
 
 ## Known limitations

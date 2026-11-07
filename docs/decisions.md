@@ -251,3 +251,151 @@ the old one.
   absorbs differences in anti-aliasing should the code change slightly. The
   goldens are produced by Aurora itself; they show that rendering does not
   change unnoticed, not that it matches an external reference.
+
+<!-- ===================== 0.8 (real hardware) ===================== -->
+
+## D-0.8-1: no reference machine; QEMU device models stand in
+
+* **Choice:** 0.8a (pick the machine) is not done: no physical machine is
+  available to the agent building Aurora. Every 0.8 driver targets a device
+  QEMU emulates (OVMF, `nvme`, `ahci`, `qemu-xhci` with `usb-hub`,
+  `usb-kbd`, `usb-mouse`, `usb-storage`, `e1000e`, `intel-hda` +
+  `hda-duplex`) and is tested only there (`make hardware`).
+* **Alternatives:** wait for a machine before writing drivers (the
+  roadmap's order); write drivers for real-only devices blind.
+* **Why:** the drivers QEMU can exercise are the ones the roadmap's
+  typical machine needs anyway (UEFI, AHCI or NVMe, e1000e, HDA, xHCI). The
+  emulated models are simpler and more forgiving than silicon, so passing
+  in QEMU is a precondition, not evidence, for real hardware. STATUS.md
+  keeps the real-hardware acceptance tests as "not run (no hardware)".
+
+## D-0.8-2: panic log in reserved RAM at a fixed address
+
+* **Choice:** 64 KiB at the first of 0x3000000, 0x2800000, 0x5000000 that
+  lies in usable RAM, claimed before anything else allocates: a header
+  (magic, version, boot counter, CRC), a 32 KiB ring with the kernel log of
+  the current boot (its head mirrored into the region on every line) and
+  28 KiB for the panic report (with its own CRC, written by the panic path
+  without locks or heap). The next boot copies both to the heap, logs the
+  report (`pstore| ...`) and serves it as `/dev/pstore`; writing `panic`
+  there forces a panic (root only).
+* **Alternatives:** a region the firmware is told about (UEFI variables,
+  ACPI ERST); a crash dump to disk.
+* **Why:** warm resets keep RAM, and a fixed address needs no cooperation
+  from the firmware or the bootloader. Tested with QEMU `system_reset`
+  under OVMF and SeaBIOS; whether a given real firmware clears or reuses
+  that RAM is unknown, which is why the region is validated by CRC rather
+  than trusted.
+
+## D-0.8-3: MSI-X, then MSI, then INTx without _PRT
+
+* **Choice:** `pci_irq_setup` uses MSI-X when the device has it, else MSI,
+  else legacy INTx (`pci=nomsix`, `pci=nomsi` force the fallbacks). Vectors
+  come from an allocator (0x50-0xEF); all messages target the boot CPU
+  (as D-0.5-5). INTx uses the firmware's Interrupt Line register (an ISA
+  IRQ) mapped through the MADT overrides, level triggered, active high,
+  with shared-line handlers.
+* **Alternatives:** routing INTx through the ACPI `_PRT` (needs AML,
+  D-0.5-1).
+* **Why:** the roadmap makes MSI-X the default. The INTx mapping is right
+  for QEMU's PIIX (PIRQs feed the ISA inputs of the IOAPIC); on most real
+  chipsets PCI INTx lands on IOAPIC pins 16-23 and needs `_PRT`, so INTx
+  is a QEMU-tested fallback only.
+
+## D-0.8-4: block and USB transfers spin under the BKL
+
+* **Choice:** AHCI, NVMe and USB mass storage are synchronous: the
+  submitting CPU spins (with interrupts enabled) until the device's
+  interrupt has been seen and the completion is in memory; a completion
+  that arrives without its interrupt within 1 s is counted (`irq_missed`)
+  and accepted. Interrupt endpoints (HID), the network and audio do sleep,
+  in their own tasks or system calls.
+* **Alternatives:** sleep on a wait queue until the interrupt.
+* **Why:** PFS and the VFS run under the BKL and assume nothing else runs
+  inside them; sleeping would drop the BKL in the middle of a commit. The
+  tests check `irq_waits == commands` and `irq_missed == 0`, so the
+  interrupt path is exercised even though the CPU does not sleep.
+
+## D-0.8-5: /home only on partitions typed for Aurora
+
+* **Choice:** the 0.3 virtio-blk data disk keeps priority. Otherwise
+  `/home` goes on a GPT partition of type
+  6A5B3C2D-8E1F-4A7B-9C0D-41555230524F: the one named by `home=` on the
+  command line, else one on the disk the kernel was loaded from, else the
+  first found. A blank partition is formatted; other disks are never
+  written except through `/dev/disk/*` by root (the installer).
+* **Why:** a real machine's internal disk may hold another system;
+  formatting anything without an explicit Aurora partition is not
+  acceptable.
+
+## D-0.8-6: FAT32 writer and installer layout
+
+* **Choice:** a small FAT32 module (format, mkdir, write/replace, read,
+  VFAT long names, fixed timestamps; no delete or rename) shared by the
+  installer and the host tests. The installer writes a GPT with a 64 MiB
+  ESP (512-byte clusters) holding Limine's `BOOTX64.EFI`, a generated
+  `limine.conf`, the running kernel and its initramfs, and an Aurora
+  partition over the rest, blanked so the kernel formats PFS on first
+  boot. It refuses partitions, read-only disks, disks under 128 MiB and
+  the disk the system booted from.
+* **Alternatives:** a FAT32 VFS backend; copying a prebuilt ESP image.
+* **Why:** the ESP is written once by the installer; nothing else in
+  Aurora needs to change files on it.
+
+## D-0.8-7: one audio format and a user-space mixer
+
+* **Choice:** HDA output fixed at 48 kHz, 16-bit, stereo; the path from
+  an output pin (line out, speaker, headphone) to a DAC is found by
+  depth-first search through connection lists; every amplifier on it is
+  set to its 0 dB step. `/dev/audio` has one opener, the `mixer` service
+  (started by init), which sums clients' streams with per-client and
+  master volume and saturation. No resampling: `play` accepts 48 kHz WAV
+  files only.
+* **Why:** the roadmap's format. 0 dB amplifiers and integer mixing keep a
+  single stream bit-exact, which the test checks in QEMU's capture.
+
+## D-0.8-8: USB HID feeds the existing /dev/input
+
+* **Choice:** keyboards run in the boot protocol and their usages are
+  translated to PS/2 scan code set 1; mice run in the report protocol
+  through the report-descriptor parser (boot protocol if the descriptor
+  has no usable X/Y/buttons). Records join the PS/2 ones in `/dev/input`,
+  so the display server, keymaps and repeat are unchanged.
+* **Why:** the boot protocol is what every keyboard supports; the parser
+  is needed for wheels and for mice whose reports differ from the boot
+  layout. Keyboard descriptors are parsed too and logged, but not used.
+
+## D-0.8-9: clocks
+
+* **Choice:** the PIT and LAPIC timer keep driving ticks and timeouts. The
+  HPET main counter is enabled; the TSC is calibrated against it over
+  100 ms and offered as fine time only if CPUID reports an invariant TSC
+  (QEMU's `qemu64` CPU does not). The RTC is read once at boot.
+* **Why:** changing the scheduler's clock source is a larger change than
+  0.8 needs; 0.8 adds the checks the roadmap asks for and measures the
+  clocks against each other and against the host.
+
+## D-0.8-10: test images with a command line and a boot script
+
+* **Choice:** `tools/hwimage.py` builds test images whose `limine.conf`
+  adds a kernel command line (`netlog=`, `pci=`, `home=`) and an optional
+  module `autorun` that init runs under `sh` (`/dev/boot/autorun`).
+  Release images have neither.
+* **Why:** most 0.8 checks need no desktop interaction; a script runs them
+  directly and reports through the serial log. The USB keyboard and the
+  installed system are still driven through the desktop.
+
+## D-0.8-11: OVMF pinned from a prebuilt edk2 release
+
+* **Choice:** `rust-osdev/ovmf-prebuilt` `edk2-stable202605-r1`
+  (`x64/code.fd`, `x64/vars.fd`), SHA-256 as published by GitHub for the
+  asset, fetched by `tools/fetch_deps.py`; the harness prefers it to the
+  firmware bundled with QEMU (`AURORA_OVMF=qemu` selects that one).
+* **Why:** the task asks for OVMF pinned and hash-verified, and CI then
+  does not depend on which edk2 a QEMU package ships.
+
+## D-0.8-12: RTL8168 deferred
+
+* **Choice:** no RTL8168 driver. QEMU has no model of it, so a driver
+  could not be run at all; the roadmap allows either e1000e or RTL8168.
+* **Why:** an untested driver would be a claim without evidence.

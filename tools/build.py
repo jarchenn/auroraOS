@@ -525,6 +525,7 @@ HELP = """Aurora OS 0.1 - make targets
   make network      DHCP, ping, DNS, UDP, TCP and HTTP against host-side test servers
   make posix        0.6 POSIX userland acceptance tests (pipelines, signals, fork, Lua test suite)
   make desktop      0.7 desktop acceptance tests (golden screenshots, resize, dialogs, clipboard, keymaps)
+  make hardware     0.8 drivers in QEMU (OVMF, pstore, netlog, HPET, NVMe/AHCI/GPT, e1000e, HDA, USB, installer)
   make soak         4-minute random input + idle soak test
   make check        image and linkage consistency checks
   make clean        remove build/ only

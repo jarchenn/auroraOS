@@ -1,6 +1,6 @@
 # Testing
 
-Six layers: host, smoke, interaction, storage, network and SMP. Host tests do not replace guest tests. Every guest suite can run with N virtual CPUs (`AURORA_TEST_SMP=N`), and every guest wait fails on a lock-validator (`LOCKDEP`) report as well as on a panic.
+Layers: host, smoke, interaction, storage, network, SMP, POSIX, desktop and (0.8) hardware drivers in QEMU. Host tests do not replace guest tests. Every guest suite can run with N virtual CPUs (`AURORA_TEST_SMP=N`), and every guest wait fails on a lock-validator (`LOCKDEP`) report as well as on a panic.
 
 ## 1. Host unit tests: `make test`
 
@@ -122,6 +122,34 @@ Notes; killing the display server (init restarts it, a new Terminal works).
 `--update-goldens` rewrites the golden images from the current build; they
 are inspected by eye before being committed (D-0.7-9).
 
+## 9. Hardware drivers in QEMU (0.8): `make hardware`
+
+`tools/hardware_test.py` exercises the 0.8 drivers on QEMU's device models.
+**These are emulator results only**; no part of Aurora has run on real
+hardware (STATUS.md lists those tests as "not run"). Most scenarios boot a
+test image from `tools/hwimage.py` with a kernel command line and an
+`autorun` script that init runs (D-0.8-10); USB input and the installed
+system are driven through the desktop.
+
+| Scenario | What it checks |
+|---|---|
+| uefi-ovmf-boot | boot through the pinned OVMF; GOP, UEFI memory map, XSDT, desktop |
+| panic-log-warm-reboot | `echo panic > /dev/pstore`, QMP `system_reset`; the next boot logs and serves the report (OVMF and SeaBIOS) |
+| udp-log-streaming | `netlog=10.0.2.2:PORT`: a host UDP socket receives the log from its first line, every boot milestone, and a line written later; nothing dropped |
+| time-hpet-tsc-rtc | HPET present; TSC within 2 % of HPET over 1 s of HPET time; the host's wall clock agrees within 25 %; RTC within 30 s of the host |
+| storage-irq-modes | NVMe + AHCI raw writes/reads (mixed sizes, PRP lists) with MSI-X/MSI, `pci=nomsix`, `pci=nomsi`; every completion preceded by its interrupt |
+| gpt-partitions | a GPT written by an independent Python writer; partitions and the Aurora `/home`; a damaged primary header falls back to the backup (SeaBIOS boot: OVMF repairs the table itself) |
+| e1000e-network | `network_test.py` with `AURORA_TEST_NIC=e1000e` (DHCP, ICMP, DNS, UDP, TCP, HTTP), then MSI-X counters |
+| hda-wav-playback | `play` at 100 % and 50 % volume through the mixer; QEMU's wav capture holds every frame bit-exact |
+| usb-hid-no-ps2 | `-machine i8042=off`; USB keyboard behind a hub opens the Terminal and types a command; USB mouse moves the cursor and scrolls |
+| usb-mass-storage | raw I/O on a usb-storage stick; the host image file holds the written bytes |
+| install-and-boot | OVMF boots the live image from usb-storage; `install --yes nvme0`; NVMe boots alone; a file saved to `/home` survives a power cycle |
+| libc-tls-regression | stderr as the first stdio use (the 0.6 TLS layout bug) |
+
+`AURORA_TEST_NIC=e1000e` runs any suite on the e1000e model;
+`AURORA_OVMF=qemu` uses QEMU's bundled firmware instead of the pinned one.
+Results: `build/test-results/hardware.json`.
+
 ## Manual checks
 
 | Check | Procedure | Observed |
@@ -132,6 +160,6 @@ are inspected by eye before being committed (D-0.7-9).
 
 ## Not covered
 
-Linux/Docker builds (not executed), real hardware, kernel stack-overflow
+Linux/Docker builds (not executed), real hardware (0.8: every driver ran only on QEMU models), kernel stack-overflow
 guard page (mapped but not deliberately triggered), and the right mouse
 button (not used by any app).

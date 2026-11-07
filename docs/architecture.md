@@ -18,10 +18,12 @@ server.
         scheduler (task 0 = this stack, idle task) ─► BKL
         PIC remap + LAPIC virtual wire ─► PIT 250 Hz ─► PS/2 ─► sti
         ACPI tables ─► LAPIC + IOAPIC (PIC masked) ─► LAPIC timer
-        ─► start APs (INIT-SIPI-SIPI) ─► SCI/power button ─► PCI scan
+        ─► start APs (INIT-SIPI-SIPI) ─► SCI/power button ─► HPET/TSC (0.8)
+        ─► PCI scan ─► AHCI, NVMe, GPT partitions (0.8)
         VFS: /system (initramfs, RO) + /home (ramfs, RW)
         virtio-blk found? ─► /home moves onto PFS on the data disk
-        virtio-net found? ─► network task (DHCP)
+        virtio-net or e1000e? ─► network task (DHCP, netlog)
+        HDA (/dev/audio), xHCI (usb task: HID, hubs, mass storage) (0.8)
         init (pid 1) ─► AURORA_BOOT_OK ─► power_main (task 0: restart/power-off)
         init ─► /system/bin/display (restarted if it exits) ─► welcome, apps
 ```
@@ -39,6 +41,7 @@ server.
 | `tools/userland.py` | builds the sysroot (newlib, libc layer) and Lua (0.6) |
 | `kernel/memory/` | bitmap physical allocator, virtual layout, heap core + kernel heap |
 | `kernel/drivers/` | serial, framebuffer, PIC, LAPIC + IOAPIC, PIT, PS/2 controller (+ Caps Lock LED), keyboard & mouse decoders, ACPI tables (portable parser) + power, PCI, VirtIO core, virtio-blk, virtio-net |
+| `kernel/drivers/` (0.8) | PCI MSI/MSI-X, block layer, AHCI, NVMe, xHCI + USB HID/mass storage, e1000e, HDA, HPET; see [hardware.md](hardware.md) |
 | `kernel/fs/` | path rules, VFS core + open-file table, ramfs and read-only backends, initramfs parser, PFS (persistent, copy-on-write) |
 | `kernel/graphics/` | rect math, surfaces + primitives (shared with user space), diagnostic console |
 | `user/gui/` | 0.7 desktop: display server, client library + toolkit + dialogs, TrueType text, apps (see [desktop.md](desktop.md)) |

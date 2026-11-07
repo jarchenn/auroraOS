@@ -123,10 +123,42 @@ The 0.2 deferral is resolved first: the desktop leaves the kernel
 Acceptance: `make desktop` (10 scenarios, golden screenshots in
 `tests/golden/`), plus every earlier suite, at `-smp 1` and `-smp 4`.
 
-## 0.8 and later
+## 0.8: Real hardware (QEMU part done; nothing run on real hardware)
 
-Not started. 0.8 needs a physical reference machine, which the agent that
-builds Aurora cannot test on.
+0.8 is done when the 0.1-0.7 matrix passes on one named reference machine.
+**No machine was available**, so that acceptance has not started. Everything
+QEMU can model was built and tested there ([hardware.md](hardware.md),
+`make hardware`, decisions D-0.8-1..12). USB was finished, so the optional
+0.8 / 0.8.1 split at the USB boundary was not needed.
+
+* 0.8a pick the reference machine: **not started, needs the user** (model
+  and firmware version go into STATUS.md).
+* 0.8b debug path: serial (0.1), UDP log streaming (`netlog=`), panic log
+  in reserved RAM read back after a warm reset. Done in QEMU.
+* 0.8c UEFI boot: Limine on UEFI; CI boots through a pinned, hash-verified
+  OVMF. Done in QEMU.
+* 0.8d PCI and storage: MSI-X / MSI / INTx, AHCI, NVMe (admin queue, two
+  I/O queue pairs, PRP lists, MSI-X completions), GPT. Done in QEMU. INTx
+  routing without `_PRT` is only right for QEMU-like chipsets (D-0.8-3).
+* 0.8e USB: xHCI, enumeration, hubs, HID (boot keyboard, report-protocol
+  mouse via the descriptor parser), mass storage (bulk-only). Done in QEMU,
+  including with no PS/2 controller.
+* 0.8f installer: FAT32 writing, GPT + ESP + Aurora partition, Limine
+  installed; boots from the installed disk. Done in QEMU (disk images only).
+* 0.8g network: e1000e behind the 0.4 stack. Done in QEMU. RTL8168:
+  deferred (no QEMU model, D-0.8-12).
+* 0.8h audio: HDA codec walk, 48 kHz 16-bit stereo, mixer service, WAV
+  playback. Done in QEMU (bit-exact capture).
+* 0.8i display and time: GOP framebuffer (as before), HPET, TSC
+  calibration and invariant check, RTC. Done in QEMU.
+
+Real-hardware acceptance tests: all "not run (no hardware)"; see STATUS.md.
+Deferred by the roadmap: native GPU drivers, Wi-Fi, Bluetooth, laptop power
+management, Secure Boot, a second machine.
+
+## 0.9 and later
+
+Not started in this branch.
 
 ## Later items (from the 0.1 roadmap)
 
@@ -141,8 +173,8 @@ builds Aurora cannot test on.
 | File dialogs | not started (Notes uses Save As with a name field; Open goes through Files); planned for 0.7f |
 | Richer text (proportional, anti-aliased fonts) | not started (Spleen bitmap fonts); planned for 0.7b |
 | More graphics modes | not started (uses the mode Limine sets); planned for 0.7h |
-| Audio | not started; planned for 0.8h |
-| USB HID | not started (PS/2 only); planned for 0.8e |
+| Audio | **done in QEMU (0.8h)**: HDA, mixer service, `play`; not run on real hardware |
+| USB HID | **done in QEMU (0.8e)**: xHCI, hubs, keyboard and mouse; not run on real hardware |
 | SMP | **done in 0.5** (1–16 CPUs; 1/2/4/8 tested) |
 | FPU/SSE in user programs | not started (no FPU state is saved) |
 

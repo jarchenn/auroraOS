@@ -8,7 +8,10 @@ power-off. 0.5 (SMP and ACPI), 0.6 (POSIX-ish userland) and 0.7 (desktop
 maturity: the desktop as user processes, shared memory, TrueType text,
 toolkit, dialogs, keymaps, resolution changes) follow the user's "OS
 Roadmap: 0.5 and Beyond". `STATUS.md` has the evidence for each, including
-the items that are not done. 0.1–0.6 are merged into `main`
+the items that are not done. 0.8 (real hardware, branch `roadmap-0.8`) adds
+the drivers a UEFI PC needs, **tested only on QEMU's device models**: no
+reference machine was available, so 0.8a and every real-hardware
+acceptance test are open (`docs/hardware.md`, D-0.8-1..12). 0.1–0.6 are merged into `main`
 (github.com/jarchenn/macOSclone); 0.7 is on branch `roadmap-0.7`. `build/`
 and `third_party/` are ignored; `make deps` re-downloads and verifies
 Limine, newlib, Lua, DejaVu and stb_truetype (pinned digests in
@@ -28,11 +31,13 @@ make smp                 # SMP/ACPI: boot at 1/2/4/8 CPUs, TLB, power button, 2-
 make stress              # 30-minute -smp 8 stress (0.5 acceptance)
 make posix               # 0.6 acceptance (10 scenarios incl. the Lua test suite)
 make desktop             # 0.7 acceptance (10 scenarios incl. golden screenshots)
+make hardware            # 0.8 drivers on QEMU models (12 scenarios; not real hardware)
+AURORA_TEST_NIC=e1000e make network   # any suite on the e1000e NIC model
 python tools/desktop_test.py --update-goldens   # regenerate tests/golden (inspect them!)
 python tools/aurora_cc.py prog.c -o prog   # cross-compile a program
 AURORA_TEST_SMP=4 make integration   # any guest suite at 4 CPUs
 make soak                # 240 s random input + idle
-make dist                # build/dist/aurora-os-0.7.0.zip
+make dist                # build/dist/aurora-os-0.8.0.zip
 ```
 
 Test artefacts (JSON results, serial logs, screenshots) go to
@@ -65,12 +70,14 @@ Test artefacts (JSON results, serial logs, screenshots) go to
 7. **Interactive GUI launch** (`make run` with the GTK window) is not
    exercised by automation. It uses the same command as the tests except
    `-display` and `-serial stdio`.
-8. **Real hardware**: untested and not claimed. There is no USB stack, and it
-   needs PS/2 emulation and an 8259 PIC.
-9. Not started: audio, USB HID (0.8).
-10. Next: 0.8 (real hardware). It needs a physical reference machine that
-   the agent building Aurora cannot test on; 0.9 (hardening) can start in
-   QEMU.
+8. **Real hardware**: untested and not claimed. 0.8 added UEFI-era
+   drivers (MSI-X, AHCI, NVMe, GPT, xHCI + HID + mass storage, e1000e, HDA,
+   HPET, an installer, pstore, netlog), all verified on QEMU only.
+9. 0.8 next steps: pick the reference machine (0.8a, needs the user), run
+   the real-hardware acceptance table in STATUS.md, then likely: INTx via
+   `_PRT` (needs AML), ECAM, NVMe/AHCI error recovery, USB endpoint-halt
+   recovery and hub-port hot-plug, RTL8168 if the machine has one.
+10. 0.9 (hardening) is being built separately.
 
 ## Toolchain on the dev machine (installed with winget)
 
