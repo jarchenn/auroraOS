@@ -26,6 +26,16 @@ int aurora_netinfo(struct aurora_netinfo *out) { return (int)__ret(__sys1(SYS_NE
 long aurora_ping(uint32_t ip, uint16_t seq, uint64_t t) { return __ret(__sys3(SYS_PING, ip, seq, t)); }
 uint64_t aurora_uptime_ms(void) { return (uint64_t)__sys0(SYS_UPTIME); }
 int aurora_sysinfo(struct aurora_sysinfo *out) { return (int)__ret(__sys1(SYS_SYSINFO, out)); }
+/* 1.7 storage */
+int aurora_media_list(struct aurora_media *out, unsigned max) { return (int)__ret(__sys4(SYS_MEDIA, AURORA_MEDIA_LIST, 0, out, max)); }
+int aurora_media_eject(const char *name) { return (int)__ret(__sys4(SYS_MEDIA, AURORA_MEDIA_EJECT, name, 0, 0)); }
+int aurora_media_mount(const char *dev) { return (int)__ret(__sys4(SYS_MEDIA, AURORA_MEDIA_MOUNT, dev, 0, 0)); }
+int aurora_snapshot(int op, const char *name, const void *arg, unsigned len)
+{
+    return (int)__ret(__sys4(SYS_SNAPSHOT, op, name, arg, len));
+}
+int aurora_quota_get(unsigned uid, struct aurora_quota *out) { return (int)__ret(__sys3(SYS_QUOTA, AURORA_QUOTA_GET, uid, out)); }
+int aurora_quota_set(unsigned uid, uint64_t limit) { return (int)__ret(__sys3(SYS_QUOTA, AURORA_QUOTA_SET, uid, limit)); }
 
 int aurora_shm_create(size_t size, int flags) { return (int)__ret(__sys2(SYS_SHM_CREATE, size, flags)); }
 int aurora_socketpair(int fds[2], int flags) { return (int)__ret(__sys2(SYS_SOCKETPAIR, fds, flags)); }

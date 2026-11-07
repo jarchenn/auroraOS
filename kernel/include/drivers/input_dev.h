@@ -15,5 +15,8 @@ int input_dev_poll(struct file *f, int events);
 /* 0.8e: USB HID devices queue ready-made records (task context). */
 struct aurora_input_event;
 void input_usb_event(const struct aurora_input_event *e);
+/* 1.7: takes one queued USB record (the boot passphrase prompt, before
+ * the display server owns /dev/input). */
+bool input_usb_take(struct aurora_input_event *e);
 
 #endif

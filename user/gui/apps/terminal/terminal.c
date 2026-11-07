@@ -175,6 +175,7 @@ static void cmd_help(void)
         "  mkdir <path>         create a directory",
         "  rm <path> / mv <a> <b>  delete / rename or move",
         "  sync / df            flush the data disk / show storage use",
+        "  media / eject <name> sticks at /media; snapshot, quota (in /system/bin)",
         "  cd [path] / pwd      change / show the current directory",
         "  open <app|path>      terminal, files, notes, settings, about, or a path",
         "  theme <light|dark>   switch the desktop theme",

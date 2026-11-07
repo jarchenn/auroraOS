@@ -114,6 +114,10 @@ enum aurora_syscall {
     SYS_PROCLIST = 110,     /* (struct aurora_procs *) */
     SYS_TESTOP = 111,       /* (op, arg, void *out): test builds only (TLB shootdown test) */
     SYS_COUNT = 112,
+    /* 1.7 storage (numbers from 200 on; docs/filesystem.md) */
+    SYS_MEDIA = 200,        /* (op AURORA_MEDIA_*, arg, void *buf, len): removable media at /media */
+    SYS_SNAPSHOT = 201,     /* (op AURORA_SNAP_*, const char *name, arg, len): PFS snapshots of /home; changes need root */
+    SYS_QUOTA = 202,        /* (op AURORA_QUOTA_*, uid, arg): per-uid quotas on /home; setting needs root */
 };
 
 /* errno values (negated in system call results). Identical to newlib. */
@@ -159,6 +163,7 @@ enum aurora_syscall {
 #define AURORA_ENETDOWN 115
 #define AURORA_ETIMEDOUT 116
 #define AURORA_EHOSTUNREACH 118
+#define AURORA_EDQUOT 132
 #define AURORA_ENOTSUP 134
 /* A name that does not resolve is reported as ENOENT. */
 
@@ -605,5 +610,46 @@ struct aurora_audioinfo {
 #define AURORA_USER_STACK_TOP 0x00007fffffff0000ull
 #define AURORA_USER_STACK_SIZE (8u * 1024u * 1024u) /* reserved; pages appear on first touch */
 #define AURORA_ARG_MAX (128u * 1024u)               /* argv + envp strings */
+
+
+/* ---- 1.7 storage ------------------------------------------------------------------- */
+/* SYS_MEDIA ops */
+#define AURORA_MEDIA_LIST 0   /* buf = struct aurora_media[len] -> count */
+#define AURORA_MEDIA_EJECT 1  /* arg = const char *name (as under /media) -> 0, EBUSY (a file is open) */
+#define AURORA_MEDIA_MOUNT 2  /* arg = const char *device ("usb0p1"); root -> 0 */
+struct aurora_media {
+    char name[64];   /* mounted at /media/<name> */
+    char dev[16];    /* block device */
+    char type[8];    /* fat32, exfat, ext2 */
+    char label[64];  /* volume label (UTF-8) */
+    uint32_t flags;  /* AURORA_MEDIA_RO */
+    uint32_t files, dirs, skipped; /* skipped: entries Aurora cannot show (names, limits) */
+};
+#define AURORA_MEDIA_RO 1u
+/* SYS_SNAPSHOT ops */
+#define AURORA_SNAP_CREATE 0  /* name; root */
+#define AURORA_SNAP_DELETE 1  /* name; root */
+#define AURORA_SNAP_LIST 2    /* name unused, arg = struct aurora_snapshot *, len = count -> count */
+#define AURORA_SNAP_MOUNT 3   /* name -> read-only at /snapshots/<name>; root */
+#define AURORA_SNAP_UNMOUNT 4 /* name; root */
+#define AURORA_SNAP_RESTORE 5 /* name, arg = const char *path below /home; root */
+struct aurora_snapshot {
+    char name[32];
+    uint64_t generation;
+    int64_t time;     /* seconds since 1970 */
+    uint32_t files;
+    uint32_t flags;   /* AURORA_SNAP_MOUNTED, AURORA_SNAP_DAMAGED */
+};
+#define AURORA_SNAP_MOUNTED 1u
+#define AURORA_SNAP_DAMAGED 2u
+/* SYS_QUOTA ops */
+#define AURORA_QUOTA_GET 0    /* uid (own, or any for root), arg = struct aurora_quota * */
+#define AURORA_QUOTA_SET 1    /* uid, arg = limit in bytes (0 removes); root */
+struct aurora_quota {
+    uint64_t limit;   /* bytes; 0 = none */
+    uint64_t used;    /* bytes of file data, in whole 4 KiB blocks */
+    uint32_t has_limit;
+    uint32_t pad;
+};
 
 #endif

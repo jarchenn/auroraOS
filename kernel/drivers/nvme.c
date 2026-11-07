@@ -218,7 +218,7 @@ static int nvme_flush(struct blkdev *d)
     return submit(&ioq[0], &c, NULL) ? -1 : 0;
 }
 
-static const struct blk_ops ops = { nvme_read, nvme_write, nvme_flush };
+static const struct blk_ops ops = { nvme_read, nvme_write, nvme_flush, NULL };
 
 static bool wait_rdy(bool want, uint32_t timeout_ms)
 {

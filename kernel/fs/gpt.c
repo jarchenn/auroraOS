@@ -217,3 +217,44 @@ int gpt_build(uint64_t disk_sectors, const uint8_t disk_guid[16], const struct g
                 disk_sectors - 1 - GPT_ENTRY_SECTORS, ecrc);
     return GPT_OK;
 }
+
+/* ---- 1.7: MBR partition tables (USB sticks) ------------------------------------------ */
+
+int mbr_parse(const uint8_t sec[512], uint64_t disk_sectors, struct mbr_part out[4])
+{
+    if (sec[510] != 0x55 || sec[511] != 0xAA)
+        return -1;
+    /* A volume boot sector (a stick formatted without a partition table)
+     * also ends in 55 AA; its bytes 446..509 are boot code. */
+    if (!memcmp(sec + 82, "FAT32   ", 8) || !memcmp(sec + 54, "FAT16   ", 8) || !memcmp(sec + 54, "FAT12   ", 8) ||
+        !memcmp(sec + 3, "EXFAT   ", 8) || !memcmp(sec + 3, "NTFS    ", 8))
+        return -1;
+    int n = 0;
+    for (int i = 0; i < 4; i++) {
+        const uint8_t *e = sec + 446 + 16 * i;
+        uint8_t status = e[0], type = e[4];
+        uint32_t first = rd32(e + 8), count = rd32(e + 12);
+        if (status != 0x00 && status != 0x80)
+            return -1; /* not a partition table */
+        if (type == 0 || count == 0)
+            continue;
+        if (type == 0xEE)
+            return -1; /* a GPT's protective MBR: gpt_parse's job */
+        if (type == 0x05 || type == 0x0F || type == 0x85)
+            continue; /* extended partitions are not followed */
+        if (first == 0 || (uint64_t)first + count > disk_sectors)
+            return -1;
+        out[n].type = type;
+        out[n].first_lba = first;
+        out[n].sectors = count;
+        out[n].index = i + 1;
+        n++;
+    }
+    /* overlapping entries: not a table Aurora trusts */
+    for (int i = 0; i < n; i++)
+        for (int j = i + 1; j < n; j++)
+            if (out[i].first_lba < out[j].first_lba + out[j].sectors &&
+                out[j].first_lba < out[i].first_lba + out[i].sectors)
+                return -1;
+    return n;
+}

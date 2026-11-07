@@ -4,7 +4,10 @@
 #include "apps/app_util.h"
 #include "fs/vfs.h"
 #include "lib.h"
+#include <aurora.h>
+#include <errno.h>
 #include <stdio.h>
+#include <string.h>
 
 #define MAX_ENTRIES 128
 #define TOOLBAR_H 44
@@ -24,8 +27,13 @@ static struct {
     uint32_t gen;
     int err;
     bool dir_ro;
-    int hover_btn; /* 1 = up, 2 = refresh, 10+i sidebar */
+    int hover_btn; /* 1 = up, 2 = refresh, 10+i sidebar, 20+i device, 30+i eject */
     int hover_row;
+    /* 1.7: removable media under /media, with an Eject button each */
+    struct aurora_media media[8];
+    int nmedia;
+    char msg[96];       /* the result of the last eject, shown in the footer */
+    uint64_t msg_until;
 } F;
 
 static const struct {
@@ -41,6 +49,37 @@ static const struct {
 static struct rect up_btn(void) { return rect_make(10, 9, 30, 26); }
 static struct rect refresh_btn(struct surface *s) { return rect_make(s->w - 90, 9, 80, 26); }
 static struct rect place_rect(int i) { return rect_make(8, TOOLBAR_H + 30 + i * 28, SIDEBAR_W - 16, 26); }
+#define NPLACES ((int)(sizeof places / sizeof places[0]))
+static int devices_y(void) { return TOOLBAR_H + 30 + NPLACES * 28 + 12; }
+static struct rect device_rect(int i) { return rect_make(8, devices_y() + 22 + i * 28, SIDEBAR_W - 16 - 30, 26); }
+static struct rect eject_rect(int i) { return rect_make(SIDEBAR_W - 36, devices_y() + 22 + i * 28, 28, 26); }
+
+static void load_media(void)
+{
+    int n = aurora_media_list(F.media, 8);
+    F.nmedia = n < 0 ? 0 : n > 8 ? 8 : n;
+}
+
+static void eject(int i)
+{
+    if (i < 0 || i >= F.nmedia)
+        return;
+    char name[64];
+    str_copy(name, F.media[i].name, sizeof name);
+    int r = aurora_media_eject(name);
+    if (r == 0)
+        k_snprintf(F.msg, sizeof F.msg, "%s can be removed safely", name);
+    else if (errno == EBUSY)
+        k_snprintf(F.msg, sizeof F.msg, "%s is in use: close its files first", name);
+    else
+        k_snprintf(F.msg, sizeof F.msg, "%s: %s", name, strerror(errno));
+    F.msg_until = aurora_uptime_ms() + 8000;
+    TEST_EVENT("FILES_EJECT name=%s ok=%d errno=%d", name, r == 0 ? 1 : 0, r == 0 ? 0 : errno);
+    char prefix[80];
+    k_snprintf(prefix, sizeof prefix, "/media/%s", name);
+    if (r == 0 && (str_starts_with(F.path, prefix)))
+        F.path[0] = 0; /* navigated away below */
+}
 
 static void reload(void)
 {
@@ -68,6 +107,7 @@ static void reload(void)
     }
     if (F.sel >= F.n)
         F.sel = F.n - 1;
+    load_media();
     F.gen = vfs_generation();
     TEST_EVENT("FILES path=%s entries=%d err=%d", F.path, F.n, F.err);
 }
@@ -145,6 +185,24 @@ static void render(struct window *w, struct surface *s)
         app_draw_folder_icon(s, r.x + 8, r.y + 5);
         text_draw(s, FONT_UI, r.x + 34, r.y + 5, places[i].label, cur ? t->sel_text : t->text);
     }
+    if (F.nmedia) {
+        text_draw(s, FONT_UI, 16, devices_y(), "Devices", t->text_dim);
+        for (int i = 0; i < F.nmedia; i++) {
+            struct rect r = device_rect(i), e = eject_rect(i);
+            char where[80];
+            k_snprintf(where, sizeof where, "/media/%s", F.media[i].name);
+            bool cur = str_starts_with(F.path, where);
+            if (cur)
+                draw_round_rect(s, r, 6, t->selection, 255, 0xF);
+            else if (F.hover_btn == 20 + i)
+                draw_round_rect(s, r, 6, t->button_hover, 255, 0xF);
+            app_draw_folder_icon(s, r.x + 8, r.y + 5);
+            text_draw_fit(s, FONT_UI, r.x + 34, r.y + 5, F.media[i].name, r.w - 38, cur ? t->sel_text : t->text);
+            widget_button(s, e, "^", BTN_NORMAL, F.hover_btn == 30 + i);
+            TEST_EVENT("FILES_DEVICE i=%d name=%s x=%d y=%d eject_x=%d eject_y=%d", i, F.media[i].name, r.x + r.w / 2,
+                       r.y + r.h / 2, e.x + e.w / 2, e.y + e.h / 2);
+        }
+    }
     /* List */
     int32_t lx = SIDEBAR_W;
     int32_t lw = s->w - SIDEBAR_W;
@@ -190,9 +248,14 @@ static void render(struct window *w, struct surface *s)
     draw_hline(s, lx, fy, lw, t->separator);
     char foot[96];
     k_snprintf(foot, sizeof foot, "%d item%s%s", F.n, F.n == 1 ? "" : "s", F.truncated ? " (list truncated)" : "");
+    if (F.msg[0] && aurora_uptime_ms() < F.msg_until)
+        str_copy(foot, F.msg, sizeof foot);
     text_draw(s, FONT_UI, lx + 12, fy + 5, foot, t->text_dim);
     bool on_disk = vfs_home_persistent() && str_starts_with(F.path, "/home");
-    const char *loc = F.dir_ro ? "Read-only" : on_disk ? "Data disk - persistent" : "RAM storage - resets on restart";
+    bool on_media = str_starts_with(F.path, "/media/");
+    const char *loc = F.dir_ro ? "Read-only" : on_disk ? "Data disk - persistent"
+                      : on_media ? "Removable - eject before unplugging"
+                                 : "RAM storage - resets on restart";
     if (F.err == VFS_OK)
         widget_badge(s, lx + lw - 16 - text_width(FONT_UI, loc) - 12, fy + 4, loc,
                      F.dir_ro ? t->warning_bg : t->selection, F.dir_ro ? t->warning_text : t->sel_text);
@@ -218,6 +281,12 @@ static void mouse(struct window *w, const struct win_mouse *m)
         for (int i = 0; i < (int)ARRAY_LEN(places); i++)
             if (rect_contains(place_rect(i), m->x, m->y))
                 hb = 10 + i;
+        for (int i = 0; i < F.nmedia; i++) {
+            if (rect_contains(device_rect(i), m->x, m->y))
+                hb = 20 + i;
+            if (rect_contains(eject_rect(i), m->x, m->y))
+                hb = 30 + i;
+        }
         int hr = row_at(s, m->x, m->y);
         if (hb != F.hover_btn || hr != F.hover_row) {
             F.hover_btn = hb;
@@ -242,6 +311,23 @@ static void mouse(struct window *w, const struct win_mouse *m)
             navigate(places[i].path);
             return;
         }
+    for (int i = 0; i < F.nmedia; i++) {
+        if (rect_contains(eject_rect(i), m->x, m->y)) {
+            eject(i);
+            if (!F.path[0])
+                navigate("/home");
+            else
+                reload();
+            wm_invalidate(w);
+            return;
+        }
+        if (rect_contains(device_rect(i), m->x, m->y)) {
+            char where[80];
+            k_snprintf(where, sizeof where, "/media/%s", F.media[i].name);
+            navigate(where);
+            return;
+        }
+    }
     int r = row_at(s, m->x, m->y);
     if (r >= 0) {
         F.sel = r;
@@ -272,8 +358,17 @@ static void key(struct window *w, const struct key_event *e)
 static void tick(struct window *w, uint64_t now)
 {
     UNUSED(now);
-    if (F.gen != vfs_generation())
+    if (F.gen != vfs_generation()) {
+        /* a stick that went away takes the folder with it */
+        struct vfs_stat st;
+        if (str_starts_with(F.path, "/media/") && vfs_stat(F.path, &st) != VFS_OK)
+            navigate("/home");
         wm_invalidate(w);
+    }
+    if (F.msg[0] && aurora_uptime_ms() >= F.msg_until) {
+        F.msg[0] = 0;
+        wm_invalidate(w);
+    }
 }
 
 static void destroyed(struct window *w)

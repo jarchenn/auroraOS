@@ -69,6 +69,9 @@ struct usb_dev {
     int hub_ports;
     void *driver;       /* class driver state */
     const char *driver_name;
+    /* 1.7 */
+    bool gone;          /* unplugged: transfers fail at once */
+    void (*disconnect)(struct usb_dev *d); /* class driver callback (usb task) */
 };
 
 /* Core (drivers/xhci.c) */

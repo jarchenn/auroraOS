@@ -19,7 +19,7 @@ Unknown numbers return `-ENOSYS`. Structures use fixed-width types only;
 their layouts are in `kernel/include/abi/aurora_abi.h` and are checked
 against the libc at compile time (`user/libc/src/abi_check.c`).
 
-## Calls (89)
+## Calls (92)
 
 Arguments and results are as written in the ABI header. "libc" lists the
 functions in Aurora's libc layer (`user/libc/src`) that issue the call. A "-"
@@ -145,7 +145,15 @@ takes and return 0 (actions) or the value asked for (getters), or -errno.
 | 110 | `SYS_PROCLIST` | (struct aurora_procs *) | - |  | `aurora_proclist` |
 | 111 | `SYS_TESTOP` | (op, arg, void *out) | - | test builds only (TLB shootdown test) | `aurora_testop` |
 
-## Error numbers (43)
+### 1.7 storage (numbers from 200 on; docs/filesystem.md)
+
+| No. | Call | Arguments | Result | Notes | libc |
+|---:|---|---|---|---|---|
+| 200 | `SYS_MEDIA` | (op AURORA_MEDIA_*, arg, void *buf, len) | - | removable media at /media | `aurora_media_list`, `aurora_media_eject`, `aurora_media_mount` |
+| 201 | `SYS_SNAPSHOT` | (op AURORA_SNAP_*, const char *name, arg, len) | - | PFS snapshots of /home; changes need root | `aurora_snapshot` |
+| 202 | `SYS_QUOTA` | (op AURORA_QUOTA_*, uid, arg) | - | per-uid quotas on /home; setting needs root | `aurora_quota_get`, `aurora_quota_set` |
+
+## Error numbers (44)
 
 | Name | Value |
 |---|---:|
@@ -191,4 +199,5 @@ takes and return 0 (actions) or the value asked for (getters), or -errno.
 | `ENETDOWN` | 115 |
 | `ETIMEDOUT` | 116 |
 | `EHOSTUNREACH` | 118 |
+| `EDQUOT` | 132 |
 | `ENOTSUP` | 134 |

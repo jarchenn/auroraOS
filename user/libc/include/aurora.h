@@ -31,6 +31,14 @@ void aurora_format_ipv4(uint32_t ip_be, char *buf, size_t cap);
 uint64_t aurora_uptime_ms(void);
 int aurora_sysinfo(struct aurora_sysinfo *out);
 
+/* 1.7 storage: removable media, PFS snapshots, quotas (aurora_abi.h). */
+int aurora_media_list(struct aurora_media *out, unsigned max);
+int aurora_media_eject(const char *name);
+int aurora_media_mount(const char *dev);
+int aurora_snapshot(int op, const char *name, const void *arg, unsigned len);
+int aurora_quota_get(unsigned uid, struct aurora_quota *out);
+int aurora_quota_set(unsigned uid, uint64_t limit);
+
 /* 0.7: shared memory and local message sockets (see aurora_abi.h). flags:
  * O_CLOEXEC / O_NONBLOCK for the new descriptors. */
 int aurora_shm_create(size_t size, int flags);

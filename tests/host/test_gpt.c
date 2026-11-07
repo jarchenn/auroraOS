@@ -128,8 +128,47 @@ TEST(entries_out_of_range_are_dropped)
     CHECK(gpt_parse(rd, NULL, 350, &gi) != GPT_OK);
 }
 
+/* 1.7: MBR tables of USB sticks */
+TEST(mbr_tables)
+{
+    uint8_t s[512];
+    struct mbr_part p[4];
+    memset(s, 0, sizeof s);
+    CHECK_EQ(mbr_parse(s, 100000, p), -1); /* no signature */
+    s[510] = 0x55;
+    s[511] = 0xAA;
+    CHECK_EQ(mbr_parse(s, 100000, p), 0);  /* a table without partitions */
+    uint8_t *e = s + 446;
+    e[0] = 0x80;
+    e[4] = 0x0C; /* FAT32 LBA */
+    e[8] = 0x00; e[9] = 0x08; /* first 2048 */
+    e[12] = 0x00; e[13] = 0x00; e[14] = 0x01; /* 65536 sectors */
+    e = s + 446 + 16;
+    e[4] = 0x83;
+    e[8] = 0x00; e[9] = 0x08; e[10] = 0x01; /* 67584 */
+    e[12] = 0x00; e[13] = 0x40; /* 16384 */
+    CHECK_EQ(mbr_parse(s, 100000, p), 2);
+    CHECK_EQ(p[0].type, 0x0C);
+    CHECK_EQ(p[0].first_lba, 2048);
+    CHECK_EQ(p[0].sectors, 65536);
+    CHECK_EQ(p[1].index, 2);
+    CHECK_EQ(mbr_parse(s, 70000, p), -1); /* beyond the disk */
+    e[9] = 0x09; e[10] = 0x00;            /* 2304: overlaps the first */
+    CHECK_EQ(mbr_parse(s, 100000, p), -1);
+    e[9] = 0x08; e[10] = 0x01;
+    s[446 + 32] = 0x7F; /* bad status byte: boot code, not a table */
+    CHECK_EQ(mbr_parse(s, 100000, p), -1);
+    s[446 + 32] = 0;
+    memcpy(s + 82, "FAT32   ", 8); /* a superfloppy FAT32 volume */
+    CHECK_EQ(mbr_parse(s, 100000, p), -1);
+    memset(s + 82, 0, 8);
+    s[446 + 4] = 0xEE; /* protective MBR */
+    CHECK_EQ(mbr_parse(s, 100000, p), -1);
+}
+
 void run_tests(void)
 {
+    RUN(mbr_tables);
     disk = calloc(DISK, 512);
     RUN(round_trip);
     RUN(backup_used_when_primary_damaged);

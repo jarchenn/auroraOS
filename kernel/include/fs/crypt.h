@@ -69,4 +69,11 @@ int crypt_open(struct crypt_volume *v, struct pfs_blockdev *raw, const char *pas
 void crypt_close(struct crypt_volume *v);
 const char *crypt_strerror(int err);
 
+/* Kernel only (fs/crypt_boot.c): true when `raw` is (or, with crypt=new,
+ * becomes) an encrypted /home; attaching then waits for
+ * crypt_boot_unlock(), which runs after USB is up and asks for the
+ * passphrase. */
+bool crypt_boot_pending(struct pfs_blockdev *raw, const char *name);
+void crypt_boot_unlock(void);
+
 #endif

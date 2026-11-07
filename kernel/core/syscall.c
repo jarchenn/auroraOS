@@ -34,6 +34,10 @@
 #define AURORA_VERSION "0.7.0"
 #endif
 
+long sys_media(struct process *p, uint64_t op, uint64_t arg, uint64_t buf, uint64_t len);
+long sys_snapshot(struct process *p, uint64_t op, uint64_t name, uint64_t arg, uint64_t len);
+long sys_quota(struct process *p, uint64_t op, uint64_t uid, uint64_t arg);
+
 long errno_from(long e)
 {
     if (e >= 0)
@@ -56,6 +60,8 @@ long errno_from(long e)
     case VFS_ENOTEMPTY: return -AURORA_ENOTEMPTY;
     case VFS_EIO: return -AURORA_EIO;
     case VFS_EXDEV: return -AURORA_EXDEV;
+    case VFS_EDQUOT: return -AURORA_EDQUOT;
+    case VFS_ENOTSUP: return -AURORA_ENOTSUP;
     case AE_FAULT: return -AURORA_EFAULT;
     case AE_NOSYS: return -AURORA_ENOSYS;
     case AE_BADF: return -AURORA_EBADF;
@@ -1434,6 +1440,9 @@ void syscall_dispatch(struct interrupt_frame *f)
         r = copy_to_user(p, a, &k, sizeof k);
         break;
     }
+    case SYS_MEDIA: r = sys_media(p, a, b, c, d); break; /* 1.7 (core/sys_storage.c) */
+    case SYS_SNAPSHOT: r = sys_snapshot(p, a, b, c, d); break;
+    case SYS_QUOTA: r = sys_quota(p, a, b, c); break;
     default: r = AE_NOSYS; break;
     }
     r = errno_from(r);

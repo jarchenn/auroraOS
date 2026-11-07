@@ -31,6 +31,7 @@
 #include "core/pstore.h"
 #include "drivers/hpet.h"
 #include "drivers/hw.h"
+#include "fs/crypt.h"
 #include "lib.h"
 void panic_halt_ipi(void);
 #include "limine.h"
@@ -212,7 +213,9 @@ static NORETURN void kmain_stage2(void)
     display_init();
     sysnodes_init();
     hw_init_storage(); /* 0.8d: AHCI, NVMe (and partitions) */
-    if (vblk_init()) {
+    if (vblk_init() && crypt_boot_pending(vblk_blockdev(), "vblk")) {
+        /* 1.7: encrypted /home: attached after the passphrase (below) */
+    } else if (vblk_present()) {
         bool formatted = false;
         int pr = vfs_attach_persistent(vblk_blockdev(), &formatted);
         if (pr == VFS_OK) {
@@ -231,6 +234,7 @@ static NORETURN void kmain_stage2(void)
     klog("AURORA_MILESTONE vfs");
     net_init();
     hw_init_late(); /* 0.8e/h: USB, audio */
+    crypt_boot_unlock(); /* 1.7: asks for the passphrase of an encrypted /home */
     process_start_init();
 
     klog("AURORA_BOOT_OK");

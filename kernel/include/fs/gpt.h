@@ -50,6 +50,17 @@ int gpt_build(uint64_t disk_sectors, const uint8_t disk_guid[16], const struct g
               uint8_t *primary, uint8_t *backup);
 
 bool gpt_guid_eq(const uint8_t a[16], const uint8_t b[16]);
+
+/* 1.7: a classic MBR partition table (USB sticks). Primary entries only
+ * (extended partitions are not followed); a FAT/exFAT/NTFS boot sector or
+ * a GPT protective MBR is not an MBR table. Returns the number of
+ * partitions (0..4) or -1. */
+struct mbr_part {
+    uint8_t type;
+    int index;              /* 1..4: the entry it came from */
+    uint64_t first_lba, sectors;
+};
+int mbr_parse(const uint8_t sec[512], uint64_t disk_sectors, struct mbr_part out[4]);
 void gpt_guid_format(const uint8_t g[16], char out[37]);
 
 #endif
