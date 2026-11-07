@@ -219,7 +219,7 @@ void *heap_alloc(struct heap *h, size_t n)
             if (h->debug) {
                 /* Fresh bytes are not zero (catches reads of uninitialized
                  * memory); everything past n is a redzone checked on free. */
-                memset(payload(b), BYTE_FRESH, n);
+                memset(payload(b), BYTE_FRESH, MIN(n, (size_t)HEAP_DEBUG_MAX_BLOCK));
                 memset(payload(b) + n, BYTE_REDZONE, payload_cap(b) - n);
             }
             return (uint8_t *)b + HDR;
@@ -275,7 +275,7 @@ void heap_free(struct heap *h, void *p)
     h->stats.alloc_count--;
     h->stats.total_frees++;
     b->requested = 0;
-    if (h->debug) {
+    if (h->debug && payload_cap(b) <= HEAP_DEBUG_MAX_BLOCK) {
         /* Poison and park the block; it is reused only after
          * HEAP_QUARANTINE_SLOTS later frees or HEAP_QUARANTINE_BYTES. */
         memset(payload(b), BYTE_FREED, payload_cap(b));

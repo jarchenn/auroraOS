@@ -30,6 +30,12 @@ struct heap_stats {
  * when they leave it; a free of a quarantined block is a double free. */
 #define HEAP_QUARANTINE_SLOTS 256
 #define HEAP_QUARANTINE_BYTES (1u << 20)
+/* Blocks larger than this (file buffers of several MiB) still get a
+ * redzone, but are not poisoned or quarantined and only their first
+ * HEAP_DEBUG_MAX_BLOCK bytes get the fresh fill: filling and later checking
+ * megabytes under the heap lock held it for >200 ms under emulation (lock
+ * hold-time watchdog). */
+#define HEAP_DEBUG_MAX_BLOCK (64u * 1024)
 
 struct heap {
     uintptr_t base, end, limit; /* [base, end) is usable, end <= limit */
