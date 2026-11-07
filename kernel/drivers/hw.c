@@ -64,6 +64,9 @@ bool hw_attach_home(void)
     home_dev = pick;
     klog("vfs: /home is on %s (%s)", pick->name, formatted ? "blank partition formatted" : "existing files loaded");
     TEST_EVENT("HOME dev=%s formatted=%d", pick->name, formatted ? 1 : 0);
+    if (vfs_home_migrated_from())
+        klog("vfs: PFS format version %u migrated to %u", vfs_home_migrated_from(), vfs_home_disk_version());
+    TEST_EVENT("PFS dev=%s version=%u migrated_from=%u", pick->name, vfs_home_disk_version(), vfs_home_migrated_from());
     return true;
 }
 

@@ -215,9 +215,12 @@ static NORETURN void kmain_stage2(void)
     if (vblk_init()) {
         bool formatted = false;
         int pr = vfs_attach_persistent(vblk_blockdev(), &formatted);
-        if (pr == VFS_OK)
+        if (pr == VFS_OK) {
             klog("vfs: /home is on the data disk (%s)", formatted ? "blank disk formatted" : "existing files loaded");
-        else
+            if (vfs_home_migrated_from())
+                klog("vfs: PFS format version %u migrated to %u", vfs_home_migrated_from(), vfs_home_disk_version());
+            TEST_EVENT("PFS dev=vblk version=%u migrated_from=%u", vfs_home_disk_version(), vfs_home_migrated_from());
+        } else
             klog("vfs: warning: data disk not used (%s); /home stays in RAM", vfs_strerror(pr));
     } else if (!hw_attach_home()) {
         klog("vfs: no data disk; /home is RAM-backed");

@@ -332,6 +332,94 @@ Notes on the numbers:
 * Only `-smp 1` was measured. Frames are paced at most every 16 ms, so the
   full-screen run is compositor cost, not a frame rate.
 
+## 1.0e: upgrade and rollback (branch `roadmap-1.0-docs`)
+
+All results are from QEMU (OVMF, NVMe, USB sticks); none from real
+hardware. Version A = the `test` build (0.8.0); version B = the same tree
+built into `build/upgrade-b` with the tag `+upgrade-b` (D-1.0-54).
+
+| Criterion | Status | Evidence |
+|---|---|---|
+| The installer detects an existing install and upgrades it | implemented+tested (QEMU) | `upgrade-and-rollback`: B's live stick runs `install --yes nvme0` on A's disk: `@@UPGRADE ok=1 gen=2 prev_gen=1`; `install --status` lists entry 2 as A |
+| Upgrading replaces kernel, initramfs and loader; user data preserved; `/home` never reformatted | implemented+tested (QEMU) | the Aurora partition's CRC is identical before and after the upgrade; every PFS entry (path, type, mode, owner, mtime, content: a text file with mode 0600, a 40000-byte binary written by Lua, a copied program, Notes' folder) identical after the upgrade, after booting B, after booting A again; the ESP's new kernel/initramfs are byte-identical to B's build, the fallback's to A's |
+| The system runs B after the upgrade | implemented+tested (QEMU) | kernel banner and `uname -a`: `0.8.0+upgrade-b`; B saved a file that A later read |
+| The boot menu keeps the previous kernel and system image as a fallback; selecting it boots A with the files intact | implemented+tested (QEMU) | `default_entry: 2` (patched in the image, D-1.0-53) boots `0.8.0` with every file; Down + Enter in Limine's menu does the same; screenshot `docs/screenshots/boot-menu-after-upgrade.png` |
+| Upgrade safety: new files under unused names, menu switched atomically, a power cut leaves a bootable entry | implemented+tested | host `espboot`: a power cut after **every** sector write of an upgrade (230 cut points): the ESP mounts, every entry's files are complete and match its version, a re-run finishes with no lost clusters. Guest `upgrade-power-cuts`, 10 QEMU kills each at -smp 1 and -smp 4 (below) |
+| Installs made by 0.8 are upgraded | implemented+host-tested | host `espboot` `upgrade_from_08_layout` (the 0.8 menu and file names); not run in QEMU with a 0.8-built disk |
+| PFS format version; old images migrate forward | implemented+tested | the superblock version is now the format version (2, D-1.0-52); host `pfs` `format_versions`; guest `pfs-v1-migration`: a harness-written format-1 disk boots, `@@PFS ... version=2 migrated_from=1`, contents identical, no second migration |
+
+QEMU kill points (`upgrade-power-cuts`; "step N" = `install --stop-after=N`
+then kill; timed = killed that long after the harness saw the step on the
+serial log). After every one: each menu entry's kernel is complete, the
+Aurora partition is unchanged, the NVMe disk boots to the desktop with
+`/home` intact, and re-running the upgrade finishes.
+
+| Cut | Boots | Re-run cleaned up (-smp 1 / -smp 4) |
+|---|---|---|
+| after step 1 (clean) | A | nothing |
+| after step 2 (kernel written) | A | 1 stale file |
+| after step 3 (initramfs written) | A | 2 stale files |
+| after step 4 (menu switched) | B | nothing |
+| after step 5 (loader replaced) | B | nothing |
+| clean + 0 ms (inside the kernel write) | A | 32 / 544 orphan clusters |
+| clean + 60 ms (inside the kernel write) | A | 416 / 928 orphan clusters |
+| clean + 150 ms (inside the kernel write) | A | 1952 / 2336 orphan clusters |
+| clean + 300 ms (kernel complete) | A | 1 stale file |
+| kernel + 100 ms (inside the initramfs write) | A | 1 stale file + 2065 / 1425 orphan clusters |
+
+Honest limits: no timed kill landed inside the menu switch or the loader
+replacement (they take milliseconds); those windows are covered by the
+host test's every-write cuts only. QEMU process kills do not model disks
+that reorder writes across a flush. Bug found and fixed: FAT32 entries
+could reach the disk before their FAT chain (D-1.0-51).
+
+## 1.0f: documentation (branch `roadmap-1.0-docs`)
+
+| Item | Status | Evidence |
+|---|---|---|
+| User guide (install from USB and in QEMU, desktop and apps, shell basics, upgrade/rollback) | written + executed in QEMU | `docs/user-guide.md`; `guide_test.py user-guide-walkthrough` follows sections 2, 5, 6 on the `tools/vm.py` machine (test build of the image); the upgrade section is executed by `upgrade_test.py` |
+| Fresh install from the USB image using only the guide, on the reference machine | **not run (no hardware)** | |
+| Developer guide (build, tests, a toolkit app, syscall reference; ABI not frozen) | written + example tested | `docs/developer-guide.md`; the Greeter app (`user/gui/apps/greeter`) is built into `/system/bin` and tested by `guide_test.py toolkit-example` |
+| Syscall reference generated from the table and ABI header, covering every call; a host test fails when stale | implemented+tested | `docs/syscalls.md` (89 calls, 43 errno values) from `tools/gen_syscall_ref.py`; `build.py test` runs `--check` (verified to fail on a modified file); the generator also fails if the enum and the dispatcher disagree |
+| Supported-hardware list | written | `docs/supported-hardware.md`: QEMU device models tested; no physical machine verified |
+| Security bug reporting policy | written | `SECURITY.md`; the contact line is a placeholder for the maintainer |
+| Architecture overview | rewritten | `docs/architecture.md` |
+| Interface-freeze documents (1.0b) | **not started** (waits for 0.9's syscall changes) | |
+
+What writing and following the guide uncovered (fixed unless noted):
+the live image's menu entry was still titled "Aurora OS 0.1"; Settings >
+About said "No audio or USB"; the Terminal's built-in `uname` ignores `-r`
+(the guide uses `uname -a`); the Terminal's own parser knows double quotes
+only and hands lines with `| < > ; $ * &&` to `sh` (now stated in the
+guide); `sh` has no `$((...))` arithmetic (not fixed; the guide does not
+claim it); apps outside the dock show "App" in the menu bar (not fixed);
+long Terminal lines wrap in the `@@TERM` markers (test harness adjusted).
+The desktop suite's resize scenario was timing-dependent under host load
+(keys still queued at the first resize; fixed in the test).
+
+### Final run of this branch (2026-11-07, Windows 11 host, QEMU 11.1)
+
+All guest suites were run at `-smp 1` and `-smp 4` on commit b3becd6
+(code as of f1c940d; later commits change only `tools/desktop_test.py`
+and documentation), both chains concurrently with other agents' QEMU
+runs on the same host. The two failures of that run were re-run on
+a882303 (the desktop-test fix) and pass.
+
+| Suite | -smp 1 | -smp 4 |
+|---|---|---|
+| host (`build.py test`) | 16/16 (15 C suites, 11496 checks, 0 failures; syscall reference current) | - |
+| check | 27/27 | - |
+| smoke | 5/5 | 5/5 |
+| integration | 23/23 | 23/23 |
+| desktop | 9/10 in the chain (resize race), 10/10 re-run on a882303 | 9/10 in the chain, 10/10 re-run on a882303 |
+| storage | 5/5 | 5/5 |
+| network | 9/9 | 9/9 |
+| posix | 10/10 | 10/10 |
+| smp | 8/8 | 7/8 in the chain (stress: a window-open marker timed out under host load), 8/8 re-run on a882303 (stress 120 s at -smp 8: 36 fsstress runs, 4,086,000 bytes verified, 0 panics, 0 lockdep reports) |
+| hardware | 12/12 | 12/12 |
+| upgrade (`tools/upgrade_test.py`) | 3/3 | 3/3 |
+| guide (`tools/guide_test.py`) | 2/2 | 2/2 |
+
 ## Later items
 
 | Item | Status | Evidence |

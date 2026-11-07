@@ -549,3 +549,127 @@ the old one.
 * **Why:** frame time is a property of the compositor, so it is measured
   there; signals need no protocol change ahead of the 1.0b interface
   freeze. The cost is two `rdtsc` per frame.
+
+<!-- 1.0e/1.0f decisions (D-1.0-50 and up; D-1.0-1 and up belong to the
+     1.0d/1.0g work on another branch). -->
+
+## D-1.0-50: upgrade in place on the ESP, two generations, menu as the commit point
+
+* **Choice:** `install --yes DISK` upgrades when DISK has a GPT with an
+  Aurora partition and an ESP whose `limine.conf` is an Aurora menu; it
+  writes only the ESP. The system is kept as generations
+  (`/boot/aurora/kernel-<gen>.elf`, `initramfs-<gen>.img`). An upgrade
+  writes generation N+1 under names no entry uses, flushes and reads it
+  back, then replaces `limine.conf` atomically (entry 1 = N+1, entry 2 =
+  the old entry 1), replaces `BOOTX64.EFI` atomically, and deletes
+  generations the new menu does not name. Each entry is described by an
+  `# aurora-entry: gen= version= kernel= initramfs=` comment, so the next
+  upgrade does not have to parse Limine syntax; a 0.8 menu (no such lines)
+  is read as generation 0 with its fixed paths. A disk with an Aurora
+  partition but no readable menu is refused; `--erase` forces a fresh
+  install. The installer must run from another medium (the live image);
+  the disk the system booted from is refused, as in 0.8.
+* **Why:** the Aurora partition holds `/home`; never writing it is the
+  simplest guarantee that an upgrade keeps every user file. Replacing the
+  menu is one directory-sector write, so before it the old system boots
+  and after it the new one does, with the old one as entry 2. Fixed
+  names (`kernel.elf`) overwritten in place would leave a window with a
+  half-written kernel. Two generations fit easily in 64 MiB (a test
+  system is ~5.7 MiB).
+* **Limits:** the generation that becomes "previous" is whatever entry 1
+  was, even if the user had booted entry 2. The loader itself is shared by
+  both entries. Real disks that reorder writes across a FLUSH are not
+  covered by the tests (the same caveat as PFS).
+
+## D-1.0-51: FAT32 atomic replace, write ordering, reclaim
+
+* **Choice:** `fat32_replace_file` writes `<path>.new`, flushes the FAT
+  and issues a device flush, switches the existing entry's cluster and size
+  in one sector write, flushes, then drops the temporary entry and frees
+  the old chain. A stale `.new` from an interrupted run is removed first,
+  without freeing clusters it shares with the target. Every
+  `fat32_write_file` now flushes the FAT (and the device) before writing
+  the directory entry that names the new chain. `fat32_reclaim` frees
+  allocated clusters that no entry reaches; the upgrade runs it first.
+* **Why:** the host test that cuts power after every sector write of an
+  upgrade (230 cut points) found that an entry could reach the disk while
+  its FAT chain was still in the one-sector cache; a later allocation then
+  handed the same clusters to another file and a cleanup freed them under
+  it. With the ordering fixed, every cut point leaves complete files for
+  every menu entry, and a re-run finishes without lost clusters.
+
+## D-1.0-52: PFS format version
+
+* **Choice:** the superblock's version field (offset 8, always 1 until
+  0.8 although the catalog grew per-entry metadata in 0.6) is now the
+  format version, `PFS_VERSION` = 2. Commits write 2. Mount accepts 1 and
+  2; the VFS commits right after mounting a version-1 disk, so it carries
+  version 2 from its first 1.0 boot (file extents are kept; only the
+  catalog and superblock are rewritten). A superblock with a valid CRC and
+  a higher version, in either slot, makes the mount fail with
+  `PFS_E_VERSION` and nothing is written (falling back to the older slot
+  would let the next commit overwrite the newer system's state).
+* **Why:** the 1.0 freeze needs a version to freeze, and "on-disk
+  upgrades migrate forward automatically" needs a rule for both
+  directions. Version 2 has the same layout as 0.6-0.8 disks, so the
+  migration is a plain commit.
+
+## D-1.0-53: driving the boot menu in tests
+
+* **Choice:** the rollback check sets the default entry: the harness
+  rewrites `default_entry: 1` to `default_entry: 2` in the installed
+  `limine.conf`, in place in the image file (same length, the byte located
+  through an independent FAT32 reader). The keyboard path the user guide
+  describes is checked too: QMP sends Down and Enter 1.2-1.5 s after OVMF
+  logs `BdsDxe: starting` on the serial port (the menu waits 3 s).
+* **Why:** the default override is deterministic and independent of host
+  speed. Keys in a 3-second window depend on timing; before relying on
+  them they were tried with delays of 0.3, 1.5 and 2.5 s (7 of 7 boots
+  took the fallback), and they stay a second check, not the only one.
+  Limine draws its menu on the framebuffer only, so the serial port gives
+  no "menu is up" signal.
+
+## D-1.0-54: version B for the upgrade test
+
+* **Choice:** `tools/upgrade_test.py` builds this tree a second time into
+  `build/upgrade-b` (`AURORA_BUILD_DIR`) with `AURORA_VERSION_TAG=+upgrade-b`
+  appended to the version (kernel banner, `uname`, Settings). Version A is
+  the normal `test` build (0.8.0).
+* **Why:** two genuinely different builds without a second checkout, and
+  without touching `build/test`, which the other suites use. The tag is the
+  only difference, so the test shows the mechanism, not compatibility
+  between real releases; that comes with the first real 1.0 candidates.
+
+## D-1.0-55: generated system-call reference
+
+* **Choice:** `docs/syscalls.md` is generated by `tools/gen_syscall_ref.py`
+  from `enum aurora_syscall` (numbers and argument comments), the
+  dispatcher's `case` labels and the libc wrappers; `build.py test` runs it
+  with `--check` and fails when the file is stale or when the enum and the
+  dispatcher disagree.
+* **Why:** a hand-written reference drifts; 0.9 is still adding calls. The
+  header comments become the documentation, so they are where a new call
+  is described.
+
+## D-1.0-56: the user guide is executed
+
+* **Choice:** `tools/vm.py` is the virtual PC the guide tells users to
+  start (UEFI, USB stick, NVMe, USB keyboard/mouse, network);
+  `tools/guide_test.py` boots the same devices and follows the guide's
+  steps with the same keys and commands. It uses the `test` build of the
+  image, since the release image has no serial markers to observe.
+* **Why:** "a fresh install succeeds using only the user guide" is a 1.0
+  acceptance test; running the guide is the only way to know it is
+  right. The real-machine half of that test still needs the reference
+  machine.
+
+## D-1.0-57: a live system may use an installed disk's /home
+
+* **Choice:** unchanged from D-0.8-5: when the live image boots on a
+  machine whose disk has an Aurora partition, `/home` is mounted from it.
+  The installer never writes that partition, so an upgrade run from the
+  live system cannot change user files; the upgrade tests check the
+  partition is byte-identical afterwards.
+* **Why:** documented rather than changed in 1.0e; whether a live system
+  should mount an installed `/home` read-only, or not at all, belongs to
+  the 1.0a triage.

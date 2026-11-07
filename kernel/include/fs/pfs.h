@@ -19,6 +19,15 @@
  * extents untouched; a torn superblock fails its CRC and the other slot wins.
  * Mount picks the valid superblock with the highest generation. */
 
+/* On-disk format version (superblock offset 8, 1.0e, D-1.0-52).
+ *   1  0.3-0.8. Catalog entries carry metadata only when flagged (0.6+).
+ *   2  1.0. Same layout; every catalog entry carries metadata, and the
+ *      version is checked: a disk newer than PFS_VERSION is refused and
+ *      left untouched, never "repaired" or formatted.
+ * A version-1 disk mounts and is migrated forward by its next commit (the
+ * VFS commits right after mounting one). */
+#define PFS_VERSION 2u
+#define PFS_VERSION_MIN 1u
 #define PFS_BLOCK 4096u
 #define PFS_MAX_ENTRIES 512
 #define PFS_MAX_PATH 255
@@ -33,6 +42,7 @@ enum pfs_err {
     PFS_E_TOOMANY = -4,
     PFS_E_SMALL = -5,
     PFS_E_NOMEM = -6,
+    PFS_E_VERSION = -7, /* written by a newer Aurora: not mounted, not touched */
 };
 
 struct pfs_blockdev {
@@ -71,6 +81,7 @@ struct pfs {
     uint8_t *committed;    /* 1 bit per block: referenced by the committed state */
     uint8_t *pending;      /* scratch bitmap for the state being built */
     uint8_t *buf;          /* one block */
+    uint32_t disk_version; /* format version found at mount (commits write PFS_VERSION) */
     struct pfs_stats stats;
 };
 

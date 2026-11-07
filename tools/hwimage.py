@@ -25,9 +25,9 @@ def limine_conf(cmdline="", autorun=False, kernel="boot():/boot/aurora/kernel.el
     return ("\n".join(lines) + "\n").encode()
 
 
-def build(out: Path, variant="test", cmdline="", autorun_script=None, bios=False):
+def build(out: Path, variant="test", cmdline="", autorun_script=None, bios=False, vdir=None):
     lim = fetch_deps.LIMINE_DIR
-    vdir = env.BUILD / variant
+    vdir = Path(vdir) if vdir else env.BUILD / variant  # 1.0e: another build tree (upgrade_test.py)
     files = {
         "EFI/BOOT/BOOTX64.EFI": (lim / "BOOTX64.EFI").read_bytes(),
         "boot/limine/limine.conf": limine_conf(cmdline, autorun_script is not None),

@@ -35,6 +35,9 @@ import sounds  # noqa: E402
 ROOT = env.ROOT
 BUILD = env.BUILD
 VERSION = "0.8.0"
+# 1.0e: tools/upgrade_test.py builds a second system ("version B") into its
+# own AURORA_BUILD_DIR with a tag appended to the version string.
+VERSION += os.environ.get("AURORA_VERSION_TAG", "")
 
 VARIANTS = {
     "release": [],
@@ -80,6 +83,7 @@ HOST_TEST_SOURCES = [
     "kernel/drivers/acpi_tables.c",
     "kernel/fs/gpt.c",
     "kernel/fs/fat32.c",
+    "kernel/fs/espboot.c",
     "kernel/drivers/hid_parse.c",
 ]
 
@@ -232,7 +236,8 @@ def build_user(variant: str) -> dict:
 # 0.8: user programs that share portable kernel modules (built in
 # AURORA_HOST mode against newlib).
 USER_SHARED = {
-    "install": ["kernel/fs/gpt.c", "kernel/fs/fat32.c"],
+    "install": ["kernel/fs/gpt.c", "kernel/fs/fat32.c", "kernel/fs/espboot.c", "kernel/lib/format.c",
+                "kernel/lib/string.c"],
 }
 
 
@@ -241,7 +246,7 @@ USER_SHARED = {
 # AURORA_HOST mode against newlib) and the generated bitmap fonts.
 GUI_SHARED = ["kernel/graphics/rect.c", "kernel/graphics/surface.c", "kernel/lib/format.c", "kernel/fs/path.c",
               "kernel/lib/string.c"]
-GUI_APPS = ["terminal", "notes", "files", "settings", "welcome"]
+GUI_APPS = ["terminal", "notes", "files", "settings", "welcome", "greeter"]  # greeter: 1.0f developer-guide example
 
 
 def build_gui(variant: str, cc, base_flags, udir: Path, force: bool) -> dict:
@@ -392,6 +397,11 @@ def cmd_test(args):
         if r.returncode != 0:
             print(f"FAIL {t.stem} (exit {r.returncode})")
             failed += 1
+    # 1.0f: docs/syscalls.md is generated from the ABI header; stale = failure.
+    tests.append("syscall-reference")
+    if subprocess.run([sys.executable, str(ROOT / "tools/gen_syscall_ref.py"), "--check"]).returncode != 0:
+        print("FAIL syscall-reference")
+        failed += 1
     print(f"host tests: {len(tests) - failed}/{len(tests)} passed")
     sys.exit(1 if failed else 0)
 
@@ -518,7 +528,7 @@ def cmd_dist(args):
     print(f"wrote {rel(out)} ({out.stat().st_size // 1024} KiB)")
 
 
-HELP = """Aurora OS 0.1 - make targets
+HELP = """Aurora OS - make targets
   make              build the bootable release image (build/aurora.img)
   make run          interactive QEMU (UEFI/OVMF); MEM=512M changes guest RAM
   make run-bios     interactive QEMU with SeaBIOS

@@ -76,13 +76,27 @@ fine time only when invariant), CMOS RTC (UTC). The PIT/LAPIC remain the
 tick source (D-0.8-9). Display: the GOP/Limine framebuffer as before; no
 native GPU driver (deferred by the roadmap).
 
-## Installer (`user/bin/install.c`, `kernel/fs/fat32.c`)
+## Installer (`user/bin/install.c`, `kernel/fs/fat32.c`, `kernel/fs/espboot.c`)
 
 `install --list`, `install --yes DISK`: GPT, 64 MiB FAT32 ESP with Limine,
 `limine.conf`, kernel and initramfs, and an Aurora partition that the kernel
 formats on first boot; files are read back and compared (D-0.8-6). Only
 root can write raw disks. It refuses the boot disk, partitions, read-only
 and small disks. It was run only on QEMU disk images.
+
+1.0e: on a disk that already holds Aurora, `install --yes DISK`
+**upgrades** instead: only the ESP is written; the running system becomes
+generation N+1 (`/boot/aurora/kernel-<N+1>.elf`, `initramfs-<N+1>.img`) and
+boot-menu entry 1, the previous entry 1 stays as entry 2
+("Aurora OS <version> (previous)"), older generations are deleted, and the
+Aurora partition (`/home`) is not written. The writes are ordered so that a
+power cut at any point leaves a bootable entry; re-running the command
+finishes an interrupted upgrade (D-1.0-50, D-1.0-51). `install --status
+DISK` prints the menu's entries; `install --yes --erase DISK` forces a
+fresh install. Installs made by 0.8 (fixed names `kernel.elf`,
+`initramfs.img`) are upgraded too; their files become entry 2 and are
+removed by the upgrade after that. Tests: host `espboot`,
+`tools/upgrade_test.py`.
 
 ## Diagnostics
 

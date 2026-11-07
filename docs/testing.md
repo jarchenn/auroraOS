@@ -21,8 +21,10 @@ compiler supports them (llvm-mingw on Windows does).
 | acpi | 62 | RSDP/RSDT/XSDT/FADT/MADT/HPET parsing from synthetic tables: checksums, absurd lengths, zero-length and overlong MADT entries, CPU limit, ISO lookup, BIOS-area scan, damaged `\_S5` |
 | elf | 30 | every ELF validation error: truncation, class, type, machine, phdr bounds, segment range, overlap, W+X, entry, size |
 | net | 122 | IPv4/UDP/TCP/ICMP checksums and parsing, truncated and bad-length packets, DNS query building and answer parsing (compression, loops, CNAME, NXDOMAIN), DHCP options |
-| pfs | 61 | format/mount/commit, a simulated power loss after every block write of a commit, torn superblocks, corrupt catalogs, refusing foreign disks, space limits |
+| pfs | 89 | format/mount/commit, a simulated power loss after every block write of a commit, torn superblocks, corrupt catalogs, refusing foreign disks, space limits; 1.0e: format versions (a hand-built 0.3-era disk and a 0.6-era disk mount as version 1 and commit as 2; a newer version in either slot is refused with no write) |
 | vfs_disk | 89 | the VFS on PFS: create/write/remove/rename persisted across remount, busy and non-empty errors |
+| espboot | 3628 | 1.0e: boot-menu parse/render (incl. the 0.8 menu, damaged and foreign menus), fresh install, three upgrades in a row (two generations kept, no lost clusters), upgrade from the 0.8 layout, refusal without a menu or with missing files, atomic replace with a cut after every write, and a full upgrade with a power cut after **every** sector write (230 cut points): the ESP mounts, every menu entry's files are complete and of the version it names, a re-run finishes without lost clusters |
+| syscall-reference | - | 1.0f: `tools/gen_syscall_ref.py --check`: `docs/syscalls.md` matches the ABI header, the dispatcher and the libc |
 
 Final run: **10/10 suites, 7297 checks, 0 failures** (ASan+UBSan on).
 
@@ -149,6 +151,28 @@ system are driven through the desktop.
 `AURORA_TEST_NIC=e1000e` runs any suite on the e1000e model;
 `AURORA_OVMF=qemu` uses QEMU's bundled firmware instead of the pinned one.
 Results: `build/test-results/hardware.json`.
+
+## 10. Upgrade and rollback (1.0e): `python tools/upgrade_test.py`
+
+Emulator results (OVMF, NVMe, USB sticks). Version A is the `test` build;
+version B is the same tree built into `build/upgrade-b` with the version
+tag `+upgrade-b` (D-1.0-54). User files are checked on the host with an
+independent PFS reader (path, type, mode, owner, mtime, content of every
+entry) and the Aurora partition's CRC; the ESP with an independent FAT32
+reader.
+
+| Scenario | What it checks |
+|---|---|
+| pfs-v1-migration | a format-1 PFS disk (0.3-era catalog, written by the harness) boots, is migrated to format 2 (`@@PFS ... migrated_from=1`), contents identical; the next boot does not migrate again |
+| upgrade-and-rollback | A installed from its live stick; files written in the Terminal (text, `chmod 600`, a 40000-byte binary from Lua, a copied program) and read back after a reboot; B's live stick runs `install --yes nvme0`: upgrade to generation 2, the Aurora partition byte-identical, the ESP holds B as entry 1 and A as entry 2 (bytes compared with both builds); B boots (`uname -a`), files identical, B writes one; `default_entry: 2` boots A with every file; Down + Enter in the boot menu boots A too |
+| upgrade-power-cuts | 10 cut points: `install --stop-after=N` for each step 1-5, and QEMU killed 0-300 ms after the clean step and 100 ms after the kernel step (landing inside the kernel and initramfs writes). After each: every menu entry's kernel is complete, the Aurora partition unchanged, the disk boots (A before the commit, B after), /home identical; then a re-run of the upgrade finishes (stale files and orphan clusters cleaned) |
+
+## 11. The documentation, executed (1.0f): `python tools/guide_test.py`
+
+| Scenario | What it checks |
+|---|---|
+| user-guide-walkthrough | `docs/user-guide.md` sections 2, 5 and 6 on the `tools/vm.py` machine: live stick, Welcome, Ctrl+1, `install --list`, `install --yes nvme0`, `poweroff`; the NVMe boot formats `/home`; Notes Ctrl+S / Ctrl+A / name / Enter; Files; Settings; `cat`, a pipeline into a file, `ls`, `uname -a`, `df`, `sh` with quotes; the note survives a power cycle |
+| toolkit-example | the developer guide's Greeter app: started from the Terminal; Enter, Tab+Enter and a mouse click greet; Tab+Space resets; Esc exits with status 0 |
 
 ## Manual checks
 
