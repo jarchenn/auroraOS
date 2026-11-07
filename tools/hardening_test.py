@@ -153,6 +153,15 @@ def t_getrandom_unseed(d):
             f"after: 1000/1000 non-blocking calls succeeded in {after_ms} ms")
 
 
+def t_close_while_blocked(d):
+    """Regression for fuzzer finding F-0.9-1 (use-after-free in local_recv)."""
+    term_focus(d)
+    m = run_cmd(d, "hardentest closeblock", r"@@CLOSE_WHILE_BLOCKED rounds=(\d+) eof=(\d+)", timeout=60)
+    if m.group(2) != m.group(1):
+        raise GuestError(f"blocked reader did not see EOF every round: {m.group(0)}")
+    return f"{m.group(1)}/{m.group(1)} rounds: fd closed under a blocked reader, no fault, reader saw EOF"
+
+
 def t_wx(d):
     term_focus(d)
     m = run_cmd(d, "hardentest wx", r"@@WX wx=(\d)\(([^)]+)\) jit=(\d)\(([^)]+)\) mprotect_wx=(\d)\(([^)]+)\)")
@@ -203,6 +212,7 @@ SCENARIOS = [
     ("getrandom-fills", t_getrandom),
     ("w-xor-x", t_wx),
     ("getrandom-blocks-until-seeded", t_getrandom_unseed),
+    ("regress-F-0.9-1-close-while-blocked", t_close_while_blocked),
     ("forkbomb-limited", t_forkbomb),
     ("oom-no-panic", t_oom),
 ]

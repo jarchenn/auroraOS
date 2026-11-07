@@ -259,7 +259,7 @@ replaced the fixed 0x400000 load address).
 |---|---|---|---|
 | 1 | Self-tests fault as expected: executing a data page, the kernel writing its own text, the kernel touching user memory outside the copy helpers, a kernel stack overflow hitting its guard page | implemented+tested | `make hardening` `harden-selftests` (15/15, incl. these four; the stack overflow lands in the task's guard page). Also NX stack/heap, rodata write, SMEP, canary, heap overflow/UAF/double-free, UBSan |
 | 2 | Two runs of one program get different stack, heap and mmap bases | implemented+tested | `make hardening` `aslr-differs` (stack, heap, mmap and code bases all differ; PIE) |
-| 3 | Syscall fuzzer: 24 hours at `-smp 4` with no panic/hang/sanitizer report, or every finding fixed with a reproducer | **partial** | 1-hour run (below), 0 kernel crashes after fixing F-0.9-1. The 24-hour criterion is **not yet met**; command: `make syscall-fuzz SECONDS=86400` (or `python tools/syscall_fuzz.py --smp 4 --seconds 86400`) |
+| 3 | Syscall fuzzer: 24 hours at `-smp 4` with no panic/hang/sanitizer report, or every finding fixed with a reproducer | **partial** | 62-minute run at `-smp 4` (40.4 M calls, 0 panics, 0 UBSan, 0 lockdep, 0 stuck workers) after fixing F-0.9-1. The 24-hour criterion is **not yet met**; command: `make syscall-fuzz SECONDS=86400` (or `python tools/syscall_fuzz.py --smp 4 --seconds 86400`) |
 | 4 | Each parser fuzzer runs with no new crashes | implemented+tested | `make fuzz` replays the repo corpus clean; `make fuzz-run` fuzzes. One finding (font OOB) fixed and added as a regression seed |
 | 5 | Power-loss harness: 1,000 random cut points, all passing the three checks | implemented+tested | `make crashcheck`: 1,000/1,000 (virtio-blk; NVMe pending 0.8, D-0.9-12) |
 | 6 | `getrandom` blocks before seeding and never after | implemented+tested | `make hardening` `getrandom-blocks-until-seeded`: after the seed is forgotten (test op, CPU/virtio sources distrusted) a non-blocking call gets EAGAIN, a blocking call waited 30.5 s (-smp 1) / 13.6 s (-smp 4) for interrupt entropy, then 1000/1000 non-blocking calls succeed; at boot the pool is seeded at ~60-240 ms (RDSEED, jitter, virtio-rng), before init starts |
@@ -292,7 +292,30 @@ holds.
 
 ### Syscall fuzzer
 
-SYSCALL_FUZZ_RESULTS
+Final run (on the last fuzzer revision): `python tools/syscall_fuzz.py --smp 4
+--threads 4 --seconds 3720`, fuzz kernel (test build + trace-pc coverage on
+the system-call surface), `init` running `sysfuzz` with 4 worker threads.
+
+| Measure | Value |
+|---|---|
+| Wall-clock duration of the QEMU run | 3,734.5 s (62.2 min), incl. ~2 min boot |
+| Guest fuzzing time (guest clock; TCG runs slower than wall time) | 2,311 s |
+| System calls executed | 40,421,526 |
+| Distinct instrumented kernel basic blocks reached | 1,391 (growth flattened after ~20 min) |
+| Kernel panics / lock-validator reports / UBSan reports | 0 / 0 / 0 |
+| Workers stuck >10 s | 0 |
+
+Earlier runs, for the record: a first 1-hour run (3,618.8 s wall) stopped
+making progress after ~25 guest-seconds because all four workers ended up
+blocked in legitimately blocking calls (not a kernel hang; fixed in the
+fuzzer); a second 1-hour run (3,734.6 s wall, 4.5 M calls, 0 crashes)
+reported an inflated coverage figure because random large reads into the
+scratch buffer overwrote the fuzzer's own coverage buffer (fixed with guard
+pages). Short runs before those found F-0.9-1 below.
+
+**The 24-hour criterion is not yet met.** Command for the acceptance run:
+`make syscall-fuzz SECONDS=86400` (or `python tools/syscall_fuzz.py --smp 4
+--threads 4 --seconds 86400`).
 
 Found and fixed one kernel crash, **F-0.9-1**: a use-after-free in
 `local_recv` on a blocking local socket when another thread closes the fd

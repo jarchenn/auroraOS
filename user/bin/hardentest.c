@@ -19,6 +19,7 @@
 #include <unistd.h>
 #include <sys/mman.h>
 #include <sys/wait.h>
+#include <pthread.h>
 #include <aurora.h>
 #include <aurora_abi.h>
 #include <aurora09.h>
@@ -98,6 +99,42 @@ static void p_getrandom_unseed(void)
                       "after_1000_ms=%llu",
                       nb, nb == -EAGAIN ? "EAGAIN" : "ok", b, (unsigned long long)waited, fails,
                       (unsigned long long)after);
+}
+
+/* Regression for F-0.9-1 (syscall fuzzer): a thread blocked in read() on a
+ * local socket while another thread closes that descriptor. Before the fix
+ * the kernel freed the socket end under the sleeping reader (use-after-free,
+ * a GP fault with the heap poison). Now the read holds a reference: it stays
+ * blocked until the peer closes, then returns 0 (EOF). Repeated 20 times. */
+static int uaf_fds[2];
+static volatile long uaf_read_result;
+
+static void *uaf_reader(void *arg)
+{
+    (void)arg;
+    char c;
+    uaf_read_result = read(uaf_fds[0], &c, 1);
+    return NULL;
+}
+
+static void p_close_while_blocked(void)
+{
+    int ok = 0;
+    for (int round = 0; round < 20; round++) {
+        if (aurora_socketpair(uaf_fds, 0) != 0)
+            break;
+        uaf_read_result = -100;
+        pthread_t t;
+        pthread_create(&t, NULL, uaf_reader, NULL);
+        usleep(50000);          /* let the reader block */
+        close(uaf_fds[0]);      /* close the descriptor it is blocked on */
+        usleep(20000);
+        close(uaf_fds[1]);      /* peer closes: the reader must see EOF */
+        pthread_join(t, NULL);
+        if (uaf_read_result == 0)
+            ok++;
+    }
+    aurora_test_event("CLOSE_WHILE_BLOCKED rounds=20 eof=%d", ok);
 }
 
 static void p_wx(void)
@@ -189,6 +226,8 @@ int main(int argc, char **argv)
         p_aslr();
     else if (!strcmp(cmd, "getrandom"))
         p_getrandom();
+    else if (!strcmp(cmd, "closeblock"))
+        p_close_while_blocked();
     else if (!strcmp(cmd, "unseed"))
         p_getrandom_unseed();
     else if (!strcmp(cmd, "wx"))
