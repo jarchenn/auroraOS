@@ -182,7 +182,15 @@ def resize_steps(d):
     time.sleep(0.6)
     empty = shot(d, "resize-empty")
     open_notes_fresh(d)
+    since = d.g.mark()
     d.g.type_text("Resize me.\nLine two.")
+    # 1.0: wait until the server has seen the last key (both '.'): under host
+    # load the keys can still be queued when the first resize starts, and
+    # the golden image would then miss the final character.
+    deadline = time.time() + 30
+    while d.g.serial()[since:].count("@@KEY key=1 ascii=46 ") < 2 and time.time() < deadline:
+        time.sleep(0.1)
+    time.sleep(0.5)
     results = []
     for (cw, ch) in ((200, 150), (1600, 1000), (640, 400)):
         w = window(d, "Notes")
