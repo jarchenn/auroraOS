@@ -52,6 +52,8 @@ static void fmark(const char *fmt, ...)
 }
 #define aurora_test_event fmark
 
+int pipe2(int fds[2], int flags); /* libc layer (not declared by newlib) */
+
 #define COV_CAP 4096
 #define SCRATCH 8192
 #define POOL 32
@@ -68,7 +70,7 @@ static uintptr_t g_sandbox;
 static size_t g_sandbox_size;
 
 /* Coverage seen across all workers (bitset over a hash of the PC). */
-#define COVMAP (1u << 16)
+#define COVMAP (1u << 20)
 static uint8_t covmap[COVMAP / 8];
 static pthread_mutex_t cov_lock = PTHREAD_MUTEX_INITIALIZER;
 
@@ -112,6 +114,10 @@ struct worker {
     /* corpus of argument tuples that reached new coverage */
     struct { long nr; long a[ARGS]; } corpus[CORPUS];
     int ncorp;
+    /* published for the stall detector in main */
+    volatile long cur_nr;
+    volatile long cur_a[ARGS];
+    volatile uint64_t beats;
 };
 
 static uint64_t xr(uint64_t *s)
@@ -158,6 +164,30 @@ static void sanitize_mem(struct worker *w, long nr, long a[ARGS])
     }
 }
 
+/* Keeps a worker from parking forever in a legitimately blocking call (a
+ * blocked worker is not a kernel hang, it just stops fuzzing): every
+ * descriptor the fuzzer creates is non-blocking, message calls do not wait,
+ * and network timeouts are clamped to a few milliseconds. */
+static void sanitize_block(long nr, long a[ARGS])
+{
+    switch (nr) {
+    case SYS_OPEN: a[1] |= AURORA_O_NONBLOCK; break;
+    case SYS_PIPE2: case SYS_SOCKETPAIR: a[1] |= AURORA_O_NONBLOCK; break;
+    case SYS_LOCAL_LISTEN: a[2] |= AURORA_O_NONBLOCK; break;
+    case SYS_LOCAL_CONNECT: case SYS_ACCEPT: case SYS_SHM_CREATE: a[1] |= AURORA_O_NONBLOCK; break;
+    case SYS_CONNECT: a[3] = a[3] & 31; break;      /* timeout_ms */
+    case SYS_RECV: a[3] = a[3] & 31; break;
+    case SYS_RECVFROM: a[4] = a[4] & 31; break;
+    case SYS_RESOLVE: a[2] = a[2] & 31; break;
+    case SYS_PING: a[2] = a[2] & 31; break;
+    case SYS_FCNTL:
+        if (a[1] == AURORA_F_SETFL)
+            a[2] |= AURORA_O_NONBLOCK; /* never make a descriptor blocking again */
+        break;
+    default: break;
+    }
+}
+
 static long do_syscall(long nr, long a, long b, long c, long d, long e, long f)
 {
     long r;
@@ -177,7 +207,7 @@ static int fold_cov(const uint64_t *cov, long n)
     int added = 0;
     pthread_mutex_lock(&cov_lock);
     for (long i = 0; i < n; i++) {
-        uint32_t h = (uint32_t)((cov[i] * 0x9E3779B97F4A7C15ull) >> 48) & (COVMAP - 1);
+        uint32_t h = (uint32_t)((cov[i] * 0x9E3779B97F4A7C15ull) >> 44) & (COVMAP - 1);
         if (!(covmap[h / 8] & (1u << (h % 8)))) {
             covmap[h / 8] |= (uint8_t)(1u << (h % 8));
             added++;
@@ -204,17 +234,17 @@ static void *worker_main(void *arg)
     /* Live descriptors for fd arguments. Never 0/1/2: the fuzzer must not
      * write to the serial console (it would corrupt the marker channel and
      * could leak the kcov buffer's kernel pointers). */
-    long fd = open("/dev/null", 2, 0);
+    long fd = open("/dev/null", O_RDWR | O_NONBLOCK, 0);
     if (fd >= 0)
         w->fds[w->nfds++] = fd;
-    fd = open("/system/bin/sh", 0, 0);
+    fd = open("/system/bin/sh", O_RDONLY | O_NONBLOCK, 0);
     if (fd >= 0)
         w->fds[w->nfds++] = fd;
-    fd = open("/home", 0, 0); /* a directory */
+    fd = open("/home", O_RDONLY | O_NONBLOCK, 0); /* a directory */
     if (fd >= 0)
         w->fds[w->nfds++] = fd;
     int pfd[2];
-    if (pipe(pfd) == 0) {
+    if (pipe2(pfd, O_NONBLOCK) == 0) {
         w->fds[w->nfds++] = pfd[0];
         w->fds[w->nfds++] = pfd[1];
     }
@@ -236,7 +266,12 @@ static void *worker_main(void *arg)
                 a[k] = rand_arg(w);
         }
         sanitize_mem(w, nr, a);
+        sanitize_block(nr, a);
         /* Collect coverage for this one call. */
+        w->cur_nr = nr;
+        for (int k = 0; k < ARGS; k++)
+            w->cur_a[k] = a[k];
+        w->beats++;
         aurora_kcov(AURORA_KCOV_ENABLE, COV_CAP, NULL);
         do_syscall(nr, a[0], a[1], a[2], a[3], a[4], a[5]);
         long n = aurora_kcov(AURORA_KCOV_READ, COV_CAP, w->cov);
@@ -296,6 +331,16 @@ int main(int argc, char **argv)
     sigset_t all;
     sigfillset(&all);
     sigprocmask(SIG_BLOCK, &all, NULL);
+    /* fd 0 is the console: a random read(0) would block forever. Make the
+     * console description non-blocking too (dups of fd 1/2 share it). */
+    int devnull = open("/dev/null", O_RDWR);
+    if (devnull >= 0) {
+        dup2(devnull, 0);
+        if (devnull != 0)
+            close(devnull);
+    }
+    fcntl(1, F_SETFL, fcntl(1, F_GETFL) | O_NONBLOCK);
+    fcntl(2, F_SETFL, fcntl(2, F_GETFL) | O_NONBLOCK);
     if (aurora_kcov(AURORA_KCOV_AVAILABLE, 0, NULL) <= 0) {
         aurora_test_event("FUZZ_NOCOV coverage unavailable (build the fuzz variant)");
         return 1;
@@ -328,9 +373,28 @@ int main(int argc, char **argv)
             for (size_t b = 0; b < sizeof covmap; b++)
                 for (int k = 0; k < 8; k++)
                     cov += (covmap[b] >> k) & 1;
+            uint64_t beats = 0;
+            for (int i = 0; i < threads; i++)
+                beats += workers[i].beats;
             aurora_test_event("FUZZ_PROGRESS t=%llu iters=%llu coverage=%u corpus_new=%llu findings=%llu",
-                              (unsigned long long)((aurora_uptime_ms() - start) / 1000), (unsigned long long)it, cov,
-                              (unsigned long long)nw, (unsigned long long)fd);
+                              (unsigned long long)((aurora_uptime_ms() - start) / 1000),
+                              (unsigned long long)(beats > it ? beats : it), cov, (unsigned long long)nw,
+                              (unsigned long long)fd);
+            /* Stall detector: a worker whose beat counter did not move for
+             * 10 s is reported with the call it is stuck in. */
+            static uint64_t lastbeat[8], stuck_for[8];
+            for (int i = 0; i < threads; i++) {
+                if (workers[i].beats == lastbeat[i]) {
+                    if (++stuck_for[i] == 10)
+                        aurora_test_event("FUZZ_STUCK worker=%d nr=%ld a0=%lx a1=%lx a2=%lx a3=%lx", i,
+                                          workers[i].cur_nr, (unsigned long)workers[i].cur_a[0],
+                                          (unsigned long)workers[i].cur_a[1], (unsigned long)workers[i].cur_a[2],
+                                          (unsigned long)workers[i].cur_a[3]);
+                } else {
+                    stuck_for[i] = 0;
+                }
+                lastbeat[i] = workers[i].beats;
+            }
         }
         usleep(100000);
     }
