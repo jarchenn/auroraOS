@@ -18,7 +18,9 @@
  *   u8 type, u8 flags, u16 path_len, u32 size, u32 start, u32 crc, path bytes,
  *   and when flags & 1 (written by 0.6 and later) ENTRY_META bytes of metadata.
  * Catalogs without the flag (0.3-0.5) load with default metadata and gain
- * it on the next commit. The superblock version stays 1. */
+ * it on the next commit. 1.0e: the superblock version is the format
+ * version (PFS_VERSION, see fs/pfs.h); commits write 2, mount accepts 1..2
+ * and refuses anything newer without writing. */
 
 static void put32(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24); }
 static void put64(uint8_t *p, uint64_t v) { put32(p, (uint32_t)v); put32(p + 4, (uint32_t)(v >> 32)); }
@@ -38,6 +40,7 @@ const char *pfs_strerror(int err)
     case PFS_E_TOOMANY: return "too many files";
     case PFS_E_SMALL: return "disk too small";
     case PFS_E_NOMEM: return "out of memory";
+    case PFS_E_VERSION: return "written by a newer Aurora (format version unknown)";
     default: return "unknown error";
     }
 }
@@ -96,7 +99,7 @@ static void encode_sb(struct pfs *fs, uint8_t *b, uint64_t gen, uint32_t cs, uin
 {
     memset(b, 0, PFS_BLOCK);
     memcpy(b, SB_MAGIC, 8);
-    put32(b + 8, 1);
+    put32(b + 8, PFS_VERSION);
     put32(b + 12, PFS_BLOCK);
     put64(b + 16, gen);
     put64(b + 24, fs->nblocks);
@@ -110,6 +113,8 @@ static void encode_sb(struct pfs *fs, uint8_t *b, uint64_t gen, uint32_t cs, uin
 
 struct sb {
     bool valid;
+    bool newer; /* intact superblock of a format version above PFS_VERSION */
+    uint32_t version;
     uint64_t gen;
     uint32_t cat_start, cat_blocks, cat_bytes, cat_crc, count;
 };
@@ -118,9 +123,14 @@ static struct sb decode_sb(struct pfs *fs, const uint8_t *b)
 {
     struct sb s;
     memset(&s, 0, sizeof s);
-    if (memcmp(b, SB_MAGIC, 8) || get32(b + 8) != 1 || get32(b + 12) != PFS_BLOCK)
+    if (memcmp(b, SB_MAGIC, 8) || crc32(b, 60) != get32(b + 60))
         return s;
-    if (crc32(b, 60) != get32(b + 60))
+    s.version = get32(b + 8);
+    if (s.version > PFS_VERSION) {
+        s.newer = true;
+        return s;
+    }
+    if (s.version < PFS_VERSION_MIN || get32(b + 12) != PFS_BLOCK)
         return s;
     s.gen = get64(b + 16);
     s.cat_start = get32(b + 32);
@@ -222,6 +232,7 @@ int pfs_commit(struct pfs *fs, struct pfs_entry *e, size_t n)
     }
     if (r == PFS_OK) {
         fs->generation++;
+        fs->disk_version = PFS_VERSION;
         fs->slot = slot;
         memcpy(fs->committed, fs->pending, mapbytes);
         for (size_t i = 0; i < n; i++) {
@@ -286,6 +297,12 @@ int pfs_mount(struct pfs *fs, struct pfs_blockdev *dev, pfs_emit_fn emit, void *
         }
         any_magic |= memcmp(fs->buf, SB_MAGIC, 8) == 0;
         s[i] = decode_sb(fs, fs->buf);
+    }
+    /* A newer Aurora wrote this disk: falling back to an older slot would
+     * let the next commit overwrite its state. Leave it alone. */
+    if (s[0].newer || s[1].newer) {
+        pfs_unmount(fs);
+        return PFS_E_VERSION;
     }
     /* Try the newest valid superblock first, then the other one. */
     int order[2] = { 0, 1 };
@@ -394,6 +411,7 @@ int pfs_mount(struct pfs *fs, struct pfs_blockdev *dev, pfs_emit_fn emit, void *
         if (r != PFS_OK)
             continue;
         fs->generation = b->gen;
+        fs->disk_version = b->version;
         fs->slot = order[k];
         fs->stats.mounts++;
         fs->stats.generation = fs->generation;

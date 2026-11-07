@@ -31,7 +31,7 @@ static int wr(void *ctx, uint64_t lba, uint32_t n, const void *buf)
     return 0;
 }
 
-static struct fat_dev dev = { NULL, SECTORS, rd, wr };
+static struct fat_dev dev = { NULL, SECTORS, rd, wr, NULL };
 
 static uint32_t count_free(struct fat32 *fs)
 {
@@ -73,7 +73,7 @@ TEST(format_and_mount)
     /* the two FAT copies agree */
     CHECK(!memcmp(img + (uint64_t)fs.reserved * 512, img + (uint64_t)(fs.reserved + fs.fat_sectors) * 512,
                   (size_t)fs.fat_sectors * 512));
-    struct fat_dev tiny = { NULL, 20000, rd, wr };
+    struct fat_dev tiny = { NULL, 20000, rd, wr, NULL };
     CHECK_EQ(fat32_format(&tiny, "X", 1, 0), FAT_E_SMALL);
 }
 

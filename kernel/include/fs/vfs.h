@@ -132,6 +132,10 @@ uint32_t vfs_generation(void); /* increments on every mutation */
 struct pfs_blockdev;
 int vfs_attach_persistent(struct pfs_blockdev *dev, bool *formatted);
 bool vfs_home_persistent(void);
+/* 1.0e: the PFS format version the disk had before attach migrated it to
+ * PFS_VERSION (0 if no migration happened), and the version now on disk. */
+uint32_t vfs_home_migrated_from(void);
+uint32_t vfs_home_disk_version(void);
 struct vfs_storage {
     bool persistent;
     uint64_t generation, commits, blocks_written;

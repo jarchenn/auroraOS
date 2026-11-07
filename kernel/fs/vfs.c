@@ -19,6 +19,7 @@ static struct open_file files[VFS_MAX_OPEN];
 static uint32_t generation;
 static struct pfs pfs;
 static bool persistent;
+static uint32_t migrated_from; /* 1.0e: PFS version before the attach-time migration */
 static int last_commit_error;
 static struct vfs_node *tmp;
 static uint32_t next_ino = 1;
@@ -170,6 +171,8 @@ static bool in_persistent_home(const struct vfs_node *n)
 static int persist(const struct vfs_node *n) { return in_persistent_home(n) ? commit_home() : VFS_OK; }
 
 bool vfs_home_persistent(void) { return persistent; }
+uint32_t vfs_home_migrated_from(void) { return migrated_from; }
+uint32_t vfs_home_disk_version(void) { return persistent ? pfs.disk_version : 0; }
 
 void vfs_storage(struct vfs_storage *out)
 {
@@ -899,6 +902,15 @@ int vfs_attach_persistent(struct pfs_blockdev *dev, bool *formatted_out)
     } else {
         drop_tree(seed);
         r = VFS_OK;
+        /* 1.0e: an older format version is rewritten at once, so the disk
+         * carries the current version from the first boot on. */
+        migrated_from = 0;
+        if (pfs.disk_version < PFS_VERSION) {
+            uint32_t was = pfs.disk_version;
+            r = commit_home(); /* file extents are kept; catalog + superblock are new */
+            if (r == VFS_OK)
+                migrated_from = was;
+        }
     }
     if (formatted_out)
         *formatted_out = formatted;

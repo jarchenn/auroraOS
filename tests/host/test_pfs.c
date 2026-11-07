@@ -268,9 +268,127 @@ TEST(space_limits)
     CHECK_EQ(pfs_mount(&fs, &tiny, NULL, NULL, NULL), PFS_E_SMALL);
 }
 
+static void put32le(uint8_t *p, uint32_t v)
+{
+    for (int i = 0; i < 4; i++)
+        p[i] = (uint8_t)(v >> (8 * i));
+}
+
+/* Rewrites the superblock in `slot` with another version and a valid CRC. */
+static void set_sb_version(struct memdev *m, int slot, uint32_t version)
+{
+    put32le(m->blocks[slot] + 8, version);
+    put32le(m->blocks[slot] + 60, crc32(m->blocks[slot], 60));
+}
+
+static uint32_t sb_version(const struct memdev *m, int slot)
+{
+    const uint8_t *p = m->blocks[slot] + 8;
+    return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
+}
+
+/* 1.0e format versioning: v1 disks (0.3-0.8) mount and migrate forward;
+ * a disk from a newer format is refused without a single write. */
+TEST(format_versions)
+{
+    struct pfs fs;
+    bool formatted;
+    struct pfs_blockdev d = mkdev(&dev_a);
+
+    /* A 0.3-era disk built by hand: superblock v1, catalog without the
+     * metadata flag. */
+    memset(&dev_a, 0, sizeof dev_a);
+    dev_a.fail_after = -1;
+    const char *text = "written by Aurora 0.3";
+    uint8_t *cat = dev_a.blocks[2];
+    put32le(cat, 0x4C544143u);
+    put32le(cat + 4, 2);
+    size_t off = 8;
+    cat[off] = 2, cat[off + 1] = 0, cat[off + 2] = 4, cat[off + 3] = 0;
+    memcpy(cat + off + 16, "docs", 4);
+    off += 16 + 4;
+    cat[off] = 1, cat[off + 1] = 0, cat[off + 2] = 12, cat[off + 3] = 0;
+    put32le(cat + off + 4, (uint32_t)strlen(text));
+    put32le(cat + off + 8, 3);
+    put32le(cat + off + 12, crc32(text, strlen(text)));
+    memcpy(cat + off + 16, "docs/old.txt", 12);
+    off += 16 + 12;
+    memcpy(dev_a.blocks[3], text, strlen(text));
+    uint8_t *sb = dev_a.blocks[0];
+    memcpy(sb, "AURPFS01", 8);
+    put32le(sb + 8, 1);
+    put32le(sb + 12, PFS_BLOCK);
+    put32le(sb + 16, 3); /* generation */
+    put32le(sb + 24, NB);
+    put32le(sb + 32, 2);
+    put32le(sb + 36, 1);
+    put32le(sb + 40, (uint32_t)off);
+    put32le(sb + 44, crc32(cat, off));
+    put32le(sb + 48, 2);
+    put32le(sb + 60, crc32(sb, 60));
+    struct seen s = { 0 };
+    CHECK_EQ(pfs_mount(&fs, &d, collect, &s, &formatted), PFS_OK);
+    CHECK(!formatted);
+    CHECK_EQ(fs.disk_version, 1);
+    CHECK_EQ(s.n, 2);
+    int i = find(&s, "docs/old.txt");
+    CHECK(i >= 0 && s.crc[i] == crc32(text, strlen(text)));
+    /* The next commit writes the current version (into slot 1). */
+    struct pfs_entry e[2] = { ent("docs", 2, NULL), ent("docs/old.txt", 1, text) };
+    e[1].dirty = false, e[1].start = 3, e[1].nblocks = 1, e[1].crc = crc32(text, strlen(text));
+    CHECK_EQ(pfs_commit(&fs, e, 2), PFS_OK);
+    CHECK_EQ(fs.disk_version, PFS_VERSION);
+    CHECK_EQ(sb_version(&dev_a, 1), PFS_VERSION);
+    CHECK_EQ(e[1].start, 3); /* the clean file kept its extent */
+    pfs_unmount(&fs);
+    memset(&s, 0, sizeof s);
+    CHECK_EQ(pfs_mount(&fs, &d, collect, &s, &formatted), PFS_OK);
+    CHECK_EQ(fs.disk_version, PFS_VERSION);
+    CHECK_EQ(fs.generation, 4);
+    i = find(&s, "docs/old.txt");
+    CHECK(i >= 0 && s.crc[i] == crc32(text, strlen(text)));
+    pfs_unmount(&fs);
+
+    /* A 0.6-0.8 disk: metadata in the catalog, superblock still v1. */
+    memset(&dev_a, 0, sizeof dev_a);
+    dev_a.fail_after = -1;
+    CHECK_EQ(pfs_mount(&fs, &d, NULL, NULL, &formatted), PFS_OK);
+    CHECK(formatted);
+    struct pfs_entry f[1] = { ent("a.txt", 1, "meta era") };
+    f[0].mode = 0600;
+    f[0].uid = 1000;
+    CHECK_EQ(pfs_commit(&fs, f, 1), PFS_OK);
+    int slot = fs.slot;
+    pfs_unmount(&fs);
+    set_sb_version(&dev_a, slot, 1);
+    CHECK_EQ(pfs_mount(&fs, &d, NULL, NULL, &formatted), PFS_OK);
+    CHECK_EQ(fs.disk_version, 1);
+    CHECK_EQ(fs.slot, slot);
+    pfs_unmount(&fs);
+
+    /* A newer format in either slot: refused, nothing written, not formatted. */
+    for (int which = 0; which < 2; which++) {
+        set_sb_version(&dev_a, slot, which ? PFS_VERSION + 1 : 1);
+        if (which == 0) {
+            /* the other slot newer, the current one older */
+            memcpy(dev_a.blocks[slot ^ 1], dev_a.blocks[slot], PFS_BLOCK);
+            set_sb_version(&dev_a, slot ^ 1, 7);
+        }
+        static struct memdev snap;
+        memcpy(&snap, &dev_a, sizeof snap);
+        long w = dev_a.writes;
+        CHECK_EQ(pfs_mount(&fs, &d, NULL, NULL, &formatted), PFS_E_VERSION);
+        CHECK(!formatted);
+        CHECK_EQ(dev_a.writes, w);
+        CHECK(!memcmp(snap.blocks, dev_a.blocks, sizeof snap.blocks));
+    }
+    CHECK(strcmp(pfs_strerror(PFS_E_VERSION), "unknown error") != 0);
+}
+
 void run_tests(void)
 {
     RUN(format_commit_remount);
+    RUN(format_versions);
     RUN(power_loss_at_every_write);
     RUN(corruption_detected);
     RUN(space_limits);
