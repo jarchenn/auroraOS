@@ -128,6 +128,7 @@ static NORETURN void kmain_stage2(void)
     /* All bootloader responses were copied into g_boot; Limine's GDT, page
      * tables and stack are no longer in use, so reclaim that memory. */
     pmm_reclaim_bootloader();
+    boot_keep_kernel_file(); /* 0.8f: /dev/boot/kernel for the installer */
     selftest_pmm();
     kheap_init();
     selftest_heap();

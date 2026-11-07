@@ -6,6 +6,9 @@
 
 uintptr_t __tls_image;
 size_t __tls_filesz, __tls_memsz, __tls_align = 16;
+/* The segment's own p_align: the linker computes TP offsets with
+ * round_up(memsz, p_align), so the block must use the same rounding. */
+static size_t tls_palign = 1;
 unsigned long __aurora_auxv[32];
 
 int main(int argc, char **argv, char **envp);
@@ -30,7 +33,10 @@ size_t __tls_area_size(void)
  * must be aligned to the TLS segment's alignment. */
 struct aurora_tcb *__tls_init_area(void *mem)
 {
-    size_t block = round_up(__tls_memsz, __tls_align);
+    /* 0.8 fix: rounding the block to 16 when the segment is only 8-aligned
+     * shifted every TLS variable by 8 bytes for some programs (e.g. stderr
+     * read as NULL). */
+    size_t block = round_up(__tls_memsz, tls_palign);
     uintptr_t tp = round_up((uintptr_t)mem + block, __tls_align < 64 ? 64 : __tls_align);
     uint8_t *start = (uint8_t *)(tp - block);
     memset(start, 0, block);
@@ -67,6 +73,7 @@ void __aurora_start(uint64_t *sp)
             __tls_filesz = ph[i].filesz;
             __tls_memsz = ph[i].memsz;
             __tls_align = ph[i].align > 16 ? ph[i].align : 16;
+            tls_palign = ph[i].align ? ph[i].align : 1;
         }
     }
     void *area = main_tls;

@@ -9,6 +9,7 @@
 #include "core/panic.h"
 #include "core/sched.h"
 #include "core/process.h"
+#include "memory/physical.h"
 #include "lib.h"
 
 static long pstore_read(void *ctx, struct file *f, uint64_t pos, void *buf, size_t len)
@@ -53,8 +54,24 @@ static uint64_t bf_size(void *ctx) { return ((struct bootfile *)ctx)->size; }
 
 static const struct dev8_ops bootfile_ops = { .read = bf_read, .size = bf_size };
 
+static bool kfile_kept;
+
+/* Limine leaves the kernel file in bootloader-reclaimable memory. Called
+ * right after that memory was released (nothing has allocated since): the
+ * pages holding the file are taken back so /dev/boot/kernel stays valid. */
+void boot_keep_kernel_file(void)
+{
+    if (!g_boot.kernel_file_size)
+        return;
+    phys_addr_t a = ALIGN_DOWN(g_boot.kernel_file_phys, PAGE_SIZE);
+    phys_addr_t b = ALIGN_UP(g_boot.kernel_file_phys + g_boot.kernel_file_size, PAGE_SIZE);
+    kfile_kept = pmm_claim_range(a, (size_t)((b - a) / PAGE_SIZE));
+}
+
 static bool kept_memory(phys_addr_t pa, uint64_t size)
 {
+    if (kfile_kept && pa == g_boot.kernel_file_phys)
+        return true;
     for (size_t i = 0; i < g_boot.memmap_count; i++) {
         const struct boot_mem_region *r = &g_boot.memmap[i];
         if (r->type == BOOT_MEM_KERNEL_AND_MODULES && pa >= r->base && pa + size <= r->base + r->length)

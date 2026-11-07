@@ -78,6 +78,7 @@ HOST_TEST_SOURCES = [
     "kernel/net/proto.c",
     "kernel/drivers/acpi_tables.c",
     "kernel/fs/gpt.c",
+    "kernel/fs/fat32.c",
 ]
 
 
@@ -205,18 +206,28 @@ def build_user(variant: str) -> dict:
     script = ROOT / "user/linker.ld"
     libs = [userland.SYSROOT / "lib" / n for n in ("crt0.o", "libaurora.a", "libc.a", "libm.a")]
     out = {}
+    kflags = flags + ["-DAURORA_HOST=1", "-I", str(ROOT / "kernel/include"), "-I", str(ROOT / "kernel")]
     for src in sorted((ROOT / "user/bin").glob("*.c")):
-        obj = compile_obj(cc, flags, src, objdir, force)
+        shared = USER_SHARED.get(src.stem)
+        obj = compile_obj(cc, kflags if shared else flags, src, objdir, force)
+        objs = [obj] + [compile_obj(cc, kflags, ROOT / k, objdir, force) for k in (shared or [])]
         elf = udir / src.stem
-        deps = [obj, script] + libs
+        deps = objs + [script] + libs
         if not elf.exists() or any(d.stat().st_mtime > elf.stat().st_mtime for d in deps):
             print(f"  ULD {rel(elf)}")
-            userland.link_program([obj], elf, script)
+            userland.link_program(objs, elf, script)
         out[src.stem] = elf
     for name, elf in userland.build_ports(variant).items():
         out[name] = elf
     out.update(build_gui(variant, cc, flags, udir, force))
     return out
+
+
+# 0.8: user programs that share portable kernel modules (built in
+# AURORA_HOST mode against newlib).
+USER_SHARED = {
+    "install": ["kernel/fs/gpt.c", "kernel/fs/fat32.c"],
+}
 
 
 # 0.7 desktop: the display server and the apps, all user processes. They
@@ -269,6 +280,10 @@ def build_initramfs(variant: str, programs: dict) -> Path:
     extra = {f"system/bin/{name}": path.read_bytes() for name, path in programs.items()}
     extra.update(userland.port_data(with_tests=(variant == "test")))
     extra["system/share/sounds/test.wav"] = sounds.test_wav()  # 0.8h
+    # 0.8f: the installer copies Limine's UEFI loader onto the new ESP.
+    fetch_deps.fetch_limine()
+    extra["system/boot/BOOTX64.EFI"] = (fetch_deps.LIMINE_DIR / "BOOTX64.EFI").read_bytes()
+    extra["system/licenses/limine-LICENSE.txt"] = (fetch_deps.LIMINE_DIR / "LICENSE").read_bytes()
     raw = make_initramfs.pack(ROOT / "initramfs", extra)
     # 0.7: compressed ("AZIP", 64-bit size, zlib stream), inflated by the
     # kernel at boot (kernel/lib/inflate.c).
