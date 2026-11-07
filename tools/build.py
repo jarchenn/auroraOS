@@ -85,6 +85,9 @@ HOST_TEST_SOURCES = [
     "kernel/fs/fat32.c",
     "kernel/fs/espboot.c",
     "kernel/drivers/hid_parse.c",
+    "kernel/lib/aes.c",       # 1.7
+    "kernel/lib/argon2.c",
+    "kernel/fs/crypt.c",
 ]
 
 
