@@ -399,3 +399,153 @@ the old one.
 * **Choice:** no RTL8168 driver. QEMU has no model of it, so a driver
   could not be run at all; the roadmap allows either e1000e or RTL8168.
 * **Why:** an untested driver would be a claim without evidence.
+
+## D-1.0-1: what "reproducible" means and how it is shown (1.0d)
+
+* **Choice:** `tools/repro_test.py` exports the tree (`git archive HEAD`,
+  or the tracked + untracked files with `--worktree`) into two new
+  directories whose paths differ in name and length, downloads the pinned
+  dependencies separately in each (a dependency whose download fails three
+  times is copied from the verified `third_party/` and the result says so),
+  builds release + test (and, with `--release`, the release artifacts) one
+  after the other with different `TZ` and temporary directories, and
+  compares **every** file under both `build/` directories. Compiler
+  dependency files, flag stamps and linker response files contain the
+  build directory by design; they are compared with the directory
+  replaced by a placeholder and listed separately. Anything else that
+  differs fails the test.
+* **Why:** comparing every intermediate object, not just the images, finds
+  a leak where it starts. Both builds run on one host with one toolchain:
+  the test shows independence from the checkout location, time zone and
+  time, not from the host (D-1.0-4).
+
+## D-1.0-2: removing the build directory from outputs (1.0d)
+
+* **Choice:** every compile gets `-ffile-prefix-map=ROOT=.` (in both
+  slash forms on Windows) and `-fdebug-compilation-dir=.`, and source files
+  are passed with forward slashes. Build stamps hash paths relative to the
+  root (`aurora_env.portable`).
+* **Why:** the first repro run differed in 1145 files: debug info and
+  `__FILE__` held the absolute path (the release kernel keeps `-g`). After
+  the prefix map only the assembly files still differed: clang writes a
+  `.S` file's name into its line markers with doubled backslashes, which
+  the prefix map does not match; forward slashes avoid the escaping. Kernel
+  build IDs were already off (`--build-id=none`), `llvm-ar` writes
+  deterministic archives by default, the initramfs is packed in sorted
+  order with a fixed zlib level, and the FAT image already had fixed
+  timestamps, volume serial and disk signature.
+
+## D-1.0-3: the pinned toolchain (1.0d)
+
+* **Choice:** `tools/aurora_env.py` pins LLVM 23.1.5 (clang, ld.lld,
+  llvm-ar), Python 3.12.10 and zlib 1.3.1 (Python's `zlib.compress` packs
+  the initramfs). Tool lookup takes `AURORA_CC`/`AURORA_LD` if set, else
+  the first copy of the pinned version on `PATH` or in the standard
+  install folders, else the first copy found. The compiler's path and
+  version are part of the kernel and sysroot build stamps, so switching
+  compilers rebuilds. `tools/build.py release` refuses other versions
+  (`AURORA_ALLOW_TOOLCHAIN_MISMATCH=1` overrides). Limine, newlib, Lua,
+  fonts, stb_truetype and OVMF stay pinned by digest in `fetch_deps.py`.
+* **Why:** on the development host llvm-mingw's clang 23.1.4 comes first
+  on `PATH` in the shells used for 1.0d, so a build from such a shell
+  used 23.1.4, not the 23.1.5 recorded in HANDOFF.md; which of the two
+  built 0.1-0.8 was not recorded. Builds now use 23.1.5 on this host, and
+  every suite was re-run on that build (STATUS.md). The host C
+  compiler (Limine's installer utility and the host unit tests) is not
+  pinned: its output is not in an image.
+
+## D-1.0-4: container toolchain written, not run (1.0d)
+
+* **Choice:** `Dockerfile` pins `python:3.12.10-slim-bookworm` by digest,
+  Debian packages through a dated `snapshot.debian.org` mirror, the LLVM
+  23.1.5 Linux tarball by SHA-256, and zlib 1.3.1 built from source (by
+  SHA-256) and loaded in place of Debian's 1.2.13. A last step fails the
+  image build if any pinned version differs.
+* **Why:** the roadmap asks for a pinned toolchain in a container. This
+  host has neither Docker nor Podman (no `docker`, `podman` or `nerdctl`
+  on `PATH`, no Docker or Podman install folders), so the file is marked
+  "not verified here" and the host versions above are the pin in
+  practice. The LLVM digest is the one GitHub publishes for the asset; the
+  2 GB archive was not downloaded.
+
+## D-1.0-5: SOURCE_DATE_EPOCH and the build ID (1.0d)
+
+* **Choice:** `SOURCE_DATE_EPOCH` sets the FAT directory timestamps (UTC);
+  without it the 0.1 constant (2026-01-01 00:00) stays. `AURORA_BUILD_ID`
+  replaces the `git rev-parse --short HEAD` build ID. `make release` and
+  `repro_test.py` set both from the commit (its committer time and short
+  hash, `-dirty` for uncommitted tracked changes). The source tarball uses
+  the same time for every member, uid/gid 0, sorted names and a gzip header
+  without name or time.
+* **Why:** an exported tree has no `.git`, and the release must not depend
+  on the time it was built. Plain `make` keeps its old output, so nothing
+  else (goldens, image checks) changes.
+
+## D-1.0-6: release artifacts (1.0d)
+
+* **Choice:** `build/release-artifacts/aurora-<version>/`:
+  `-qemu.img` (the release image), `-usb.img` (the same kernel and
+  initramfs, with a live-USB branding line and a 3 s menu timeout),
+  `-kernel.elf` (with debug info), `-src.tar.gz`, `RELEASE-NOTES.md`,
+  `SHA256SUMS`, `SHA256SUMS.sig`. There is no ISO: nothing in the project
+  builds one, and the raw image boots from a USB stick or a QEMU disk.
+* **Why:** the 0.8 installer is a program in the live system, so the USB
+  installer image is the live system; a separate name and branding say
+  what it is for. `tools/release_test.py` boots both images (the USB one
+  from QEMU's `usb-storage`, no other disk). `make dist` keeps its 0.1
+  zip, which records file modification times and is therefore **not**
+  reproducible; the release artifacts replace it for releases.
+
+## D-1.0-7: signing with OpenSSH signatures (1.0d)
+
+* **Choice:** `ssh-keygen -Y sign` with an Ed25519 key, namespace
+  `aurora-release`, identity `release@aurora-os`. `tools/release.py
+  keygen` creates the key outside the repository (default
+  `~/.aurora/release-signing-key`, no passphrase) and writes only
+  `release/aurora-release-signing.pub` and `release/allowed_signers`;
+  `.gitignore` excludes `*signing-key`, `*.key`, `*.pem`; `release.py`
+  refuses a key inside the tree; `release_test.py` scans every tracked
+  file for a private key and checks that a modified `SHA256SUMS` is
+  rejected.
+* **Why:** OpenSSH ships with Windows 10/11 and every Linux distribution;
+  GnuPG, minisign and signify are not installed on this host. No
+  passphrase so that `make release` runs unattended; the private key file
+  is the secret (docs/release.md: protect, back up, rotate).
+
+## D-1.0-8: release notes from files in the tree (1.0d)
+
+* **Choice:** `tools/release_notes.py` builds the notes from the
+  `CHANGELOG.md` section of the version, `KNOWN-ISSUES.md`, the checksums
+  and the toolchain table; nothing depends on the build time.
+* **Why:** the notes are an artifact under `SHA256SUMS`, so they must be
+  reproducible too.
+
+## D-1.0-9: performance baseline method (1.0g)
+
+* **Choice:** `tools/perf_test.py` measures the release build (no lock
+  validator) under TCG at `-smp 1`, 256 MiB, pinned OVMF. Boot time is host
+  wall time from starting QEMU to `AURORA_DESKTOP_READY` on the serial log
+  (polled every 10 ms) on the shipped image, menu timeout included. The
+  other numbers come from `user/bin/bench`, run from an autorun script in
+  an image with the same kernel and initramfs (D-0.8-10, here with the
+  release variant): loops timed with `CLOCK_MONOTONIC` (1 ms resolution)
+  for at least 1 s each; frame times in TSC ticks, converted with a TSC
+  rate the guest measures against the same clock over 1 s. Five fresh
+  boots per configuration; median, min, max and spread are reported.
+* **Why:** a release build is what users run; the lock validator would
+  dominate system-call and switch costs. Long loops make the coarse clock
+  good to about 0.1 %. Medians over fresh boots damp the noise of a shared
+  host. The numbers are emulator baselines for regression tracking in 1.x,
+  not hardware performance.
+
+## D-1.0-10: frame statistics in the display server (1.0g)
+
+* **Choice:** the display server times every `compositor_frame()` with
+  the TSC in all builds and reports on signals: SIGUSR1 prints the frames
+  since the last report, SIGUSR2 damages the whole screen for 120 frames
+  in a row and prints those (`AURORA_FRAMESTATS` on stdout, the serial
+  console). `bench frames` / `bench framedump` send the signals; the
+  handlers use `SA_RESTART`, so client reads never see `EINTR`.
+* **Why:** frame time is a property of the compositor, so it is measured
+  there; signals need no protocol change ahead of the 1.0b interface
+  freeze. The cost is two `rdtsc` per frame.

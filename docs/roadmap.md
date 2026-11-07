@@ -160,6 +160,26 @@ management, Secure Boot, a second machine.
 
 Not started in this branch.
 
+## 1.0d: Release engineering (branch `roadmap-1.0-release`)
+
+* Reproducible builds: done and shown on the Windows host
+  (`tools/repro_test.py`, D-1.0-1/2/5): two clean builds in different
+  directories are byte-identical, release artifacts included.
+* Pinned toolchain: LLVM 23.1.5, Python 3.12.10, zlib 1.3.1 enforced by
+  `make release` (D-1.0-3). Container: `Dockerfile` pinned by digest,
+  **not run** (no Docker or Podman on the host, D-1.0-4).
+* Versioned QEMU and USB-installer images, `SHA256SUMS`, OpenSSH
+  signature, generated release notes, `CHANGELOG.md`, `KNOWN-ISSUES.md`:
+  done (`make release`, `make release-test`, docs/release.md, D-1.0-6..8).
+  The USB image has only been booted in QEMU.
+
+## 1.0g: Performance baseline (branch `roadmap-1.0-release`)
+
+* `tools/perf_test.py` and `user/bin/bench`: boot to desktop, context
+  switch, system call, PFS file throughput, TCP throughput, compositor
+  frame time (D-1.0-9/10). QEMU (TCG) baselines in STATUS.md; no
+  real-hardware numbers.
+
 ## Later items (from the 0.1 roadmap)
 
 | Item | Status |
