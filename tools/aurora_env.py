@@ -79,11 +79,13 @@ def external_build() -> bool:
 def repro_flags():
     # An external build directory is mapped to "./build", the name the
     # default build directory gets through the ROOT mapping, so a build
-    # with AURORA_BUILD_DIR is byte-identical to one without it. The two
-    # prefixes do not overlap, so the order of the options does not matter.
+    # with AURORA_BUILD_DIR is byte-identical to one without it. The
+    # separator follows the form being mapped ("C:\x\src\build" becomes
+    # ".\build" through the ROOT mapping, "C:/x/src/build" "./build"). The
+    # two prefixes do not overlap, so the order of the options does not matter.
     flags = [f"-ffile-prefix-map={f}=." for f in _path_forms(ROOT)]
     if external_build():
-        flags += [f"-ffile-prefix-map={f}=./build" for f in _path_forms(BUILD)]
+        flags += [f"-ffile-prefix-map={f}=." + ("\\build" if "\\" in f else "/build") for f in _path_forms(BUILD)]
     return flags + ["-fdebug-compilation-dir=."]
 
 
@@ -93,7 +95,7 @@ def portable(text: str) -> str:
     the tree is checked out or built."""
     if external_build():
         for f in _path_forms(BUILD):
-            text = text.replace(f, "<ROOT>/build")
+            text = text.replace(f, "<ROOT>" + ("\\build" if "\\" in f else "/build"))
     for f in _path_forms(ROOT):
         text = text.replace(f, "<ROOT>")
     return text

@@ -90,8 +90,11 @@ def path_forms(root: Path):
 def normalise(data: bytes, root: Path, build: Path = None) -> bytes:
     if build is not None and build != root / "build":
         for f in path_forms(build):
-            data = data.replace(f.encode(), b"<ROOT>/build")
-            data = data.replace(f.lower().encode(), b"<ROOT>/build")
+            # Same separator as the ROOT form of a default build/ would have.
+            sep = "\\\\" if "\\\\" in f else "\\" if "\\" in f else "/"
+            to = ("<ROOT>" + sep + "build").encode()
+            data = data.replace(f.encode(), to)
+            data = data.replace(f.lower().encode(), to)
     for f in path_forms(root):
         data = data.replace(f.encode(), b"<ROOT>")
         data = data.replace(f.lower().encode(), b"<ROOT>")
