@@ -11,6 +11,7 @@ Commands:
   check [--variant V]                    image and linkage consistency checks
   clean                                  remove build/ output
   dist                                   package source, image and docs
+  release [--no-sign] [--key K]          release artifacts (tools/release.py, 1.0d)
 """
 import argparse
 import os
@@ -121,6 +122,10 @@ def needs_rebuild(obj: Path, dep: Path, src: Path, extra=()) -> bool:
 
 
 def git_id() -> str:
+    # 1.0d: an explicit build ID (tools/repro_test.py, release builds from
+    # an exported tree) wins over asking git.
+    if os.environ.get("AURORA_BUILD_ID"):
+        return os.environ["AURORA_BUILD_ID"]
     try:
         out = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT,
                              capture_output=True, text=True, timeout=10)
@@ -155,7 +160,7 @@ def build_kernel(variant: str) -> Path:
     sources = [s for s in sources if "host" not in s.parts] + [asset_c]
     objs = []
     stamp = vdir / "flags.txt"
-    flagline = " ".join(KERNEL_CFLAGS + defines)
+    flagline = " ".join(KERNEL_CFLAGS + env.repro_flags() + defines) + " " + env.toolchain_id()
     flags_changed = not stamp.exists() or stamp.read_text() != flagline
     vdir.mkdir(parents=True, exist_ok=True)
     if flags_changed:
@@ -169,7 +174,7 @@ def build_kernel(variant: str) -> Path:
             continue
         obj.parent.mkdir(parents=True, exist_ok=True)
         print(f"  CC  {rel(src)}")
-        run([cc] + KERNEL_CFLAGS + defines + incs + ["-MMD", "-MF", str(dep), "-c", str(src), "-o", str(obj)])
+        run([cc] + KERNEL_CFLAGS + env.repro_flags() + defines + incs + ["-MMD", "-MF", str(dep), "-c", src.as_posix(), "-o", str(obj)])
     elf = vdir / "kernel.elf"
     script = ROOT / "kernel/linker.ld"
     if (not elf.exists() or any(o.stat().st_mtime > elf.stat().st_mtime for o in objs)
@@ -187,7 +192,7 @@ def compile_obj(cc, flags, src: Path, objdir: Path, force: bool) -> Path:
     if force or needs_rebuild(obj, dep, src):
         obj.parent.mkdir(parents=True, exist_ok=True)
         print(f"  UCC {rel(src)}")
-        run([cc] + flags + ["-MMD", "-MF", str(dep), "-c", str(src), "-o", str(obj)])
+        run([cc] + flags + ["-MMD", "-MF", str(dep), "-c", src.as_posix(), "-o", str(obj)])
     return obj
 
 
@@ -530,6 +535,10 @@ HELP = """Aurora OS 0.1 - make targets
   make check        image and linkage consistency checks
   make clean        remove build/ only
   make dist         package source, image and documentation (build/dist/)
+  make release      1.0d: QEMU + USB images, SHA256SUMS, signature, notes (build/release-artifacts/)
+  make release-test 1.0d: verify the release artifacts and boot both images
+  make repro        1.0d: two clean builds in different directories must be byte-identical
+  make perf         1.0g: QEMU performance baseline (tools/perf_test.py)
 
 Requires: Python 3.8+, clang + ld.lld (LLVM >= 15), GNU make, qemu-system-x86_64,
 OVMF/edk2 firmware (bundled with QEMU on Windows), a host C compiler with libc for
@@ -558,6 +567,10 @@ def main():
     c.add_argument("--variant", choices=list(VARIANTS))
     sub.add_parser("clean")
     sub.add_parser("dist")
+    rl = sub.add_parser("release", help="versioned, checksummed, signed release artifacts (1.0d, tools/release.py)")
+    rl.add_argument("--no-sign", action="store_true")
+    rl.add_argument("--key", help="signing key (default: $AURORA_SIGNING_KEY or ~/.aurora/release-signing-key)")
+    rl.add_argument("--allow-dirty", action="store_true")
     args = ap.parse_args()
     if args.cmd in (None, "build"):
         if args.cmd is None:
@@ -575,6 +588,9 @@ def main():
         cmd_clean(args)
     elif args.cmd == "dist":
         cmd_dist(args)
+    elif args.cmd == "release":
+        import release
+        sys.exit(release.make_release(not args.no_sign, args.key, args.allow_dirty))
 
 
 def cmd_run_wrapper(args, gdb):

@@ -9,12 +9,26 @@ Layout:
   LBA 1..2047      gap (used by ``limine bios-install`` for stage 2)
   LBA 2048..       FAT16 partition, type 0xEF (EFI System Partition)
 """
+import os
 import struct
 import sys
+import time
 from pathlib import Path
 
 SECTOR = 512
 PART_START = 2048
+
+
+def fat_timestamp():
+    """(date, time) in FAT encoding for every directory entry: from
+    SOURCE_DATE_EPOCH (UTC, clamped to FAT's 1980-2107 range) when it is
+    set, otherwise the fixed 2026-01-01 00:00 used since 0.1."""
+    v = os.environ.get("SOURCE_DATE_EPOCH", "").strip()
+    if not v.isdigit():
+        return ((2026 - 1980) << 9) | (1 << 5) | 1, 0
+    t = time.gmtime(min(max(int(v), 315532800), 4354819199))
+    return (((t.tm_year - 1980) << 9) | (t.tm_mon << 5) | t.tm_mday,
+            (t.tm_hour << 11) | (t.tm_min << 5) | (t.tm_sec // 2))
 
 
 def _short_name_ok(name: str) -> bool:
@@ -97,9 +111,9 @@ def _dir_entries(d: _Dir, parent_cluster: int, is_root: bool, alloc_info) -> byt
             attr, cluster, size = 0x10, child.cluster, 0
         else:
             attr, cluster, size = 0x20, alloc_info[id(child)] if child else 0, len(child)
-        # Fixed timestamp (2026-01-01 00:00) for reproducible images.
-        date = ((2026 - 1980) << 9) | (1 << 5) | 1
-        out += struct.pack("<11sBBBHHHHHHHI", short, attr, 0, 0, 0, date, date, 0, 0, date, cluster, size)
+        # Fixed timestamp for reproducible images (1.0d: SOURCE_DATE_EPOCH).
+        date, tm = fat_timestamp()
+        out += struct.pack("<11sBBBHHHHHHHI", short, attr, 0, 0, tm, date, date, 0, tm, date, cluster, size)
     return bytes(out)
 
 

@@ -11,7 +11,7 @@ B := $(PYTHON) tools/build.py
 MEM ?= 256M
 SMP ?= 1
 
-.PHONY: all help deps run run-bios debug test smoke integration storage network smp stress posix desktop hardware soak check clean dist
+.PHONY: all help deps run run-bios debug test smoke integration storage network smp stress posix desktop hardware soak check clean dist release release-test repro perf
 
 all:
 	$(B) build --variant release
@@ -82,3 +82,17 @@ clean:
 
 dist:
 	$(B) dist
+
+# 1.0d release engineering, 1.0g performance baseline
+release:
+	$(B) release
+
+release-test:
+	$(PYTHON) tools/release_test.py
+
+repro:
+	$(PYTHON) tools/repro_test.py
+
+perf:
+	$(B) build --variant test
+	$(PYTHON) tools/perf_test.py
