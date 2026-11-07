@@ -25,10 +25,15 @@ static char resp[65536 + 4096];
 
 int main(int argc, char **argv)
 {
+    /* 0.9g: HTTPS is handled by the TLS client; fetch execs it. */
+    if (argc >= 2 && !strncmp(argv[1], "https://", 8)) {
+        execv("/system/bin/https", argv);
+        printf("fetch: cannot run the https client: %s\n", strerror(errno));
+        return 1;
+    }
     if (argc < 2 || strncmp(argv[1], "http://", 7) != 0) {
         printf("usage: fetch http://host[:port]/path [save-to-file]\n");
-        if (argc >= 2 && !strncmp(argv[1], "https://", 8))
-            printf("fetch: https is not supported (no TLS)\n");
+        printf("       fetch https://host[:port]/path [save-to-file]  (TLS)\n");
         return 2;
     }
     char host[128], path[200];

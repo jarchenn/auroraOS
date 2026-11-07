@@ -87,4 +87,19 @@ int pfs_commit(struct pfs *fs, struct pfs_entry *entries, size_t n);
 void pfs_unmount(struct pfs *fs);
 const char *pfs_strerror(int err);
 
+/* 0.9e: offline consistency check (fsck). Reads the committed state and
+ * reports structural problems without changing the disk. Returns PFS_OK
+ * when clean, PFS_E_CORRUPT when any error was found (details in rep), or
+ * PFS_E_IO / PFS_E_NOMEM. */
+struct pfs_fsck_report {
+    bool sb_valid[2];
+    int slot;
+    uint64_t generation;
+    uint32_t files, dirs;
+    uint32_t errors;   /* total problems found */
+    uint32_t bad_crc;  /* files whose content failed its CRC */
+    uint32_t overlaps; /* extents that overlapped another's blocks */
+};
+int pfs_fsck(struct pfs_blockdev *dev, struct pfs_fsck_report *rep);
+
 #endif
