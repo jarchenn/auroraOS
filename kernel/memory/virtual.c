@@ -175,7 +175,7 @@ void vmm_init(void)
 
     write_cr3(kernel_pml4_phys);
     g_vmm.table_pages = paging_table_pages;
-    klog("vmm: CR3=%llx kernel=%llu pages, hhdm=%llu x 2M + %llu x 4K, fb=%llu pages (%s), NX=%s",
+    klog_serial("vmm: CR3=%llx kernel=%llu pages, hhdm=%llu x 2M + %llu x 4K, fb=%llu pages (%s), NX=%s",
          (unsigned long long)kernel_pml4_phys, (unsigned long long)g_vmm.kernel_pages,
          (unsigned long long)g_vmm.hhdm_pages_2m, (unsigned long long)g_vmm.hhdm_pages_4k,
          (unsigned long long)g_vmm.fb_pages, g_vmm.fb_write_combining ? "write-combining" : "uncached",

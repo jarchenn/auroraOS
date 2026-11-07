@@ -295,7 +295,7 @@ static void run_test(int id, struct aurora_harden_result *r)
     }
     /* Kernel addresses stay in the kernel log (serial), not in user output. */
     if (r->caught && r->kind == AURORA_HF_CPU) {
-        klog("harden: self-test %d: vector %llu error %llx rip %llx cr2 %llx", id, (unsigned long long)r->vector,
+        klog_serial("harden: self-test %d: vector %llu error %llx rip %llx cr2 %llx", id, (unsigned long long)r->vector,
              (unsigned long long)r->error_code, (unsigned long long)r->rip, (unsigned long long)r->cr2);
         bool user_addr = r->cr2 < 0x0000800000000000ull;
         r->rip = 0;

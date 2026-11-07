@@ -70,6 +70,25 @@ void klog(const char *fmt, ...)
     klog_raw(buf);
 }
 
+/* 0.9a: for lines that carry kernel addresses (layout, stacks, CR3, fault
+ * RIPs). They go to the serial port, the privileged diagnostic channel, and
+ * never to the on-screen console or any user-readable interface. */
+void klog_serial(const char *fmt, ...)
+{
+    char buf[256];
+    va_list ap;
+    va_start(ap, fmt);
+    int n = k_vsnprintf(buf, sizeof buf - 1, fmt, ap);
+    va_end(ap);
+    if (n > (int)sizeof buf - 2)
+        n = (int)sizeof buf - 2;
+    buf[n] = '\n';
+    buf[n + 1] = '\0';
+    uint64_t f = log_acquire();
+    serial_write(buf, (size_t)n + 1);
+    log_release(f);
+}
+
 #ifdef AURORA_TEST
 void test_event(const char *fmt, ...)
 {

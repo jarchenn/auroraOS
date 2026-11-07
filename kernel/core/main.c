@@ -83,12 +83,12 @@ void kmain_early(void)
     klog("AURORA_MILESTONE serial");
 
     boot_collect();
-    klog("boot: %s %s, base revision %llu, firmware %s, HHDM %llx",
+    klog_serial("boot: %s %s, base revision %llu, firmware %s, HHDM %llx",
          g_boot.bootloader_name, g_boot.bootloader_version, (unsigned long long)g_boot.base_revision,
          g_boot.firmware_type == LIMINE_FIRMWARE_TYPE_EFI64 ? "UEFI x64" :
          g_boot.firmware_type == LIMINE_FIRMWARE_TYPE_X86BIOS ? "BIOS" : "other",
          (unsigned long long)g_boot.hhdm_offset);
-    klog("boot: kernel phys %llx virt %llx, %zu memmap entries, %zu module(s)",
+    klog_serial("boot: kernel phys %llx virt %llx, %zu memmap entries, %zu module(s)",
          (unsigned long long)g_boot.kernel_phys_base, (unsigned long long)g_boot.kernel_virt_base,
          g_boot.memmap_count, g_boot.module_count);
     uint64_t usable = 0;
@@ -130,7 +130,7 @@ void kmain_early(void)
 
 static NORETURN void kmain_stage2(void)
 {
-    klog("stack: switched to %llx (guard page at %llx)", (unsigned long long)g_vmm.stack_top,
+    klog_serial("stack: switched to %llx (guard page at %llx)", (unsigned long long)g_vmm.stack_top,
          (unsigned long long)g_vmm.stack_guard);
     /* All bootloader responses were copied into g_boot; Limine's GDT, page
      * tables and stack are no longer in use, so reclaim that memory. */
