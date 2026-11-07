@@ -17,3 +17,7 @@ existing guest suites (run at `-smp 4`) cover the behaviour.
 * Fix: `SYS_READ`/`SYS_WRITE`/`SYS_SENDMSG`/`SYS_RECVMSG`/`SYS_ACCEPT` now
   take a `file_ref` across the (possibly blocking) call and `file_put` after
   (`kernel/core/syscall.c`). Verified: the fuzzer no longer reproduces it.
+
+* Reproducer: `make hardening` scenario `regress-F-0.9-1-close-while-blocked`
+  (`hardentest closeblock`): with the fix reverted it panics with the same GP
+  fault; with the fix it passes 20/20.

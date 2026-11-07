@@ -222,7 +222,7 @@ or `UBSAN:`.
 |---|---|---|
 | Host unit tests | `make test` | 13/13 suites, 7700 checks, 0 failures (adds `random`, `font`; heap-debug, static-PIE and `pfs_fsck` cases) |
 | Image checks | `make check` | all pass (56 user programs static PIE ET_DYN W^X non-exec-stack; STAC/CLAC only in `uaccess_*`; kernel has the stack protector) |
-| Hardening | `make hardening` | 8/8 at -smp 1 and -smp 4 (status, 15 self-tests, ASLR-differs, getrandom fills, W^X, getrandom blocks until seeded, fork-bomb limited, OOM no-panic) |
+| Hardening | `make hardening` | 9/9 (status, 15 self-tests, ASLR-differs, getrandom fills, W^X, getrandom blocks until seeded, F-0.9-1 regression, fork-bomb limited, OOM no-panic) |
 | Crash consistency | `make crashcheck` | 1,000/1,000 cut points: fsck clean, every fsynced file intact, no cross-contamination (1054 writes, 150 fsync marks, 12 files) |
 | TLS | `make tls` | local CA-signed cert accepted; expired -> `expired`, self-signed -> `not-trusted`, wrong name -> `bad-server-name` (each rejected for exactly its reason); public HTTPS fetch of example.com succeeds with full chain + name + date validation (928 bytes) |
 | Host parser fuzzers | `make fuzz` | ELF, PFS, net (IPv4/UDP/TCP/DNS/DHCP), font, USB HID: libFuzzer + ASan; a first ~45 s pass found the font OOB read (fixed, gated by `font_file_ok`); then 120 s per target (ELF 21.6 M, PFS 33.3 M, net 15.8 M, font 27.3 M, USB HID 17.1 M executions) with no crash; the 849-input corpus replays clean |
@@ -323,5 +323,7 @@ during the sleep (the syscall held no reference to the file across the
 big-kernel-lock release; the 0.9c poison-on-free turned it into a clean GP
 fault). Fixed by holding a `file_ref` across the blocking
 read/write/sendmsg/recvmsg/accept path (`kernel/core/syscall.c`); recorded
-in `tools/fuzz/corpus/syscall/README.md`. After the fix the fuzzer runs with
-no kernel crash, lock-validator or UBSan report.
+in `tools/fuzz/corpus/syscall/README.md`, with a reproducer in `make hardening`
+(`regress-F-0.9-1-close-while-blocked`: close an fd under a blocked reader,
+20 rounds). The reproducer was checked both ways: with the fix reverted it
+panics with the same GP fault; with the fix it passes 20/20.
