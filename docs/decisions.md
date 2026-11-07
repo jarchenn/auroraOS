@@ -399,3 +399,148 @@ the old one.
 * **Choice:** no RTL8168 driver. QEMU has no model of it, so a driver
   could not be run at all; the roadmap allows either e1000e or RTL8168.
 * **Why:** an untested driver would be a claim without evidence.
+
+## 1.8 Observability
+
+Decisions for release 1.8 (branch `roadmap-1.8`, built on 0.8). IDs are
+D-1.8-N so they never collide with other releases' records. See
+[observability.md](observability.md).
+
+## D-1.8-1: tracepoints and per-CPU rings
+
+* **Choice:** static `TRACE(cat, type, a, b)` macros guarded by one global
+  category mask; one ring of 16384 fixed 32-byte records per CPU. A
+  producer reserves a slot with a compare-and-swap on the head, fills it
+  and publishes it with a release store of the slot's sequence number; the
+  reader stops at the first unpublished slot. A full ring drops the new
+  record and counts it (`lost`); nothing is overwritten. `START` empties
+  the rings by moving the tail to the head. Records are drained by a
+  root-only system call and written by `trace record` to a container that
+  can live on a raw disk; `tools/trace2chrome.py` converts it to Chrome
+  Trace Event JSON (which Perfetto also opens).
+* **Alternatives:** overwrite-oldest rings (flight-recorder mode);
+  disabling interrupts around a single-producer ring; patched-in
+  (static-key) tracepoints; a Perfetto protobuf writer.
+* **Why:** the CAS reservation lets interrupts nest on the same CPU
+  without disabling them, so tracepoints are safe in every context except
+  NMI. Drop-and-count makes losses visible, which the acceptance test
+  needs; overwriting would silently lose the start of a trace. A mask test
+  costs about 10 TCG cycles (measured, D-1.8-7), so code patching is not
+  worth its complexity yet. Chrome JSON is plain text that common trace
+  viewers read.
+
+## D-1.8-2: profiler interrupt source (no PMU, HPET NMI)
+
+* **Choice:** sample on NMIs from an HPET comparator (one-shot, re-armed
+  each tick) routed to an IOAPIC input in 16..23 with NMI delivery to the
+  boot CPU, which forwards an NMI IPI to the other CPUs. The kernel reads
+  CPUID leaf 0xA and logs the PMU version, but has no PMU sampling path.
+* **Alternatives:** PMU overflow interrupts through the LAPIC LVT (needs
+  a PMU); `-accel whpx`; the LAPIC timer (maskable, so it misses code that
+  runs with interrupts off).
+* **Why:** QEMU TCG reports PMU version 0, and `-accel whpx` fails on the
+  development host ("WHPX: No accelerator found"), so a PMU path could not
+  be tested. An NMI clock still samples code with interrupts disabled.
+  QEMU's IOAPIC delivered the NMI only to the boot CPU when it was
+  addressed to physical destination 0xFF, hence the forwarding. QEMU's
+  `pc` machine advertises only HPET route 2 (the PIT's input); the tests
+  pass `-global hpet.hpet-intcap=0xff0104`, the routing QEMU gives q35 and
+  that Intel chipsets provide. Measured: about 830-880 NMIs per second per
+  CPU for a requested 1000 Hz under TCG.
+
+## D-1.8-3: symbols resolved on the host
+
+* **Choice:** samples carry the raw RIP, user/kernel, the process name and
+  its load bias; `tools/aurora_prof.py` resolves them with the `.symtab`
+  of `build/<variant>/kernel.elf` and of the program's ELF file.
+* **Alternatives:** an in-kernel symbol table (kallsyms); symbolizing in
+  the guest from `/dev/boot/kernel` and `/system/bin`.
+* **Why:** the build already has unstripped ELF files and the host can
+  read them, so the guest stays small. The load-bias field keeps this
+  correct once 0.9's static PIEs are merged (`proc_load_bias()` in
+  `kernel/core/prof.c` must then return `p->load_bias`).
+
+## D-1.8-4: crash dumps on a typed GPT partition, as an ELF core
+
+* **Choice:** a GPT partition of type
+  6A5B3C2D-8E1F-4A7B-9C0D-43524153484B ("Aurora crash dump") holds a
+  512-byte header and, from byte 4096, an ELF core file: `NT_PRPSINFO`,
+  `NT_AUXV` (AT_ENTRY), one `NT_PRSTATUS` per CPU and `PT_LOAD` segments
+  for the kernel image and the stack pages each CPU was on. EI_OSABI says
+  GNU/Linux so debuggers use their x86-64 `CORE` note parsers (LLDB
+  refuses a core of unknown OS). The panic path writes it through a polled
+  `panic_write` driver operation, which only NVMe implements (its own
+  bounce buffer and PRP list, completions polled without interrupts or
+  timers). The next boot reports the dump and serves it as
+  `/dev/crashdump`.
+* **Alternatives:** a reserved region inside the Aurora partition; a
+  private dump format plus a converter; dumping all of RAM; AHCI and
+  virtio-blk writers.
+* **Why:** a typed partition is never mistaken for data and is found the
+  same way as `/home` (D-0.8-5). ELF cores load in debuggers directly. The
+  kernel image plus stacks is enough for symbols, globals and every CPU's
+  backtrace, and keeps the dump at about 2.3 MB. NVMe is the disk of the
+  0.8 installer; other drivers can add `panic_write` later. User memory
+  and the heap are not dumped.
+
+## D-1.8-5: LLDB as the host debugger
+
+* **Choice:** the acceptance tests drive LLDB 23.1.5 from the LLVM
+  toolchain already installed on the development host (`lldb -b`). GDB is
+  not installed there, and no GDB build was downloaded.
+* **Alternatives:** fetching a pinned Windows GDB (an MSYS2 package or
+  w64devkit).
+* **Why:** the task allows LLDB when GDB is missing; LLDB speaks the GDB
+  remote protocol and reads ELF cores; and it avoids running a newly
+  downloaded executable. The stub sends a GDB-style target description
+  that includes the x87 registers GDB requires for i386:x86-64, but **no
+  test ran GDB itself**.
+
+## D-1.8-6: GDB stub on COM2, CPUs as threads, safe memory access
+
+* **Choice:** opt-in with `gdb=com2`. A byte from the debugger raises
+  COM2's IRQ; the trapping CPU runs the protocol with interrupts off and
+  stops the others with an NMI (they wait in the NMI handler with their
+  frames published). Each CPU is a thread. Breakpoints are `int3` written
+  through the direct-map alias of the page; memory reads and writes walk
+  the current page tables and go through the direct map. A step on a CPU
+  other than the one talking to the debugger releases only that CPU and
+  parks the talker; the stepping CPU takes over at its #DB.
+* **Alternatives:** QEMU's built-in gdbstub (`make debug`, already
+  there); a stub on COM1 multiplexed with the log; stopping CPUs with a
+  maskable IPI.
+* **Why:** the roadmap asks for a stub in the OS, which can also work on
+  real hardware. NMIs stop CPUs that spin with interrupts off. The
+  page-walk accessor never faults on a bad address, needs no SMAP window
+  (0.9: only `uaccess.S` may set AC), and patches read-only text without
+  changing its mapping, so W^X is untouched.
+
+## D-1.8-7: tracepoint overhead measured with the TSC
+
+* **Choice:** `trace bench` (SYS_TRACE BENCH) times, with interrupts off,
+  2,000,000 iterations of an empty loop and of the same loop with a
+  disabled tracepoint, then up to 8192 iterations with it enabled; the
+  suite takes the median of three runs.
+* **Why:** the 1.0g baseline method is not in `integration`, so the task
+  says to use the TSC. Under TCG the guest TSC follows host time, so the
+  numbers are emulator cycles: useful for comparison, not a statement
+  about real CPUs.
+
+## D-1.8-8: compositor workload and planted hot function (test builds)
+
+* **Choice:** in test builds the display server checks `/home/prof_load`
+  and `/home/prof_hot` once a second. The first makes it recompose the
+  whole screen every frame; the second also runs
+  `compositor_planted_hotspot()` after each frame for twice the frame's
+  time plus 4 ms. The profiler test requires that function to be the
+  display server's hottest, and reports the hottest function of the plain
+  workload as well.
+* **Why:** a known answer checks attribution and symbolization end to
+  end; making the duration relative to the measured frame time keeps it
+  the hottest on any host speed.
+
+## D-1.8-9: system call numbers
+
+* **Choice:** `SYS_TRACE` 180, `SYS_TRACE_MARK` 181, `SYS_PROF` 182, at
+  the end of the table as the task requires. `SYS_TRACE_MARK` runs without
+  the BKL and does nothing while the user category is disabled.

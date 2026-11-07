@@ -150,6 +150,27 @@ system are driven through the desktop.
 `AURORA_OVMF=qemu` uses QEMU's bundled firmware instead of the pinned one.
 Results: `build/test-results/hardware.json`.
 
+## 10. Observability (1.8): `make observability`
+
+`tools/observability_test.py` checks tracing, the profiler, the GDB stub
+and crash dumps ([observability.md](observability.md)). It drives **LLDB**
+(`C:\Program Files\LLVM\bin\lldb.exe`, D-1.8-5); GDB is not installed on
+the development host and was not run. Trace and profile data are read
+from the scratch NVMe disk image on the host (`tools/obsfile.py`).
+
+| Scenario | What it checks |
+|---|---|
+| trace-sched-smp4 | always `-smp 4`: `trace record -c sched,user,syscall,irq,fault,block` around `tracestress 4 20000 200` (4 threads x 20000 user tracepoints, yielding every 64): scheduler switches on all 4 CPUs, each of the 80000 marks recorded exactly once, 0 lost, records on disk = written; `trace view` in the guest; `tools/trace2chrome.py` output parses and has scheduler slices on 4 CPU tracks |
+| trace-overflow-counted | the reader drains every 3 s while 4 x 30000 marks fire: losses occur, recorded + lost accounts for every tracepoint (plus the display server's frame marks), no duplicates |
+| tracepoint-overhead | `trace bench 2000000` three times: disabled tracepoint cycles per call over an empty loop (median), enabled cost; the disabled one must be cheaper |
+| profile-compositor | `-global hpet.hpet-intcap=0xff0104`; display server workload with the planted hot function, `prof record -t 8`: `tools/aurora_prof.py` names `compositor_planted_hotspot` as the display server's hottest function, kernel samples are symbolized, every CPU took NMIs; a second profile of the plain full-recompose workload reports its hottest functions |
+| gdb-stub-breakpoint-step | `gdb=com2`, COM2 on a TCP socket: LLDB `gdb-remote`, breakpoint on `gdbstub_test_target` hit (via `echo bp > /dev/kdebug`), `thread step-inst` advances RIP, one thread per CPU, `g_ncpus_online` read through the stub, memory read, CPU 1's registers (at `-smp` > 1), breakpoint removed, detach, guest continues |
+| crash-dump-backtrace | NVMe disk with a crash-dump GPT partition; `echo crash > /dev/kdebug`: the dump header CRC matches, LLDB loads `kernel.elf` + the core: backtrace `panic <- crashtest_level3 <- crashtest_level2 <- crashtest_level1 <- kd_write <- dev8_write ...` up to `syscall_dispatch`, argument values, one thread per CPU, globals readable; after `system_reset` the next boot reports the dump |
+
+Results: `build/test-results/observability.json` (and `-smpN.json`),
+with the Chrome trace, both profiles, the LLDB transcripts and the core
+file under `build/test-results/obs-*`.
+
 ## Manual checks
 
 | Check | Procedure | Observed |

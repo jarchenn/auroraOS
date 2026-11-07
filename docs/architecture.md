@@ -42,6 +42,7 @@ server.
 | `kernel/memory/` | bitmap physical allocator, virtual layout, heap core + kernel heap |
 | `kernel/drivers/` | serial, framebuffer, PIC, LAPIC + IOAPIC, PIT, PS/2 controller (+ Caps Lock LED), keyboard & mouse decoders, ACPI tables (portable parser) + power, PCI, VirtIO core, virtio-blk, virtio-net |
 | `kernel/drivers/` (0.8) | PCI MSI/MSI-X, block layer, AHCI, NVMe, xHCI + USB HID/mass storage, e1000e, HDA, HPET; see [hardware.md](hardware.md) |
+| `kernel/core/` (1.8) | `trace.c` tracepoint rings, `prof.c` NMI profiler + NMI dispatch, `gdbstub.c` GDB remote stub on COM2, `crashdump.c` ELF core dumps and `/dev/kdebug`; see [observability.md](observability.md) |
 | `kernel/fs/` | path rules, VFS core + open-file table, ramfs and read-only backends, initramfs parser, PFS (persistent, copy-on-write) |
 | `kernel/graphics/` | rect math, surfaces + primitives (shared with user space), diagnostic console |
 | `user/gui/` | 0.7 desktop: display server, client library + toolkit + dialogs, TrueType text, apps (see [desktop.md](desktop.md)) |

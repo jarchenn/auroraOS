@@ -32,6 +32,7 @@ make stress              # 30-minute -smp 8 stress (0.5 acceptance)
 make posix               # 0.6 acceptance (10 scenarios incl. the Lua test suite)
 make desktop             # 0.7 acceptance (10 scenarios incl. golden screenshots)
 make hardware            # 0.8 drivers on QEMU models (12 scenarios; not real hardware)
+make observability       # 1.8 tracing, profiler, GDB stub, crash dumps (6 scenarios; needs lldb)
 AURORA_TEST_NIC=e1000e make network   # any suite on the e1000e NIC model
 python tools/desktop_test.py --update-goldens   # regenerate tests/golden (inspect them!)
 python tools/aurora_cc.py prog.c -o prog   # cross-compile a program
@@ -78,6 +79,16 @@ Test artefacts (JSON results, serial logs, screenshots) go to
    `_PRT` (needs AML), ECAM, NVMe/AHCI error recovery, USB endpoint-halt
    recovery and hub-port hot-plug, RTL8168 if the machine has one.
 10. 0.9 (hardening) is being built separately.
+11. **1.8 observability** (branch `roadmap-1.8`, on top of 0.8 in
+    `integration`; `docs/observability.md`, D-1.8-1..9, `make
+    observability`): tracepoints + `trace`, NMI profiler + `prof` +
+    `tools/aurora_prof.py`, GDB stub on COM2 (`gdb=com2`), ELF crash dumps
+    on a typed GPT partition (NVMe). Tested with LLDB only (GDB not
+    installed). Merge notes: with 0.9's PIEs, `proc_load_bias()` in
+    `kernel/core/prof.c` must return `p->load_bias`; 0.9 reorders
+    `interrupt_dispatch` (the 1.8 NMI/#BP/#DB hooks go first). Next: a PMU
+    sampling path on a host with WHPX or real hardware, call-graph
+    sampling, AHCI/virtio-blk `panic_write`, dumping user memory.
 
 ## Toolchain on the dev machine (installed with winget)
 
