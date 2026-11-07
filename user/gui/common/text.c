@@ -125,7 +125,9 @@ static bool load_face(int i)
         return false;
     }
     fclose(f);
-    if (!stbtt_InitFont(&fc->info, fc->data, stbtt_GetFontOffsetForIndex(fc->data, 0))) {
+    /* 0.9d: reject a malformed font before stb_truetype reads out of bounds. */
+    if (!font_file_ok(fc->data, (size_t)n) ||
+        !stbtt_InitFont(&fc->info, fc->data, stbtt_GetFontOffsetForIndex(fc->data, 0))) {
         free(fc->data);
         fc->data = NULL;
         return false;

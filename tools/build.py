@@ -100,6 +100,8 @@ HOST_TEST_SOURCES = [
     "kernel/fs/pfs.c",
     "kernel/net/proto.c",
     "kernel/drivers/acpi_tables.c",
+    "kernel/graphics/font_check.c", # 0.9d
+    "kernel/lib/usbhid.c",          # 0.9d
 ]
 
 
@@ -245,7 +247,8 @@ def build_user(variant: str) -> dict:
 # 0.7 desktop: the display server and the apps, all user processes. They
 # share the portable drawing code with the kernel (kernel/graphics, built in
 # AURORA_HOST mode against newlib) and the generated bitmap fonts.
-GUI_SHARED = ["kernel/graphics/rect.c", "kernel/graphics/surface.c", "kernel/lib/format.c", "kernel/fs/path.c",
+GUI_SHARED = ["kernel/graphics/rect.c", "kernel/graphics/surface.c", "kernel/graphics/font_check.c",
+              "kernel/lib/format.c", "kernel/fs/path.c",
               "kernel/lib/string.c"]
 GUI_APPS = ["terminal", "notes", "files", "settings", "welcome"]
 

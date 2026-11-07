@@ -212,6 +212,9 @@ class Guest:
     def type_text(self, text):
         for ch in text:
             self.key(*char_keys(ch))
+        # Let the last key be fully delivered before the caller does
+        # something else (e.g. a mouse drag), so no final keystroke is lost.
+        time.sleep(0.15)
 
     def mouse_move(self, dx, dy):
         """Relative PS/2 motion, split into small steps (the PS/2 protocol
