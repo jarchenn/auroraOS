@@ -63,6 +63,11 @@ def main():
                 panicked = True
                 findings.append({"kind": "lockdep", "detail": text[text.find("LOCKDEP:") - 20:][:1000]})
                 break
+            for m in re.finditer(r"@@FUZZ_STUCK worker=(\d+) nr=(-?\d+)", text):
+                key = ("stuck", m.group(2))
+                if key not in [(f["kind"], f.get("stackhash")) for f in findings]:
+                    findings.append({"kind": "stuck", "stackhash": m.group(2), "syscall": int(m.group(2)),
+                                     "detail": "worker blocked >10 s in this call (user-level wait, not a crash)"})
             for m in re.finditer(r"@@FUZZ_FINDING kind=(\S+) stackhash=([0-9a-f]+) nr=(\d+)", text):
                 key = (m.group(1), m.group(2))
                 if key not in [(f["kind"], f["stackhash"]) for f in findings]:

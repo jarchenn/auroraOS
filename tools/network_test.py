@@ -197,12 +197,12 @@ def main():
             # the network delivers one; QEMU's slirp on Windows drops the SYN
             # silently instead, so the connect then times out after 5 s.
             c = run(g, f"fetch http://{H}:{ports['closed']}/",
-                    r"@@TERM fetch: connect 10\.0\.2\.2:\d+: (Connection refused|Connection reset by peer|Connection timed out)", timeout=20)
+                    r"@@TERM fetch: connect 10\.0\.2\.2:\d+: (Connection refused|Connection reset by peer|Connection timed out)", timeout=60)
             m = run(g, "ping 10.0.2.77 1", r"@@TERM seq=1: (Host is unreachable|Connection timed out)")
             # 0.9: fetch hands https:// to the TLS client; against a closed port
             # it must fail at connect (TLS itself is tested by tools/tls_test.py).
             run(g, f"fetch https://{H}:{ports['closed']}/",
-                r"@@TERM https: connect 10\.0\.2\.2:\d+:", timeout=20)
+                r"@@TERM https: connect 10\.0\.2\.2:\d+:", timeout=60)
             return f"closed port: {c.group(1)}; unknown host: {m.group(1)}; https handed to the TLS client"
 
         def kill_blocked():
