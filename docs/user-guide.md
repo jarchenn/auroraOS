@@ -140,6 +140,8 @@ of erasing it:
 
 `install --status nvme0` shows what each menu entry boots.
 
+![Boot menu after an upgrade](screenshots/boot-menu-after-upgrade.png)
+
 **Rolling back:** when the boot menu appears (three seconds), press the
 **Down** arrow to select the "(previous)" entry and **Enter**. Your files
 are the same in both systems.
