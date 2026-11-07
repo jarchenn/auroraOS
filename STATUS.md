@@ -237,7 +237,7 @@ The 0.1–0.7 suites were re-run on the 0.9 kernel at `-smp 1` and `-smp 4`:
 | posix | 10/10 | 10/10 |
 | desktop | 10/10 | 10/10 |
 | storage | 5/5 | 5/5 |
-| network | 9/9 | 9/9 |
+| network | 10/10 | 10/10 |
 | smp | 8/8 | 8/8 |
 | hardening | 8/8 | 8/8 |
 
@@ -265,6 +265,7 @@ replaced the fixed 0x400000 load address).
 | 6 | `getrandom` blocks before seeding and never after | implemented+tested | `make hardening` `getrandom-blocks-until-seeded`: after the seed is forgotten (test op, CPU/virtio sources distrusted) a non-blocking call gets EAGAIN, a blocking call waited 30.5 s (-smp 1) / 13.6 s (-smp 4) for interrupt entropy, then 1000/1000 non-blocking calls succeed; at boot the pool is seeded at ~60-240 ms (RDSEED, jitter, virtio-rng), before init starts |
 | 7 | HTTPS fetch from a public site succeeds; expired, self-signed and wrong-hostname certs are rejected each time | implemented+tested | `make tls`: three rejections + a public example.com fetch with full validation |
 | 8 | A non-root fork bomb hits its limit; the desktop stays responsive | implemented+tested | `make hardening` `forkbomb-limited` (EAGAIN at `RLIMIT_NPROC`; Files opens afterwards) and `oom-no-panic` |
+| 9a | Monotonic and wall clocks separate; SNTP client service | implemented+tested | `make network` `sntp-wall-clock` (10/10 at -smp 1 and 4): `sntp` against a host SNTP server steps CLOCK_REALTIME to 2030-01-01 while CLOCK_MONOTONIC moves 0 ms; `sntp -d SECONDS` runs as a periodic service (init does not start it by default: no default server is reachable in the test environment) |
 | 9 | Threat model written | done | `docs/threat-model.md` (trusted vs untrusted, every syscall reviewed, a gap table) |
 
 ### Meltdown / KPTI

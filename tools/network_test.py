@@ -91,6 +91,26 @@ def dns_answer(query: bytes) -> bytes:
     return qid + b"\x81\x83" + struct.pack(">HHHH", 1, 0, 0, 0) + question  # NXDOMAIN
 
 
+# 0.9f: a minimal SNTP server that answers with a fixed time (2030-01-01
+# 00:00:00 UTC), so the test can see the guest's wall clock move to it.
+SNTP_UNIX = 1893456000
+
+
+class Sntp(socketserver.BaseRequestHandler):
+    def handle(self):
+        data, sock = self.request
+        if len(data) < 48:
+            return
+        ntp = SNTP_UNIX + 2208988800
+        resp = bytearray(48)
+        resp[0] = (0 << 6) | (4 << 3) | 4  # LI 0, v4, mode 4 (server)
+        resp[1] = 2                        # stratum 2
+        resp[24:32] = data[40:48]          # originate = client's transmit
+        struct.pack_into(">II", resp, 32, ntp, 0)  # receive
+        struct.pack_into(">II", resp, 40, ntp, 0)  # transmit
+        sock.sendto(bytes(resp), self.client_address)
+
+
 class Dns(socketserver.BaseRequestHandler):
     def handle(self):
         data, sock = self.request
@@ -105,7 +125,8 @@ def start_servers():
     tcp = socketserver.ThreadingTCPServer(("127.0.0.1", 0), TcpEcho)
     udp = socketserver.ThreadingUDPServer(("127.0.0.1", 0), UdpEcho)
     dns = socketserver.ThreadingUDPServer(("127.0.0.1", 0), Dns)
-    for s in (httpd, tcp, udp, dns):
+    sntp = socketserver.ThreadingUDPServer(("127.0.0.1", 0), Sntp)
+    for s in (httpd, tcp, udp, dns, sntp):
         s.daemon_threads = True
         threading.Thread(target=s.serve_forever, daemon=True).start()
     closed = socket.socket()
@@ -113,7 +134,7 @@ def start_servers():
     closed_port = closed.getsockname()[1]
     closed.close()  # nothing listens here any more
     return dict(http=httpd.server_address[1], tcp=tcp.server_address[1], udp=udp.server_address[1],
-                dns=dns.server_address[1], closed=closed_port), (httpd, tcp, udp, dns)
+                dns=dns.server_address[1], sntp=sntp.server_address[1], closed=closed_port), (httpd, tcp, udp, dns, sntp)
 
 
 def run(g, cmd, expect, timeout=30):
@@ -214,6 +235,18 @@ def main():
             run(g, f"fetch http://{H}:{ports['http']}/hello.txt", r"@@TERM Hello from the host!")
             return "a process blocked in recv() was killed; networking kept working"
 
+        def sntp():
+            # The wall clock steps to the server's time; the monotonic clock
+            # does not jump (CLOCK_MONOTONIC and CLOCK_REALTIME are separate).
+            m = run(g, f"sntp {H} {ports['sntp']}",
+                    r"@@SNTP server=\S+ offset_ms=(-?\d+) wall_s=(\d+) mono_jump_ms=(-?\d+)", timeout=30)
+            wall, jump = int(m.group(2)), int(m.group(3))
+            if not (SNTP_UNIX <= wall < SNTP_UNIX + 120):
+                raise GuestError(f"wall clock not set to the server time: {wall}")
+            if abs(jump) > 1000:
+                raise GuestError(f"monotonic clock jumped by {jump} ms")
+            return f"wall clock stepped by {int(m.group(1)) // 1000} s to 2030-01-01; monotonic moved {jump} ms"
+
         def internet():
             since = g.mark()
             g.type_text("nslookup example.com\n")
@@ -224,7 +257,7 @@ def main():
 
         for name, fn in (("dhcp", dhcp), ("icmp-ping", ping), ("dns", dns), ("udp-echo", udp), ("tcp-echo", tcp),
                          ("http-fetch", http_fetch), ("errors", refused), ("kill-blocked-socket", kill_blocked),
-                         ("internet-dns-optional", internet)):
+                         ("sntp-wall-clock", sntp), ("internet-dns-optional", internet)):
             check(name, fn)
         g.screendump(OUT / "network.png")
     finally:
