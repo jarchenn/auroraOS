@@ -88,6 +88,10 @@ HOST_TEST_SOURCES = [
     "kernel/lib/aes.c",       # 1.7
     "kernel/lib/argon2.c",
     "kernel/fs/crypt.c",
+    "kernel/fs/exfat.c",
+    "kernel/fs/ext2.c",
+    "kernel/fs/mediafs.c",
+    "kernel/fs/media.c",
 ]
 
 

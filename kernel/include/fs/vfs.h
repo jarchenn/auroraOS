@@ -41,6 +41,8 @@ enum vfs_err {
     VFS_ENOTEMPTY = -15,
     VFS_EIO = -16,
     VFS_EXDEV = -17,
+    VFS_EDQUOT = -18,  /* 1.7: the owner's quota on /home is reached */
+    VFS_ENOTSUP = -19, /* 1.7: not available here (e.g. snapshots without a data disk) */
 };
 
 #define VFS_O_READ 1u
@@ -93,6 +95,7 @@ const char *vfs_strerror(int err);
 
 /* Path helpers (fs/path.c) */
 bool vfs_valid_name(const char *name, size_t len);
+bool vfs_valid_media_name(const char *name, size_t len); /* 1.7: below /media and /snapshots */
 int vfs_normalize(const char *cwd, const char *path, char *out, size_t cap);
 /* Splits a normalised path into parent directory and final component. */
 int vfs_split(const char *norm, char *parent, size_t pcap, char *name, size_t ncap);
@@ -144,5 +147,33 @@ struct vfs_storage {
 };
 void vfs_storage(struct vfs_storage *out);
 void vfs_usage(struct vfs_usage *u);
+
+/* ---- 1.7: quotas per uid on the persistent /home (D-1.7-3) ----
+ * A limit counts the uid's file data in whole 4 KiB blocks. Writes,
+ * truncations and replacements that would exceed it fail with
+ * VFS_EDQUOT and leave the file as it was (a write call that would cross
+ * the limit fails as a whole). Limits are stored in the PFS (format 3) and survive restarts.
+ * 1.3's accounts attach here: account creation calls vfs_quota_set. */
+int vfs_quota_set(uint32_t uid, uint64_t limit_bytes); /* 0 removes; VFS_ENOTSUP without PFS */
+/* VFS_ENOENT when the uid has no limit (used is still filled). */
+int vfs_quota_get(uint32_t uid, uint64_t *limit_bytes, uint64_t *used_bytes);
+
+/* ---- 1.7: snapshots of the persistent /home (D-1.7-4) ---- */
+struct vfs_snapinfo {
+    char name[32];
+    uint64_t generation;
+    int64_t time;
+    uint32_t files;
+    bool mounted, damaged;
+};
+int vfs_snapshot_create(const char *name);
+int vfs_snapshot_delete(const char *name);          /* VFS_EBUSY while mounted and in use */
+int vfs_snapshot_info(uint32_t index, struct vfs_snapinfo *out); /* VFS_ENOENT past the end */
+/* Read-only view at /snapshots/<name>. */
+int vfs_snapshot_mount(const char *name);
+int vfs_snapshot_unmount(const char *name);
+/* Copies `relpath` (relative to /home) from the snapshot back into /home,
+ * with its mode and owner; replaces the live file if present. */
+int vfs_snapshot_restore(const char *name, const char *relpath);
 
 #endif
