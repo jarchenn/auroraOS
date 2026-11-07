@@ -224,7 +224,10 @@ bool e1000e_init(uint8_t mac[6], struct netdev *out)
     if (irq.mode == PCI_IRQ_MSIX)
         wr(IVAR, (1u << 31) | 0x8u | (0x8u << 8) | (0x8u << 16)); /* RxQ0, TxQ0, other -> vector 0 */
     wr(ITR, 0);
-    wr(IMS, (1u << 7) | (1u << 2) | (1u << 4)); /* RXT0, LSC, RXDMT0 */
+    /* RXT0, LSC, RXDMT0; with MSI-X the 82574 signals the per-queue causes
+     * RxQ0/TxQ0/Other (bits 20, 22, 24) routed by IVAR, so enable those too
+     * (without them no MSI-X message is ever sent). */
+    wr(IMS, (1u << 7) | (1u << 2) | (1u << 4) | (irq.mode == PCI_IRQ_MSIX ? (1u << 20) | (1u << 22) | (1u << 24) : 0));
     rd(ICR);
     *out = (struct netdev){ "e1000e", e_send, e_poll, e_wait };
     hwinfo_register(info);
