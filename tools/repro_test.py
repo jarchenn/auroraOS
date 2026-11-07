@@ -32,6 +32,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -95,6 +96,9 @@ def normalise(data: bytes, root: Path, build: Path = None) -> bytes:
             to = ("<ROOT>" + sep + "build").encode()
             data = data.replace(f.encode(), to)
             data = data.replace(f.lower().encode(), to)
+        # The flag stamps of an external build also record the extra
+        # -ffile-prefix-map options that exist only because of that path.
+        data = re.sub(rb"-ffile-prefix-map=<ROOT>[\\/]+build=\./build ", b"", data)
     for f in path_forms(root):
         data = data.replace(f.encode(), b"<ROOT>")
         data = data.replace(f.lower().encode(), b"<ROOT>")

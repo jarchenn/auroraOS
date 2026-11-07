@@ -262,7 +262,7 @@ def build_gui(variant: str, cc, base_flags, udir: Path, force: bool) -> dict:
     asset_c = generate(gen)
     stb = fetch_deps.file_dir("stb_truetype")
     flags = base_flags + ["-DAURORA_HOST=1", "-DAURORA_GUI=1", "-I", str(ROOT / "user/gui/include"),
-                          "-I", str(ROOT / "kernel/include"), "-I", str(gen), "-I", str(stb)]
+                          "-I", str(ROOT / "kernel/include"), "-I", gen.as_posix(), "-I", str(stb)]
     if variant == "test":
         flags.append("-DAURORA_TEST=1")
     stamp = gdir / "flags.txt"

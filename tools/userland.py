@@ -128,7 +128,7 @@ HEADER_REPLACEMENTS = [
 def target_flags(cc_extra=()):
     return ["--target=x86_64-unknown-none-elf", "-D__aurora__", "-fno-pic", "-fno-pie",
             "-fno-stack-protector", "-fno-stack-check", "-ffunction-sections", "-fdata-sections",
-            "-fno-omit-frame-pointer", "-nostdlibinc", "-isystem", str(SYSROOT / "include"),
+            "-fno-omit-frame-pointer", "-nostdlibinc", "-isystem", (SYSROOT / "include").as_posix(),
             "-O2", "-g"] + env.repro_flags() + list(cc_extra)
 
 
