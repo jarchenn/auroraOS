@@ -78,6 +78,8 @@ static void reload(void)
         F.sel = F.n - 1;
     F.gen = vfs_generation();
     TEST_EVENT("FILES path=%s entries=%d err=%d", F.path, F.n, F.err);
+    for (int i = 0; i < F.n && i < 24; i++) /* 1.6: row order for the tests */
+        TEST_EVENT("FILES_ENTRY i=%d name=%s", i, F.ents[i].name);
 }
 
 static void navigate(const char *path)

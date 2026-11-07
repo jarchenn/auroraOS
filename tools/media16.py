@@ -106,7 +106,7 @@ def host_test_sources():
     """Sources (and the include paths they need) added to every host test."""
     return ["-I", str(fetch_deps.file_dir("stb_image")),
             str(ROOT / "user/gui/common/bidi.c"), str(unicode_tables(env.BUILD / "gen-host")),
-            str(ROOT / "user/gui/common/image.c")]
+            str(ROOT / "user/gui/common/image.c"), str(ROOT / "user/gui/common/fontcheck.c")]
 
 
 def digest(*paths) -> str:

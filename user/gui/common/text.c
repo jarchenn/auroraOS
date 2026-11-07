@@ -5,6 +5,7 @@
  * shaped with HarfBuzz; see the "complex text" section at the end. */
 #include "gui/text.h"
 #include "gui/bidi.h"
+#include "gui/fontcheck.h"
 #include "graphics/font.h"
 #include <hb.h>
 #include <math.h>
@@ -141,7 +142,9 @@ static bool load_face(int i)
     }
     fclose(f);
     fc->len = n;
-    if (!stbtt_InitFont(&fc->info, fc->data, stbtt_GetFontOffsetForIndex(fc->data, 0))) {
+    /* 1.6: structural check before stb_truetype touches the file */
+    if (!font_sfnt_ok(fc->data, (size_t)n) ||
+        !stbtt_InitFont(&fc->info, fc->data, stbtt_GetFontOffsetForIndex(fc->data, 0))) {
         free(fc->data);
         fc->data = NULL;
         return false;
@@ -374,6 +377,11 @@ static void raster(struct text_font *f, struct glyph *g)
 {
     stbtt_fontinfo *info = &faces[g->face].info;
     float sc = face_scale(f, g->face);
+    if (!font_glyph_ok(faces[g->face].data, (size_t)faces[g->face].len, g->gi)) {
+        g->adv = 0; /* 1.6: a damaged glyph is not drawn */
+        g->w = g->h = 0;
+        return;
+    }
     int adv, lsb;
     stbtt_GetGlyphHMetrics(info, g->gi, &adv, &lsb);
     g->adv = adv * sc;

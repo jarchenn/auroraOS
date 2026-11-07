@@ -1,5 +1,6 @@
 /* Welcome window: shows /system/welcome.txt from the read-only initramfs. */
 #include "desktop/desktop.h"
+#include "gui/tk.h"
 #include "apps/app_util.h"
 #include "fs/vfs.h"
 #include "lib.h"
@@ -58,7 +59,20 @@ static void destroyed(struct window *w)
 
 static void resized(struct window *w) { wm_invalidate(w); }
 
-static const struct window_ops ops = { .render = render, .mouse = mouse, .key = key, .destroyed = destroyed, .resized = resized };
+/* 1.6: accessibility */
+static int a11y(struct window *w, struct a11y_node *out, int max)
+{
+    if (max < 3)
+        return 0;
+    a11y_node_set(&out[0], A11Y_LABEL, 1, rect_make(98, 24, w->content.w - 120, 26), "Welcome to Aurora", NULL, 0);
+    a11y_node_set(&out[1], A11Y_LABEL, 1, rect_make(24, 100, w->content.w - 48, w->content.h - 200), "Introduction",
+                  W.text, 0);
+    a11y_node_set(&out[2], A11Y_BUTTON, 1, start_btn(&w->content), "Get Started", NULL, A11Y_FOCUSED);
+    return 3;
+}
+
+static const struct window_ops ops = { .render = render, .mouse = mouse, .key = key, .destroyed = destroyed,
+                                       .resized = resized, .a11y = a11y };
 
 static struct window *welcome_open(const char *arg)
 {
