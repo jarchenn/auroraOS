@@ -228,7 +228,14 @@ static uint64_t stack_hash(const uint64_t *cov, long n)
 static void *worker_main(void *arg)
 {
     struct worker *w = arg;
-    w->scratch = malloc(SCRATCH);
+    /* The scratch buffer that syscalls may write into lives in its own
+     * mapping between two PROT_NONE guard pages: a random read() with a huge
+     * length then fails with EFAULT instead of overwriting the fuzzer's own
+     * coverage buffer and corpus (which an earlier version did). */
+    uint8_t *region = mmap(NULL, SCRATCH + 2 * 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    mprotect(region, 4096, PROT_NONE);
+    mprotect(region + 4096 + SCRATCH, 4096, PROT_NONE);
+    w->scratch = region + 4096;
     w->cov = malloc(COV_CAP * sizeof(uint64_t));
     memset(w->scratch, 0x41, SCRATCH);
     /* Live descriptors for fd arguments. Never 0/1/2: the fuzzer must not
