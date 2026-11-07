@@ -73,6 +73,33 @@ static void p_getrandom(void)
     aurora_test_event("GETRANDOM nonblock=%ld blocking=%ld nonzero=%d", nb, b, nonzero);
 }
 
+/* getrandom before and after seeding: the kernel forgets its seed and stops
+ * crediting CPU/virtio sources (test builds, root), so only interrupt timing
+ * can reseed it. Before: a non-blocking call fails with EAGAIN and a blocking
+ * call waits. After: 1000 non-blocking calls all succeed. */
+static void p_getrandom_unseed(void)
+{
+    uint8_t buf[32];
+    if (aurora_harden(AURORA_HARDEN_RANDOM_UNSEED, 0, NULL) < 0) {
+        aurora_test_event("GETRANDOM_UNSEED error=%s", strerror(errno));
+        return;
+    }
+    long nb = aurora_getrandom(buf, sizeof buf, AURORA_GRND_NONBLOCK);
+    uint64_t t0 = aurora_uptime_ms();
+    long b = aurora_getrandom(buf, sizeof buf, 0);
+    uint64_t waited = aurora_uptime_ms() - t0;
+    int fails = 0;
+    uint64_t t1 = aurora_uptime_ms();
+    for (int i = 0; i < 1000; i++)
+        if (aurora_getrandom(buf, sizeof buf, AURORA_GRND_NONBLOCK) != (long)sizeof buf)
+            fails++;
+    uint64_t after = aurora_uptime_ms() - t1;
+    aurora_test_event("GETRANDOM_UNSEED before_nonblock=%ld(%s) blocking=%ld waited_ms=%llu after_fails=%d "
+                      "after_1000_ms=%llu",
+                      nb, nb == -EAGAIN ? "EAGAIN" : "ok", b, (unsigned long long)waited, fails,
+                      (unsigned long long)after);
+}
+
 static void p_wx(void)
 {
     void *a = mmap(NULL, 4096, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -162,6 +189,8 @@ int main(int argc, char **argv)
         p_aslr();
     else if (!strcmp(cmd, "getrandom"))
         p_getrandom();
+    else if (!strcmp(cmd, "unseed"))
+        p_getrandom_unseed();
     else if (!strcmp(cmd, "wx"))
         p_wx();
     else if (!strcmp(cmd, "rlimit"))

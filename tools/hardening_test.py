@@ -118,6 +118,41 @@ def t_getrandom(d):
     return f"getrandom returned 32 random bytes (nonblock result {m.group(1)})"
 
 
+def t_getrandom_unseed(d):
+    """getrandom blocks before seeding and never after: the kernel forgets its
+    seed (test op) and must reseed from interrupt timing alone."""
+    term_focus(d)
+    since = d.g.mark()
+    d.g.type_text("hardentest unseed\n")
+    d.g.wait_for(r"@@TERM aurora:\S*\$ hardentest unseed\s*$", timeout=20, since=since)
+    # Mouse motion produces PS/2 interrupts, which feed the pool (like a user
+    # moving the mouse); the timer interrupts alone also get there.
+    pat = re.compile(r"@@GETRANDOM_UNSEED before_nonblock=(-?\d+)\(([^)]*)\) blocking=(-?\d+) waited_ms=(\d+) "
+                     r"after_fails=(\d+) after_1000_ms=(\d+)")
+    deadline = time.time() + 300
+    m = None
+    while time.time() < deadline:
+        m = pat.search(d.g.serial(), since)
+        if m:
+            break
+        if "AURORA_PANIC" in d.g.serial()[since:]:
+            raise GuestError("panic while waiting for the reseed")
+        d.g.mouse_move(5, 0)
+        d.g.mouse_move(-5, 0)
+        time.sleep(0.2)
+    if not m:
+        raise GuestError("getrandom never returned after the seed was forgotten")
+    nb, nb_err, blocking, waited, fails, after_ms = m.groups()
+    if int(nb) != -11:  # raw syscall result: -EAGAIN
+        raise GuestError(f"non-blocking getrandom before seeding did not fail with EAGAIN: {m.group(0)}")
+    if int(blocking) != 32 or int(waited) < 100:
+        raise GuestError(f"blocking getrandom did not wait for the seed: {m.group(0)}")
+    if int(fails) != 0:
+        raise GuestError(f"{fails} of 1000 calls failed after seeding")
+    return (f"before seeding: EAGAIN; blocking call waited {waited} ms for interrupt entropy; "
+            f"after: 1000/1000 non-blocking calls succeeded in {after_ms} ms")
+
+
 def t_wx(d):
     term_focus(d)
     m = run_cmd(d, "hardentest wx", r"@@WX wx=(\d)\(([^)]+)\) jit=(\d)\(([^)]+)\) mprotect_wx=(\d)\(([^)]+)\)")
@@ -165,8 +200,9 @@ SCENARIOS = [
     ("harden-status", t_status),
     ("harden-selftests", t_selftests),
     ("aslr-differs", t_aslr),
-    ("getrandom-blocks-then-fills", t_getrandom),
+    ("getrandom-fills", t_getrandom),
     ("w-xor-x", t_wx),
+    ("getrandom-blocks-until-seeded", t_getrandom_unseed),
     ("forkbomb-limited", t_forkbomb),
     ("oom-no-panic", t_oom),
 ]

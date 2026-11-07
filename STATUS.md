@@ -220,16 +220,36 @@ or `UBSAN:`.
 
 | Suite | Command | Result |
 |---|---|---|
-| Host unit tests | `make test` | 13/13 suites, 0 failures (adds `random`, `font`; heap-debug and static-PIE cases) |
+| Host unit tests | `make test` | 13/13 suites, 7700 checks, 0 failures (adds `random`, `font`; heap-debug, static-PIE and `pfs_fsck` cases) |
 | Image checks | `make check` | all pass (56 user programs static PIE ET_DYN W^X non-exec-stack; STAC/CLAC only in `uaccess_*`; kernel has the stack protector) |
-| Hardening | `make hardening` | 7/7 (status, 15 self-tests, ASLR-differs, getrandom, W^X, fork-bomb limited, OOM no-panic) |
+| Hardening | `make hardening` | 8/8 at -smp 1 and -smp 4 (status, 15 self-tests, ASLR-differs, getrandom fills, W^X, getrandom blocks until seeded, fork-bomb limited, OOM no-panic) |
 | Crash consistency | `make crashcheck` | 1,000/1,000 cut points: fsck clean, every fsynced file intact, no cross-contamination (1054 writes, 150 fsync marks, 12 files) |
 | TLS | `make tls` | expired / self-signed / wrong-hostname rejected; public HTTPS fetch (example.com) succeeds with full validation (local custom-CA positive is informational, D-0.9-14) |
-| Host parser fuzzers | `make fuzz` | ELF, PFS, net (IPv4/UDP/TCP/DNS/DHCP), font, USB HID: corpus replays clean; a ~45 s/each run found and fixed the font OOB read (now gated by `font_file_ok`) |
+| Host parser fuzzers | `make fuzz` | ELF, PFS, net (IPv4/UDP/TCP/DNS/DHCP), font, USB HID: libFuzzer + ASan; a first ~45 s pass found the font OOB read (fixed, gated by `font_file_ok`); then 120 s per target (ELF 21.6 M, PFS 33.3 M, net 15.8 M, font 27.3 M, USB HID 17.1 M executions) with no crash; the 849-input corpus replays clean |
 | Syscall fuzzer | `make syscall-fuzz` | `-smp 4`, 4 threads: see "Syscall fuzzer" below |
 
 The 0.1–0.7 suites were re-run on the 0.9 kernel at `-smp 1` and `-smp 4`:
-SMOKE_RESULTS. ASLR and SMAP changes were absorbed (the memory-isolation
+
+| Suite | `-smp 1` | `-smp 4` |
+|---|---|---|
+| smoke | 5/5 | 5/5 |
+| interaction | 23/23 | 23/23 |
+| posix | 10/10 | 10/10 |
+| desktop | 10/10 | 10/10 |
+| storage | 5/5 | 5/5 |
+| network | 9/9 | 9/9 |
+| smp | 8/8 | 8/8 |
+| hardening | 8/8 | 8/8 |
+
+How these were reached, honestly: the first `-smp 1` pass ran at the same
+time as a 1-hour syscall-fuzzer QEMU and showed 4 timeouts (interaction
+`input-limits` and `reboot-resets-ramfs`, posix `rename-unlink-reboot`,
+network `errors`) where the guest's serial output arrived later than the
+harness waited; interaction and posix were re-run alone and passed 23/23
+and 10/10. Network `errors` failed for a real reason — `fetch https://` now
+runs the TLS client instead of printing "not supported" — and the test was
+updated; at `-smp 4` its slirp-timeout steps needed 60 s instead of 20 s with
+the slower debug kernel. ASLR and SMAP changes were absorbed (the memory-isolation
 scenario now maps its own page at the peer's address; the static-PIE link
 replaced the fixed 0x400000 load address).
 
@@ -242,7 +262,7 @@ replaced the fixed 0x400000 load address).
 | 3 | Syscall fuzzer: 24 hours at `-smp 4` with no panic/hang/sanitizer report, or every finding fixed with a reproducer | **partial** | 1-hour run (below), 0 kernel crashes after fixing F-0.9-1. The 24-hour criterion is **not yet met**; command: `make syscall-fuzz SECONDS=86400` (or `python tools/syscall_fuzz.py --smp 4 --seconds 86400`) |
 | 4 | Each parser fuzzer runs with no new crashes | implemented+tested | `make fuzz` replays the repo corpus clean; `make fuzz-run` fuzzes. One finding (font OOB) fixed and added as a regression seed |
 | 5 | Power-loss harness: 1,000 random cut points, all passing the three checks | implemented+tested | `make crashcheck`: 1,000/1,000 (virtio-blk; NVMe pending 0.8, D-0.9-12) |
-| 6 | `getrandom` blocks before seeding and never after | implemented+tested | `make hardening` `getrandom`; the kernel logs the seed time and sources; host `random` checks the primitives |
+| 6 | `getrandom` blocks before seeding and never after | implemented+tested | `make hardening` `getrandom-blocks-until-seeded`: after the seed is forgotten (test op, CPU/virtio sources distrusted) a non-blocking call gets EAGAIN, a blocking call waited 30.5 s (-smp 1) / 13.6 s (-smp 4) for interrupt entropy, then 1000/1000 non-blocking calls succeed; at boot the pool is seeded at ~60-240 ms (RDSEED, jitter, virtio-rng), before init starts |
 | 7 | HTTPS fetch from a public site succeeds; expired, self-signed and wrong-hostname certs are rejected each time | implemented+tested | `make tls`: three rejections + a public example.com fetch with full validation |
 | 8 | A non-root fork bomb hits its limit; the desktop stays responsive | implemented+tested | `make hardening` `forkbomb-limited` (EAGAIN at `RLIMIT_NPROC`; Files opens afterwards) and `oom-no-panic` |
 | 9 | Threat model written | done | `docs/threat-model.md` (trusted vs untrusted, every syscall reviewed, a gap table) |
