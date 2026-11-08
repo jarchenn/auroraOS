@@ -52,7 +52,7 @@ def host_tool() -> Path:
     obj = env.BUILD / "host-tools" / "harfbuzz-subset.o"
     obj.parent.mkdir(parents=True, exist_ok=True)
     print("  HOSTCXX harfbuzz-subset (font subsetter)")
-    pm = env.host_repro_flags()  # 1.0d path mapping for every compile
+    pm = env.host_repro_flags(cc)  # 1.0d path mapping for every compile
     subprocess.run([cxx, "-O1", "-std=c++17", "-fno-exceptions", "-fno-rtti"] + pm + ["-c", str(hb / "harfbuzz-subset.cc"),
                     "-o", str(obj)], check=True)
     cobj = env.BUILD / "host-tools" / "cjksubset.o"

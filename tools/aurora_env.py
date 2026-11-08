@@ -92,11 +92,16 @@ def repro_flags():
     return flags + ["-fdebug-compilation-dir=."]
 
 
-def host_repro_flags():
+def host_repro_flags(cc=None):
     """The path mappings of repro_flags() for host compilers (the 1.6 font
     subsetter, fuzz targets): -ffile-prefix-map is understood by GCC and
-    clang alike, -fdebug-compilation-dir only by clang."""
-    return [f for f in repro_flags() if f.startswith("-ffile-prefix-map=")]
+    clang alike, -fdebug-compilation-dir only by clang. clang targeting
+    Windows also stamps COFF objects with the build time unless told not
+    to (-mno-incremental-linker-compatible)."""
+    flags = [f for f in repro_flags() if f.startswith("-ffile-prefix-map=")]
+    if cc and IS_WINDOWS and "clang" in Path(cc).name.lower():
+        flags.append("-mno-incremental-linker-compatible")
+    return flags
 
 
 def portable(text: str) -> str:

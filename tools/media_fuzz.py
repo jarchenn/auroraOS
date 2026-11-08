@@ -89,7 +89,7 @@ def build_one(name, cc, libfuzzer):
            "-I", str(fetch_deps.file_dir("stb_image")), "-I", str(fetch_deps.file_dir("stb_truetype")),
            "-I", str(fetch_deps.source_dir("harfbuzz") / "src")]
     san = ["-fsanitize=fuzzer,address,undefined"] if libfuzzer else ["-fsanitize=address,undefined"]
-    base = ["-g", "-O1", "-DAURORA_HOST=1", "-DAURORA_FUZZ=1", "-fno-omit-frame-pointer", "-w"] + env.host_repro_flags()
+    base = ["-g", "-O1", "-DAURORA_HOST=1", "-DAURORA_FUZZ=1", "-fno-omit-frame-pointer", "-w"] + env.host_repro_flags(cc)
     if not libfuzzer:
         san = [s for s in san]
     objs = []
