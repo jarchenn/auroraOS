@@ -38,9 +38,9 @@ bool pmm_core_is_used(const struct pmm *p, phys_addr_t addr);
 
 #ifndef AURORA_HOST
 void pmm_init(void);
-phys_addr_t pmm_alloc_page(void);
+phys_addr_t pmm_alloc_page(void);        /* zeroed page, 0 on OOM */
 /* 0.8b: takes exactly these free pages (pstore); false if any is in use. */
-bool pmm_claim_range(phys_addr_t pa, size_t pages);        /* zeroed page, 0 on OOM */
+bool pmm_claim_range(phys_addr_t pa, size_t pages);
 phys_addr_t pmm_alloc_contig(size_t pages); /* zeroed, physically contiguous */
 void pmm_free_page(phys_addr_t addr);
 void pmm_reclaim_bootloader(void);

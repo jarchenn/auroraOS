@@ -176,12 +176,18 @@ void pstore_init(void)
     hdr->panic_ms = 0;
     hdr->hdr_crc = hdr_crc(hdr);
     irq_restore(f);
-    klog("pstore: 64 KiB at phys %llx, boot #%llu%s", (unsigned long long)region,
+    /* 0.9a: addresses go to the serial port only, never to the console,
+     * the pstore ring or the UDP log. */
+    klog_serial("pstore: 64 KiB at phys %llx, boot #%llu%s", (unsigned long long)region,
          (unsigned long long)hdr->boot_seq, valid ? "" : " (no earlier record)");
     if (prev_text && prev_panicked) {
         klog("pstore: previous boot #%llu ended in a panic; report follows (also in /dev/pstore)",
              (unsigned long long)prev_seq);
-        /* Echo the panic report line by line. */
+        /* Echo the panic report line by line, to the serial port only: it
+         * holds kernel addresses (RIP, registers, CR3, backtrace), and klog
+         * would put them on the console, into this boot's pstore ring and
+         * out over netlog. The full report stays readable as root through
+         * /dev/pstore (root-only node). */
         const char *p = strstr_k(prev_text, "--- panic report ---\n");
         const char *end = strstr_k(prev_text, "--- last kernel log ---\n");
         if (p && end) {
@@ -194,7 +200,7 @@ void pstore_init(void)
                 memcpy(line, p, n);
                 line[n] = 0;
                 if (n)
-                    klog("pstore| %s", line);
+                    klog_serial("pstore| %s", line);
                 p += n + (p + n < end && p[n] == '\n');
             }
         }

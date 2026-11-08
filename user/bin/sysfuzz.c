@@ -109,7 +109,7 @@ struct worker {
     uint64_t seed;
     uint8_t *scratch;
     uint64_t *cov;
-    long fds[8];
+    long fds[12];
     int nfds;
     /* corpus of argument tuples that reached new coverage */
     struct { long nr; long a[ARGS]; } corpus[CORPUS];
@@ -250,6 +250,16 @@ static void *worker_main(void *arg)
     fd = open("/home", O_RDONLY | O_NONBLOCK, 0); /* a directory */
     if (fd >= 0)
         w->fds[w->nfds++] = fd;
+    /* Merge 0.8+0.9: the 0.8 device nodes (registered nodes, core/devnode.c),
+     * read-only so the fuzzer cannot write a disk or trigger the
+     * /dev/pstore forced panic: read/lseek/ioctl/poll/fstat with random
+     * arguments still reach every dev8 path and the drivers' ioctls. */
+    static const char *const dev8[] = { "/dev/hwinfo", "/dev/disks", "/dev/pstore", "/dev/boot/kernel" };
+    for (unsigned i = 0; i < sizeof dev8 / sizeof dev8[0] && w->nfds < (int)(sizeof w->fds / sizeof w->fds[0]); i++) {
+        fd = open(dev8[i], O_RDONLY | O_NONBLOCK, 0);
+        if (fd >= 0)
+            w->fds[w->nfds++] = fd;
+    }
     int pfd[2];
     if (pipe2(pfd, O_NONBLOCK) == 0) {
         w->fds[w->nfds++] = pfd[0];

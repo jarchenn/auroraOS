@@ -304,17 +304,26 @@ bool vmm_map_framebuffer(phys_addr_t pa, size_t bytes)
  * removed (device registers stay mapped for the kernel's lifetime). The
  * same physical page is only mapped once. */
 static uint64_t mmio_next = VMM_MMIO_BASE + PAGE_SIZE;
-static struct { phys_addr_t pa; uint64_t va; uint64_t pages; } mmio_maps[64];
+static struct { phys_addr_t pa; uint64_t va; uint64_t pages; bool writable; } mmio_maps[64];
 static int mmio_count;
 
+/* Device registers: uncached (PCD|PWT), never executable (NX), writable only
+ * on request. Merge 0.8+0.9: the reuse lookup now runs under vmm_lock (0.8
+ * drivers on other CPUs map BARs too) and only reuses a mapping that is at
+ * least as writable as asked for, so a read-only mapping (CR0.WP) is never
+ * handed to a driver that writes. */
 void *vmm_map_mmio(phys_addr_t pa, size_t bytes, bool writable)
 {
     phys_addr_t base = ALIGN_DOWN(pa, PAGE_SIZE);
     uint64_t pages = (ALIGN_UP(pa + bytes, PAGE_SIZE) - base) / PAGE_SIZE;
-    for (int i = 0; i < mmio_count; i++)
-        if (base >= mmio_maps[i].pa && base + pages * PAGE_SIZE <= mmio_maps[i].pa + mmio_maps[i].pages * PAGE_SIZE)
-            return (void *)(uintptr_t)(mmio_maps[i].va + (pa - mmio_maps[i].pa));
     uint64_t f = spin_lock_irqsave(&vmm_lock);
+    for (int i = 0; i < mmio_count; i++)
+        if (base >= mmio_maps[i].pa && base + pages * PAGE_SIZE <= mmio_maps[i].pa + mmio_maps[i].pages * PAGE_SIZE &&
+            (mmio_maps[i].writable || !writable)) {
+            void *r = (void *)(uintptr_t)(mmio_maps[i].va + (pa - mmio_maps[i].pa));
+            spin_unlock_irqrestore(&vmm_lock, f);
+            return r;
+        }
     if (!pages || mmio_count >= (int)ARRAY_LEN(mmio_maps) || mmio_next + pages * PAGE_SIZE > VMM_MMIO_BASE + (1ull << 30)) {
         spin_unlock_irqrestore(&vmm_lock, f);
         return NULL;
@@ -330,6 +339,7 @@ void *vmm_map_mmio(phys_addr_t pa, size_t bytes, bool writable)
     mmio_maps[mmio_count].pa = base;
     mmio_maps[mmio_count].va = va;
     mmio_maps[mmio_count].pages = pages;
+    mmio_maps[mmio_count].writable = writable;
     mmio_count++;
     spin_unlock_irqrestore(&vmm_lock, f);
     return (void *)(uintptr_t)(va + (pa - base));

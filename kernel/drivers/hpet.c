@@ -8,6 +8,7 @@
 #include "memory/virtual.h"
 #include "core/time.h"
 #include "core/log.h"
+#include "core/random.h"
 #include "arch/x86_64/io.h"
 #include "lib.h"
 
@@ -88,6 +89,21 @@ void hpet_init(void)
             cpu_pause();
         r1 = time_ms() * 1000000ull;
         t1 = rdtsc();
+    }
+    if (hpet) {
+        /* Merge 0.8+0.9: the beat between the TSC and the HPET counter as
+         * extra CSPRNG input. Mixed in but credited 0 bits: under emulation
+         * both clocks come from the host's, so no entropy estimate could be
+         * argued (D-0.9-8 credits only what it can justify; RDSEED, boot
+         * jitter, interrupt timing and virtio-rng do the seeding). */
+        uint64_t s[64];
+        for (int i = 0; i < 64; i++) {
+            uint64_t h = rd(0xF0);
+            for (int spin = 0; spin < 100000 && rd(0xF0) == h; spin++)
+                cpu_pause(); /* bounded: a stuck counter must not hang the boot */
+            s[i] = rdtsc() ^ (h << 40);
+        }
+        random_add_device(s, sizeof s, 0, RANDOM_SRC_JITTER);
     }
     uint64_t dt = r1 - r0;
     tsc_hz = dt ? (t1 - t0) * 1000000000ull / dt : 0;
