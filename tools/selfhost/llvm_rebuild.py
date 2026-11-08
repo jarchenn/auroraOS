@@ -265,6 +265,10 @@ def main():
             ship.add(p)
     roots = [(BUILD.resolve(), "llvm/build"), (SRC.resolve(), "llvm/src"), (sysroot, "llvm/sysroot")]
     lines = []
+    # never ship what the makefile builds (precompiled headers, objects,
+    # libraries, programs): make must rebuild them on Aurora
+    built = {(BUILD / o).resolve() for e in order for o in e["outs"]}
+    ship = {p for p in ship if p not in built and p.suffix not in (".pch", ".o", ".a")}
     # clang's own headers: the Aurora clang has the same ones (toolchain package)
     resdir = (env.HOST_LLVM_BIN.parent / "lib" / "clang").resolve()
     for p in sorted(ship):

@@ -85,6 +85,22 @@ bugs the merged runs found are fixed: a page-table page lost by fork loops
 `copy_to_user`/`copy_from_user`, so no 0.8 code needed SMAP changes (audit
 in STATUS.md).
 
+## 1.1 (Self-hosting), branch `roadmap-1.1`
+
+Aurora builds its own kernel and image: `make selfhost` (QEMU `-smp 4 -m 4G`,
+about 15 minutes of build on Aurora) compares every output with the host
+build; the last run was 169/169 identical. Pieces: `tools/selfhost/build.mk`
+(the build without Python), `tools/native/abt.c` (every non-compiler step,
+also used by build.py), `/work` (page-backed RAM file system), GNU make,
+tar, a git client (`make vcs`), and the toolchain from
+`python tools/toolchain.py all` (host LLVM 23.1.5 from the pinned source
+into `build/host-llvm`, which `aurora_env` now prefers; clang/ld.lld/llvm-ar
+for Aurora into `build/toolchain/package`). The compiler self-rebuild is a
+reduced target (`make selfhost-compiler`, STATUS.md). Docs:
+`docs/self-hosting.md`, D-1.1-1..11. The toolchain build needs CMake/Ninja
+(pinned downloads on Windows, system packages elsewhere) and ~6 GB of disk;
+`make clean` keeps `build/host-llvm` and `build/toolchain`.
+
 ## Known gaps and next steps
 
 1. **Desktop architecture** (0.7, `docs/desktop.md`): software rendering,
