@@ -118,6 +118,13 @@ Test artefacts (JSON results, serial logs, screenshots) go to
     `interrupt_dispatch` (the 1.8 NMI/#BP/#DB hooks go first). Next: a PMU
     sampling path on a host with WHPX or real hardware, call-graph
     sampling, AHCI/virtio-blk `panic_write`, dumping user memory.
+15. Branch `integration-1.6-1.8` = `integration` + `roadmap-1.8` +
+    `roadmap-1.6` with the fixes in STATUS.md ("Integration of 1.8 and
+    1.6"), D-INT-1 (free pages return to their baseline; `memwatch`,
+    posix `memory-baseline`) and D-INT-2 (the compressed initramfs must
+    stay under 7 MiB for the 128 MiB boot; `build.py` enforces it, about
+    150 KB of room is left in the test image). It was not fast-forwarded
+    onto `integration`, which another worktree had checked out.
 
 ## Toolchain on the dev machine (installed with winget)
 

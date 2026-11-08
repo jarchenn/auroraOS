@@ -1042,3 +1042,69 @@ D-1.8-N so they never collide with other releases' records. See
   0.7 golden image `settings-appearance.png` is regenerated for that.
 * **Why:** the pages need room; the golden image shows the same text
   samples at the same sizes, now in the wider window.
+
+## Integration of 1.6 and 1.8
+
+Decisions made while merging `roadmap-1.8` and `roadmap-1.6` onto
+`integration` (IDs D-INT-N).
+
+## D-INT-1: kernel-stack page tables exist from boot; free-page baselines wait for a quiet system
+
+* **Finding:** `posix` `fork-1000` failed by exactly one page under host
+  load. Two causes, neither a leak that grows with time:
+  1. Each of the 160 task slots has a fixed kernel-stack address (40 KiB
+     apart). The first task ever to use a slot in a new 2 MiB range made
+     `paging_map_4k` allocate a page table, which was never given back.
+     When a workload raised the number of live tasks above its previous
+     peak (`forktest wide 40`; under host load a forked child's slot is
+     reaped a little late, so the next child takes the next slot), the
+     free count dropped by one page for good. Shown with the new
+     `aurora_klog.kernel_table_pages` counter (the former `reserved2`).
+  2. forktest read its "before" count 100 ms after starting, while the
+     Terminal, the display server and the kernel's message buffers were
+     still reacting to the typed command (2-5 pages, given back within a
+     second on an idle host, much later under load).
+  The "one page per minute" idle drift reported by 1.6 has two bounded
+  sources, found with `memwatch` (per-process resident pages) and 1.8's
+  page-fault tracepoints (`trace record -c fault`, symbolized with the
+  display server's ELF): the Terminal's 400-line scrollback (a 193 KB
+  static array, demand-paged as lines arrive; at most 47 pages; it
+  moves only when commands print, which is how 1.6 measured), and, since
+  1.0g, the display server's frame-time sample arrays (`perf.c`, 24 KiB
+  of BSS, one more page every 512 frames for the first 1024 frames, a
+  frame a second at idle for the menu-bar clock).
+* **Choice:** `vmm_kstack_reserve(MAX_TASKS)` creates the page tables of
+  every kernel-stack slot in `sched_init` (4 pages); kernel stacks then
+  never allocate page tables. The display server touches its sample
+  arrays in `perf_init`. `forktest` and the new `memwatch` take a
+  count only after it has held still for 2 s (at most 120 s), and warm up
+  their own code paths first. Regression test: `posix`
+  `memory-baseline` (`forktest wide 40 3`: three rounds of 40 children
+  alive at once, each round back to the baseline; then 60 s idle with no
+  change).
+* **Why:** a bounded high-water allocation still breaks the 72-hour
+  soak's rule that free memory returns to its baseline; reserving four
+  pages up front is simpler than freeing empty page tables.
+
+## D-INT-2: the initramfs fits Limine's 7 MiB at 128 MiB
+
+* **Finding:** the merged tree's images did not boot in a 128 MiB UEFI
+  guest (media `lowmem-128M`, smoke's 128 MiB boot): Limine stopped with
+  "High memory allocator: Out of memory" while loading the 7.66 MB
+  (release) / 7.81 MB (test) compressed initramfs. The kernel's memory
+  map shows why: Limine places the module in the only free stretch it
+  has, 1-8 MiB (OVMF's own data begins at 8 MiB). Padded images measure
+  the limit: 7,340,032 bytes boot, 7,444,889 do not. 1.6 alone was at
+  7.31 MB; 1.0f's Greeter (243 KB) and 1.8's tools pushed it over.
+* **Choice:** programs go into the initramfs without symbol tables
+  (`llvm-strip --strip-all` copies in `build/<variant>/stripped/`; the
+  symbols stay in `build/<variant>/user` for `aurora_prof.py`):
+  -399 KB. The DejaVu fonts go in with their TrueType hints dropped and
+  every glyph kept (`cjksubset --all`; stb_truetype never ran the hint
+  programs): -205 KB. Now 7.05 MB (release) and 7.19 MB (test), and
+  `build.py` refuses an initramfs over 7 MiB.
+* **Why:** both keep every feature and every pixel; a second Limine
+  module or a different compressor would have touched the installer's
+  two-generation ESP layout (1.0e) or the kernel's inflater. The budget
+  is small (150 KB for the test image), so the build check stops the
+  next addition at build time rather than at a 128 MiB boot.

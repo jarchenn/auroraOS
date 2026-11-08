@@ -610,6 +610,56 @@ movement in Notes (its grid draws right-to-left rows shaped; the caret
 moves logically), vertical text, virtio-gpu hot-plug and per-output mode
 changes, 2D acceleration.
 
+## Integration of 1.8 and 1.6 (branch `integration-1.6-1.8`)
+
+`integration` (803d2f2: 0.8 + 1.0d/e/f/g) + `roadmap-1.8` + `roadmap-1.6`,
+merged in that order with `--no-ff` (5a391bd, f70038a). The work was done
+on the local branch `integration-1.6-1.8` because `integration` itself
+is checked out in another agent's locked worktree. Decisions D-INT-1/2.
+
+Merge resolutions: shared documents keep every section (testing.md:
+observability is section 12, media section 13); Makefile targets are
+the union; `GUI_APPS` keeps 1.0f's greeter and adds 1.6's viewer and
+a11y; the display server includes 1.0g's `perf.h` (frame stats) and
+1.6's `ime.h`, and keeps 1.8's frame marks; Settings' About text is
+1.6's. `roadmap-1.6` had committed 36 text files with CRLF line endings
+(whole-file rewrites); conflicted files were re-merged with CRLF
+normalised on all three sides and all of 1.6's files are stored with LF.
+`docs/syscalls.md` is regenerated for SYS_TRACE/SYS_TRACE_MARK/SYS_PROF;
+`gen_syscall_ref.py` counts the dispatcher's pre-BKL `if (nr == SYS_X)`
+fast path (SYS_TRACE_MARK) as dispatched. AURORA_DISP_OUTPUTS 0x4405 does
+not collide with anything.
+
+Fixes on the merged tree:
+
+* Reproducibility of the 1.6 pieces: the font subsetter (HarfBuzz's
+  `harfbuzz-subset.cc`, `cjksubset.c`) and the fuzz targets are compiled
+  with the 1.0d `-ffile-prefix-map` options; llvm-mingw clang stamped the
+  subsetter's COFF objects with the build time (now
+  `-mno-incremental-linker-compatible`); the HarfBuzz flag stamp is
+  stored path-free. `repro_test.py` now also requires the HarfBuzz
+  object, the stb_image object, the bidi tables, the CJK subset font, the
+  Images and a11y apps and 1.8's trace/prof programs to exist and match.
+* The images did not boot at 128 MiB any more (D-INT-2): Limine has 7 MiB
+  for the compressed initramfs there. Programs go in stripped, the DejaVu
+  fonts unhinted (every glyph kept, pixels unchanged); 7.05 MB release,
+  7.19 MB test; `build.py` refuses more than 7 MiB.
+* `fork-1000` / idle memory drift (D-INT-1): kernel-stack page tables are
+  created at boot (a new task peak used to cost a page table for good);
+  forktest waits for a quiet system before counting and warms up its
+  own paths; the display server touches its 1.0g frame-stat arrays at
+  start. The remaining idle "drift" is the Terminal's bounded scrollback.
+  New: `memwatch`, `forktest wide`, `aurora_klog.kernel_table_pages`,
+  posix scenario `memory-baseline` (fails on the tree without the
+  kernel fix with `kernel_tables=1` per round, passes with it).
+* media `audio-capture` timed the capture with the guest clock, which
+  loses PIT ticks under host load (2 s measured as 556 ms); it is now
+  timed on the host.
+
+### Final run
+
+FINAL_RUN_PLACEHOLDER
+
 ## Later items
 
 | Item | Status | Evidence |
