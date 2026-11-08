@@ -165,6 +165,7 @@ static int ps2_resume(void)
     uint64_t f = irq_save();
     bool kbd_before = have_kbd;
     bool ok = ps2_init();
+    input_dev_resume();
     irq_restore(f);
     if (kbd_before && !ok)
         return AE_IO;

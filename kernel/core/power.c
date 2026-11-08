@@ -23,6 +23,7 @@
 #include "drivers/acpi.h"
 #include "drivers/acpi_aml.h"
 #include "drivers/cpuidle.h"
+#include "core/devpm.h"
 #include "fs/vfs.h"
 #include "memory/heap.h"
 #include "abi/aurora_abi.h"
@@ -267,7 +268,7 @@ static long info_read(void *ctx, struct file *f, uint64_t pos, void *buf, size_t
 {
     UNUSED(ctx);
     UNUSED(f);
-    size_t cap = 4096;
+    size_t cap = 8192;
     char *t = kmalloc(cap);
     if (!t)
         return AE_NOMEM;
@@ -308,6 +309,7 @@ static long info_read(void *ctx, struct file *f, uint64_t pos, void *buf, size_t
                             (unsigned long long)acpi_work_dropped(),
                             (unsigned long long)power_event_seq());
     n += cpuidle_info(t + n, cap - n);
+    n += devpm_info(t + n, cap - n);
     kfree(sn);
     long r = 0;
     if (pos < n) {

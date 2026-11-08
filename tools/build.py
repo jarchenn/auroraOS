@@ -376,6 +376,20 @@ def vars_copy(dirpath: Path) -> Path:
     return dst
 
 
+def host_test_extra(stem):
+    """1.4: tests that need uACPI (its object API) link it with the host
+    kernel-API stubs of the AML fuzzer."""
+    if stem != "test_acpi_power":
+        return []
+    u = fetch_deps.source_dir("uacpi")
+    env.require("uacpi (run make deps)", (u / ".verified").exists() and u)
+    return (["-I" + str(u / "include"), "-I" + str(ROOT / "tools/fuzz/harness"),
+             "-DUACPI_DEFAULT_LOG_LEVEL=UACPI_LOG_ERROR", "-Wno-unused-parameter", "-Wno-sign-compare",
+             "-Wno-missing-field-initializers", "-Wno-implicit-fallthrough",
+             str(ROOT / "kernel/drivers/acpi_power.c"), str(ROOT / "tools/fuzz/harness/aml_host_os.c")]
+            + [str(x) for x in sorted((u / "source").glob("*.c"))])
+
+
 def cmd_test(args):
     cc = env.require("host-cc", env.host_cc())
     out = BUILD / "host-tests"
@@ -395,7 +409,8 @@ def cmd_test(args):
     failed = 0
     for t in tests:
         exe = out / (t.stem + env.EXE)
-        cmd = [cc] + flags + (san if use_san else []) + [str(t), str(ROOT / "tests/host/harness.c")] + common + ["-o", str(exe)]
+        cmd = [cc] + flags + (san if use_san else []) + [str(t), str(ROOT / "tests/host/harness.c")] + common
+        cmd += host_test_extra(t.stem) + ["-o", str(exe)]
         r = subprocess.run(cmd)
         if r.returncode != 0:
             print(f"FAIL (compile) {t.stem}")

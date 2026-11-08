@@ -5,8 +5,9 @@
  *                           cycle=K" on /dev/power, that the kernel's cycle
  *                           counter advanced and that uptime never ran
  *                           backwards; prints "@@PT_CYCLE n=K ..." each time
- *   powertest events S [N]  prints /dev/power events for S seconds or until
- *                           N events ("@@PT_EVENT <line>")
+ *   powertest events S [N [TEXT]]  prints /dev/power events for S seconds,
+ *                           until N events (0 = no limit) or until an event
+ *                           containing TEXT ("@@PT_EVENT <line>")
  *   powertest status        SYS_POWER_STATUS as "@@PT_STATUS k=v ..."
  *   powertest idle S        idle residency and wakeups per second of every
  *                           CPU over S seconds, from /dev/powerinfo
@@ -117,7 +118,7 @@ static int cycles(int n)
     return 0;
 }
 
-static int events(int seconds, int max)
+static int events(int seconds, int max, const char *until)
 {
     int fd = open("/dev/power", O_RDONLY | O_NONBLOCK);
     if (fd < 0) {
@@ -128,7 +129,8 @@ static int events(int seconds, int max)
     uint64_t end = aurora_uptime_ms() + (uint64_t)seconds * 1000;
     int got = 0;
     char buf[4096];
-    while (aurora_uptime_ms() < end && (!max || got < max)) {
+    int stop = 0;
+    while (!stop && aurora_uptime_ms() < end && (!max || got < max)) {
         int r = read_events(fd, buf, sizeof buf, 500);
         if (r < 0)
             return 1;
@@ -137,6 +139,8 @@ static int events(int seconds, int max)
         for (char *line = strtok(buf, "\n"); line; line = strtok(NULL, "\n")) {
             aurora_test_event("PT_EVENT %s", line);
             got++;
+            if (until && strstr(line, until))
+                stop = 1;
         }
     }
     aurora_test_event("PT_EVENTS_DONE n=%d", got);
@@ -165,9 +169,10 @@ static int read_idle(struct cpu_idle *c, int max, unsigned long long *uptime, ch
         char m[16];
         if (sscanf(line, "cpuidle method=%15s", m) == 1) {
             snprintf(method, mcap, "%s", m);
-            char *u = strstr(line, "uptime_ms=");
+            /* the HPET clock: PIT ticks fall behind on a loaded host */
+            char *u = strstr(line, "clock_us=");
             if (u)
-                *uptime = strtoull(u + 10, NULL, 10);
+                *uptime = strtoull(u + 9, NULL, 10) / 1000;
         } else if (sscanf(line, "cpu index=%u idle_entries=%llu idle_us=%llu ticks=%llu idle_ticks=%llu", &idx, &e, &us,
                           &ticks, &iticks) == 5 && idx < (unsigned)max) {
             c[idx].entries = e;
@@ -212,11 +217,11 @@ int main(int argc, char **argv)
     if (argc >= 3 && !strcmp(argv[1], "cycles"))
         return cycles(atoi(argv[2]));
     if (argc >= 3 && !strcmp(argv[1], "events"))
-        return events(atoi(argv[2]), argc >= 4 ? atoi(argv[3]) : 0);
+        return events(atoi(argv[2]), argc >= 4 ? atoi(argv[3]) : 0, argc >= 5 ? argv[4] : NULL);
     if (argc >= 2 && !strcmp(argv[1], "status"))
         return status();
     if (argc >= 3 && !strcmp(argv[1], "idle"))
         return idle(atoi(argv[2]));
-    printf("usage: powertest cycles N | events SECONDS [N] | status | idle SECONDS\n");
+    printf("usage: powertest cycles N | events SECONDS [N [TEXT]] | status | idle SECONDS\n");
     return 2;
 }

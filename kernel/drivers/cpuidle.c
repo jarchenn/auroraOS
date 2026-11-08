@@ -90,8 +90,10 @@ static void detect_idle(void)
         idle_reason = "CPUID leaf 5 lacks the MWAIT extensions";
         return;
     }
-    if (c & 2)
-        mwait_ecx = 1; /* interrupts break MWAIT even when masked */
+    /* ECX stays 0: MWAIT is entered right after STI (the STI shadow covers
+     * it), so the "interrupts break MWAIT" extension is not needed, and
+     * QEMU's TCG raises #GP for any non-zero ECX. */
+    mwait_ecx = 0;
     /* Deepest C-state with at least one sub-state (EDX: 4 bits per Cn). */
     mwait_hint = 0;
     for (int n = 7; n >= 1; n--)
@@ -319,9 +321,9 @@ size_t cpuidle_info(char *t, size_t cap)
 {
     size_t n = 0;
     uint64_t hz = tsc_frequency();
-    n += (size_t)k_snprintf(t + n, cap - n, "cpuidle method=%s reason=\"%s\" uptime_ms=%llu tsc_khz=%llu\n",
+    n += (size_t)k_snprintf(t + n, cap - n, "cpuidle method=%s reason=\"%s\" uptime_ms=%llu clock_us=%llu tsc_khz=%llu\n",
                             use_mwait ? "mwait" : "hlt", idle_reason, (unsigned long long)time_ms(),
-                            (unsigned long long)(hz / 1000));
+                            (unsigned long long)(hpet_ns() / 1000), (unsigned long long)(hz / 1000));
     for (uint32_t i = 0; i < g_ncpus && n < cap - 128; i++) {
         struct cpu *c = &g_cpus[i];
         if (!c->online)

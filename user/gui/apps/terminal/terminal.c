@@ -185,6 +185,7 @@ static void cmd_help(void)
         "  ps / kill <pid>      list / stop user processes",
         "  ifconfig / netstat   network interface / sockets; see ping, nslookup, fetch",
         "  reboot / poweroff    restart / switch off the machine (ACPI S5)",
+        "  sleep / suspend      suspend to RAM (ACPI S3); `sleep N` runs the program",
         "Quote arguments with \"...\"; inside quotes \\n is a newline.",
         "PgUp/PgDn or the wheel scroll, Up/Down history. Ctrl+C cancels the line or",
         "stops the foreground program; Ctrl+D sends it end-of-input.",
@@ -1022,6 +1023,18 @@ static void execute(const char *line)
         out_color(C_DIM, "powering off...");
         if (aurora_power(2) != 0)
             outf(C_ERROR, "poweroff: %s", strerror(errno));
+    }
+    else if ((!strcmp(c, "sleep") && cl.argc == 1) || !strcmp(c, "suspend")) {
+        /* 1.4: the machine sleeps; the Terminal carries on after resume. */
+        struct aurora_power_status ps;
+        if (aurora_power_status(&ps) != 0 || !ps.s3_supported) {
+            out_color(C_ERROR, "sleep: suspend to RAM is not supported on this machine");
+        } else {
+            out_color(C_DIM, "going to sleep...");
+            TEST_EVENT("TERM_SLEEP");
+            if (aurora_power(3) != 0)
+                outf(C_ERROR, "sleep: %s", strerror(errno));
+        }
     }
     else if (!strcmp(c, "reboot")) {
         out_color(C_DIM, "restarting...");

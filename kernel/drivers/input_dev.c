@@ -188,3 +188,18 @@ int input_dev_poll(struct file *f, int events)
         return AURORA_POLLERR;
     return (pending() ? AURORA_POLLIN : 0) & events;
 }
+
+/* 1.4 S3: the PS/2 devices were reset; a half-received scan sequence or
+ * mouse packet from before the suspend is meaningless now. */
+void input_dev_resume(void)
+{
+    kbd_scanner_init(&I.kbd);
+    mouse_decoder_init(&I.mouse);
+    if (ps2_mouse_has_wheel())
+        I.mouse.size = 4;
+    uint8_t b;
+    while (byte_ring_pop(ps2_kbd_ring(), &b))
+        ;
+    while (byte_ring_pop(ps2_mouse_ring(), &b))
+        ;
+}

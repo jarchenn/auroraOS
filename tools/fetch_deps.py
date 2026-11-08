@@ -196,11 +196,45 @@ def source_dir(name: str) -> Path:
     return THIRD_PARTY / f"{name}-{s['version']}"
 
 
+PATCHES = ROOT / "tools" / "patches"
+
+
+def patch_file(name: str):
+    """1.4: Aurora's local fixes to a pinned source (tools/patches/<name>-
+    <version>.py, a list of exact replacements), or None."""
+    s = SOURCES[name]
+    f = PATCHES / f"{name}-{s['version']}.py"
+    return f if f.exists() else None
+
+
+def expected_stamp(name: str) -> str:
+    s = SOURCES[name]
+    f = patch_file(name)
+    if not f:
+        return s["digest"]
+    return s["digest"] + "+patch:" + hashlib.sha256(f.read_bytes()).hexdigest()
+
+
+def apply_patches(name: str, tree: Path) -> int:
+    f = patch_file(name)
+    if not f:
+        return 0
+    ns = {}
+    exec(compile(f.read_text(), str(f), "exec"), ns)  # our own file, in the repository
+    for rel_path, old, new in ns["PATCHES"]:
+        target = tree / rel_path
+        text = target.read_text(encoding="utf-8")
+        if text.count(old) != 1:
+            sys.exit(f"error: {f.name}: the text to replace occurs {text.count(old)} times in {rel_path}")
+        target.write_text(text.replace(old, new), encoding="utf-8")
+    return len(ns["PATCHES"])
+
+
 def fetch_source(name: str) -> None:
     s = SOURCES[name]
     dest = source_dir(name)
     stamp = dest / ".verified"
-    if stamp.exists() and stamp.read_text().strip() == s["digest"]:
+    if stamp.exists() and stamp.read_text().strip() == expected_stamp(name):
         print(f"{name} {s['version']}: already present in {dest.relative_to(ROOT)}")
         return
     print(f"{name} {s['version']}: downloading {s['url']}")
@@ -231,11 +265,12 @@ def fetch_source(name: str) -> None:
             elif m.isfile():
                 out.parent.mkdir(parents=True, exist_ok=True)
                 out.write_bytes(tf.extractfile(m).read())
+    n = apply_patches(name, tmp)
     if dest.exists():
         shutil.rmtree(dest)
     tmp.rename(dest)
-    stamp.write_text(s["digest"] + "\n")
-    print(f"{name} {s['version']}: verified {s['algo']} {digest[:16]}...")
+    stamp.write_text(expected_stamp(name) + "\n")
+    print(f"{name} {s['version']}: verified {s['algo']} {digest[:16]}..." + (f", {n} local fix(es) applied" if n else ""))
 
 
 def main() -> int:
