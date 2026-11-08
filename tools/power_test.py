@@ -359,9 +359,10 @@ def s3_desktop_entry_points():
         g.type_text("open settings\n")
         d.wait_focus("Settings", since, timeout=30)
         w = d.window("Settings")
-        # tabs: 5 x 100 px centred in the content area, y 12..38
+        # tabs: since 1.6 seven of 84 px (were five of 100) centred in the
+        # content area, y 12..38; Display is the second
         cw = w["w"]
-        tab_x = (cw - 500) // 2 + 100 + 50
+        tab_x = (cw - 7 * 84) // 2 + 84 + 42
         d.click(*d.content_point("Settings", tab_x, 25))
         g.wait_for(r"@@SETTINGS tab=Display", timeout=20)
         time.sleep(0.5)
