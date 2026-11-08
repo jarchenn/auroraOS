@@ -99,11 +99,14 @@ intact after reboot; and runs the `-smp 8` stress. Result: **7/7**, plus the
 `posixtest` (printf/malloc/file I/O/mmap/8 pthreads), a `cat | grep | wc -l
 >` pipeline checked against a host-side count, Ctrl+C under `sh`,
 `proctest` (segfaulting child via waitpid, exec, posix_spawn, orphans,
-pipes, poll, dup), `forktest 1000` (free page baseline), `sigtest`
+pipes, poll, dup), `forktest 1000` (free page baseline),
+`memory-baseline` (integration, D-INT-1: `forktest wide 40 3`, 40
+children alive at once, every round back to the free-page baseline,
+then `memwatch 60 10` on the idle desktop with no change), `sigtest`
 (register-clobbering handlers, pending signals, EINTR, SA_RESTART),
 `permtest` (uid 1000 vs a root 0600 file), VT100 rendering, `rentest`
 across a reboot with a data disk, and Lua 5.4.9's test suite (portable
-subset, `_U`). Result: **10/10 at -smp 1 and at -smp 4**.
+subset, `_U`). 11 scenarios since the 1.6/1.8 integration.
 
 ## 8. Desktop: `make desktop`
 

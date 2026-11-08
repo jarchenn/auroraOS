@@ -442,7 +442,8 @@ struct aurora_klog {
     uint64_t heap_peak, heap_limit;
     uint64_t usable_pages;
     uint32_t kbd_dropped, mouse_dropped;
-    uint32_t sockets, reserved2;
+    uint32_t sockets;
+    uint32_t kernel_table_pages; /* page-table pages of the kernel half (was reserved) */
 };
 
 #define AURORA_MAX_CPUS 16

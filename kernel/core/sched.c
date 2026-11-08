@@ -67,6 +67,7 @@ void sched_init(void)
     c->slice_left = SCHED_SLICE_TICKS;
     c->online = true;
     gdt_set_kernel_stack(t->stack_top);
+    vmm_kstack_reserve(MAX_TASKS); /* no page-table growth when tasks come and go */
     c->idle = task_create("idle0", idle_main, NULL, NULL);
     if (!c->idle)
         panic("sched: cannot create idle task");

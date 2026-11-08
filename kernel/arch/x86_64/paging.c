@@ -87,6 +87,17 @@ static uint64_t *pd_entry(uint64_t *pml4, uint64_t va)
     return &pd[idx(va, 1)];
 }
 
+bool paging_ensure_tables(uint64_t *pml4, uint64_t va)
+{
+    uint64_t *pdpt = next_table(&pml4[idx(va, 3)], true, false);
+    if (!pdpt)
+        return false;
+    uint64_t *pd = next_table(&pdpt[idx(va, 2)], true, false);
+    if (!pd)
+        return false;
+    return next_table(&pd[idx(va, 1)], true, false) != NULL;
+}
+
 bool paging_is_2m(uint64_t *pml4, uint64_t va)
 {
     uint64_t *e = pd_entry(pml4, va);
@@ -181,4 +192,26 @@ uint64_t paging_free_user_half(uint64_t *pml4)
         pml4[i] = 0;
     }
     return pages;
+}
+
+uint64_t paging_count_kernel_tables(const uint64_t *pml4)
+{
+    uint64_t n = 0;
+    for (unsigned i = 256; i < 512; i++) {
+        uint64_t e3 = pml4[i];
+        if (!(e3 & PTE_P))
+            continue;
+        n++;
+        const uint64_t *pdpt = table_virt(e3);
+        for (unsigned j = 0; j < 512; j++) {
+            uint64_t e2 = pdpt[j];
+            if (!(e2 & PTE_P) || (e2 & PTE_PS))
+                continue;
+            n++;
+            const uint64_t *pd = table_virt(e2);
+            for (unsigned k = 0; k < 512; k++)
+                n += (pd[k] & PTE_P) && !(pd[k] & PTE_PS);
+        }
+    }
+    return n;
 }

@@ -8,7 +8,7 @@
 #define MAX_SAMPLES 1024
 
 static volatile sig_atomic_t want_dump, want_full;
-static uint64_t cyc[MAX_SAMPLES], pxs[MAX_SAMPLES];
+static uint64_t cyc[MAX_SAMPLES], pxs[MAX_SAMPLES], sorted[MAX_SAMPLES];
 static unsigned nsamples;
 static uint64_t nframes;
 static int full_left;
@@ -26,6 +26,13 @@ static void on_usr2(int sig) { (void)sig; want_full = 1; }
 
 void perf_init(void)
 {
+    /* Touch the sample arrays now (D-INT-1): left to demand paging they
+     * took one more page every 512 frames for the first 1024 frames
+     * (a frame a second at idle, for the menu-bar clock), so the display
+     * server's footprint crept up for 17 minutes after every boot. */
+    memset(cyc, 0, sizeof cyc);
+    memset(pxs, 0, sizeof pxs);
+    memset(sorted, 0, sizeof sorted);
     struct sigaction sa;
     memset(&sa, 0, sizeof sa);
     sa.sa_flags = SA_RESTART; /* never turn a client read into EINTR */
@@ -43,7 +50,6 @@ static int cmp_u64(const void *a, const void *b)
 
 static void report(const char *kind)
 {
-    static uint64_t sorted[MAX_SAMPLES];
     unsigned n = nsamples < MAX_SAMPLES ? nsamples : MAX_SAMPLES;
     uint64_t px = 0;
     memcpy(sorted, cyc, n * sizeof sorted[0]);

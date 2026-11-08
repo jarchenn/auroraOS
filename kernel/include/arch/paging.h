@@ -26,5 +26,9 @@ extern uint64_t paging_table_pages;
 uint64_t paging_get_pte(uint64_t *pml4, uint64_t va);
 bool paging_ensure_pml4_entry(uint64_t *pml4, unsigned index);
 uint64_t paging_free_user_half(uint64_t *pml4);
+/* Page-table pages below the kernel half of pml4 (PDPTs, PDs, PTs). */
+uint64_t paging_count_kernel_tables(const uint64_t *pml4);
+/* Creates the PDPT, PD and PT covering va (kernel half) if missing. */
+bool paging_ensure_tables(uint64_t *pml4, uint64_t va);
 
 #endif

@@ -25,6 +25,7 @@
 #include "arch/percpu.h"
 #include "arch/x86_64/io.h"
 #include "memory/physical.h"
+#include "memory/virtual.h"
 #include "fs/vfs.h"
 #include "net/net.h"
 #include "kalloc.h"
@@ -1437,6 +1438,7 @@ void syscall_dispatch(struct interrupt_frame *f)
         k.kbd_dropped = ps2_kbd_ring()->dropped;
         k.mouse_dropped = ps2_mouse_ring()->dropped;
         k.sockets = (uint32_t)sock_count();
+        k.kernel_table_pages = (uint32_t)vmm_kernel_table_pages();
         k.firmware = g_boot.firmware_type == LIMINE_FIRMWARE_TYPE_X86BIOS ? 1
                      : g_boot.firmware_type == LIMINE_FIRMWARE_TYPE_EFI32  ? 3
                                                                            : 2;

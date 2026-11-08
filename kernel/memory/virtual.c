@@ -89,6 +89,14 @@ bool vmm_map_fresh(uint64_t va, size_t bytes)
 
 uint64_t vmm_translate(uint64_t va) { return paging_translate(kernel_pml4, va); }
 
+uint64_t vmm_kernel_table_pages(void)
+{
+    uint64_t f = spin_lock_irqsave(&vmm_lock);
+    uint64_t n = paging_count_kernel_tables(kernel_pml4);
+    spin_unlock_irqrestore(&vmm_lock, f);
+    return n;
+}
+
 void vmm_init(void)
 {
     g_vmm.nx = g_cpu.nx;
@@ -224,6 +232,22 @@ uint64_t vmm_kstack_alloc(int slot)
     if (!vmm_map_fresh(bottom, KSTACK_SIZE))
         return 0;
     return bottom + KSTACK_SIZE;
+}
+
+/* 1.6/1.8 integration: the page tables of every kernel-stack slot are
+ * created once at boot. Before, the first task to use a slot in a new
+ * 2 MiB range allocated a page table that was never given back, so a
+ * workload that raised the number of tasks above its previous peak (for
+ * instance fork-1000 under host load, where a child's slot is reaped a
+ * little late) lowered the free-page count for good. */
+void vmm_kstack_reserve(int slots)
+{
+    uint64_t start = KSTACK_REGION, end = KSTACK_REGION + (uint64_t)slots * KSTACK_SLOT;
+    uint64_t f = spin_lock_irqsave(&vmm_lock);
+    for (uint64_t va = ALIGN_DOWN(start, 2ull << 20); va < end; va += 2ull << 20)
+        if (!paging_ensure_tables(kernel_pml4, va))
+            panic("vmm: cannot allocate kernel-stack page tables");
+    spin_unlock_irqrestore(&vmm_lock, f);
 }
 
 void vmm_kstack_free(int slot)
