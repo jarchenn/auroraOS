@@ -56,7 +56,7 @@ from qemu_harness import Guest, GuestError  # noqa: E402
 
 OUT = env.RESULTS  # AURORA_TEST_RESULTS (side-by-side runs)
 WORK = env.RESULTS / f"storage2-work-smp{os.environ.get('AURORA_TEST_SMP', '1')}"
-SH = env.BUILD / "test" / "user" / "sh"
+SH = env.BUILD / "test" / "stripped" / "sh"  # /system/bin holds the stripped copies (D-INT-2)
 results = []
 MIB = 1 << 20
 
@@ -547,7 +547,7 @@ def snapshot_restore():
     got = crc_lines(serial)
     check(got.get("/snapshots/before-cleanup/docs/draft.txt") == (crc(draft), len(draft)),
           f"snapshot copy of draft.txt: {got.get('/snapshots/before-cleanup/docs/draft.txt')}")
-    tool = (env.BUILD / "test" / "user" / "true").read_bytes()
+    tool = (env.BUILD / "test" / "stripped" / "true").read_bytes()
     check(got.get("/snapshots/before-cleanup/docs/tool.bin") == (crc(tool), len(tool)), "snapshot copy of tool.bin")
     check(got.get("/home/docs/draft.txt") == (crc(draft), len(draft)), "restored draft.txt")
     check(re.search(r"[Rr]ead-only file system", serial), "writing into the snapshot was not refused")
@@ -609,9 +609,12 @@ MARKER = b"AURORA-SECRET-PLAINTEXT-MARKER-1.7"
 
 
 def type_pass(g, text, since):
-    g.wait_for(r"@@CRYPT_PROMPT", timeout=300, since=since)
+    """Types `text` at the next passphrase prompt after `since`; returns
+    the end of that prompt in the serial log (a later prompt is after it)."""
+    m = g.wait_for(r"@@CRYPT_PROMPT", timeout=300, since=since)
     time.sleep(0.3)
     g.type_text(text + "\n")
+    return m.end()
 
 
 @scenario
@@ -622,9 +625,11 @@ def encryption():
           "echo autorun-done\npoweroff\n")
     g = autorun_guest("crypt1", s1, cmdline="crypt=new", data_disk=str(disk))
     with g:
-        type_pass(g, PASS, 0)
-        s = g.mark()
-        type_pass(g, PASS, s)
+        # The confirmation prompt is searched for after the first one, not
+        # after a mark taken once typing returned: with 0.9's typing flow
+        # control the kernel could print it before the mark (merge 1.3+0.9).
+        first = type_pass(g, PASS, 0)
+        type_pass(g, PASS, first)
         g.wait_for(r"@@CRYPT_FORMAT ok=1", timeout=600)
         g.wait_for(r"@@HOME dev=vblk formatted=1 crypt=1", timeout=120)
         g.wait_for(r"autorun-done", timeout=300)
