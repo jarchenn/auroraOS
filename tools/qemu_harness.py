@@ -209,8 +209,23 @@ class Guest:
         return self._pos
 
     # ---- input ---------------------------------------------------------
-    def key(self, *keys, hold_ms=40):
-        self.command("send-key", keys=[{"type": "qcode", "data": k} for k in keys], **{"hold-time": hold_ms})
+    def key(self, *keys, hold_ms=None):
+        """Presses keys (a chord: modifiers first) and releases them.
+
+        By default the presses and releases go to QEMU in ONE
+        input-send-event command, so the key-up can never lag behind the
+        key-down. send-key releases after `hold-time` on a QEMU timer; on a
+        loaded host that timer fired late while the guest kept running, the
+        display server's key repeat (500 ms) kicked in, and typed commands
+        came out as "exxxx..." or overflowed the line (network suite at
+        -smp 4, merge 0.8+0.9). hold_ms keeps the old timed behaviour."""
+        if hold_ms is not None:
+            self.command("send-key", keys=[{"type": "qcode", "data": k} for k in keys], **{"hold-time": hold_ms})
+        else:
+            ev = [{"type": "key", "data": {"down": True, "key": {"type": "qcode", "data": k}}} for k in keys]
+            ev += [{"type": "key", "data": {"down": False, "key": {"type": "qcode", "data": k}}}
+                   for k in reversed(keys)]
+            self.command("input-send-event", events=ev)
         time.sleep(0.03)
 
     def type_text(self, text):
