@@ -655,6 +655,18 @@ Fixes on the merged tree:
 * media `audio-capture` timed the capture with the guest clock, which
   loses PIT ticks under host load (2 s measured as 556 ms); it is now
   timed on the host.
+* media `audio-mix` failed once (first final run) when QEMU's hda-codec
+  dropped a 2048-frame block under host load: it found the second stream
+  by subtracting the first at a fixed offset. The mixer now logs what
+  each period took from each client (@@MIXP, test builds); the test
+  rebuilds the exact output and checks the capture as hda-wav-playback
+  does (bit-exact runs, only traced QEMU drops, only counted underruns).
+* `upgrade-and-rollback` failed once (first final run): "nvme: command 0
+  timed out", a Flush at the installer's commit step while the host was
+  busy writing; QEMU's fsync took over 5 s. NVMe, AHCI and virtio-blk
+  now allow 30 s per command (Linux's default).
+* `upgrade_test` compared the program the Terminal copies out of
+  `/system/bin` with the unstripped build; it now uses the stripped copy.
 
 ### Final run
 
