@@ -532,6 +532,21 @@ struct aurora_display_present {
     struct aurora_display_rect r[AURORA_DISP_RECTS];
 };
 
+/* 1.6: multiple displays (virtio-gpu scan-outs). The screen the server
+ * attaches is the bounding box of the outputs, arranged left to right;
+ * PRESENT sends each damaged rectangle to every output it touches. */
+#define AURORA_DISP_OUTPUTS 0x4405     /* struct aurora_display_outputs * */
+#define AURORA_DISP_MAX_OUTPUTS 4
+struct aurora_display_outputs {
+    uint32_t n;
+    uint32_t driver;           /* 0 boot framebuffer, 1 virtio-gpu */
+    struct {
+        int32_t x, y, w, h;    /* in screen coordinates */
+        uint32_t enabled;      /* the host reports a connected display */
+        uint32_t reserved;
+    } out[AURORA_DISP_MAX_OUTPUTS];
+};
+
 /* /dev/input (one opener at a time): fixed-size records. Keys carry PS/2
  * scan code set 1 values (0xE0-prefixed codes as 0x100 | code); layouts
  * live in user space (keymap files). */

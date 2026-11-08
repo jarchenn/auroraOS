@@ -2,6 +2,7 @@
  * (drivers/display.h). Runs under the BKL. */
 #include "drivers/display.h"
 #include "drivers/framebuffer.h"
+#include "drivers/virtio_gpu.h"
 #include "drivers/pci.h"
 #include "core/file.h"
 #include "core/process.h"
@@ -29,6 +30,7 @@ static struct {
     uint32_t max_w, max_h;
     uint32_t generation;
     struct file *owner;
+    bool vgpu; /* 1.6: scan-out through virtio-gpu (multiple outputs) */
     struct shm_obj *buf;
     uint32_t bw, bh, bstride;
     uint64_t presents, pixels;
@@ -54,6 +56,15 @@ static void dispi_write(uint16_t idx, uint16_t v)
 
 void display_init(void)
 {
+    /* 1.6: a virtio-gpu, when there is one, drives the display (it also
+     * works without a boot framebuffer: the console is then serial only). */
+    if (virtio_gpu_init()) {
+        D.vgpu = true;
+        uint32_t w, h;
+        virtio_gpu_bounds(&w, &h);
+        klog("display: virtio-gpu, %ux%u desktop", w, h);
+        return;
+    }
     const struct pci_dev *d = pci_find(0x1234, 0x1111);
     if (!d || !fb_ready())
         return;
@@ -130,7 +141,7 @@ struct file *display_open(int *err)
         *err = AE_BUSY;
         return NULL;
     }
-    if (!fb_ready()) {
+    if (!fb_ready() && !D.vgpu) {
         *err = AE_NODEV;
         return NULL;
     }
@@ -165,6 +176,13 @@ void display_close(struct file *f)
 static void info(struct aurora_display_info *out)
 {
     memset(out, 0, sizeof *out);
+    if (D.vgpu) { /* 1.6: the outputs' bounding box; no mode setting */
+        virtio_gpu_bounds(&out->width, &out->height);
+        out->nmodes = 1;
+        out->modes[0].width = out->width;
+        out->modes[0].height = out->height;
+        return;
+    }
     out->width = g_fb.width;
     out->height = g_fb.height;
     out->can_set_mode = D.bochs;
@@ -236,6 +254,8 @@ long display_ioctl(struct process *p, struct file *f, uint64_t req, uint64_t arg
         int r = copy_from_user(p, &m, arg, sizeof m);
         if (r)
             return r;
+        if (D.vgpu)
+            return AE_NOTSUP; /* 1.6: virtio-gpu outputs keep their size */
         detach(); /* the old buffer no longer matches the screen */
         return display_set_mode(m.width, m.height);
     }
@@ -271,10 +291,37 @@ long display_ioctl(struct process *p, struct file *f, uint64_t req, uint64_t arg
             return AE_INVAL;
         if (!D.buf)
             return AE_INVAL;
-        for (uint32_t i = 0; i < pr.n; i++)
-            present_rect(pr.r[i]);
+        for (uint32_t i = 0; i < pr.n; i++) {
+            if (D.vgpu)
+                virtio_gpu_present(D.buf, D.bstride, D.bw, D.bh, pr.r[i].x, pr.r[i].y, pr.r[i].w, pr.r[i].h);
+            else
+                present_rect(pr.r[i]);
+        }
         D.presents++;
         return 0;
+    }
+    case AURORA_DISP_OUTPUTS: { /* 1.6 */
+        struct aurora_display_outputs o;
+        memset(&o, 0, sizeof o);
+        if (D.vgpu) {
+            struct vgpu_output v[AURORA_DISP_MAX_OUTPUTS];
+            int n = virtio_gpu_outputs(v, AURORA_DISP_MAX_OUTPUTS);
+            o.n = (uint32_t)n;
+            o.driver = 1;
+            for (int i = 0; i < n; i++) {
+                o.out[i].x = v[i].x;
+                o.out[i].y = v[i].y;
+                o.out[i].w = v[i].w;
+                o.out[i].h = v[i].h;
+                o.out[i].enabled = v[i].enabled;
+            }
+        } else {
+            o.n = 1;
+            o.out[0].w = (int32_t)g_fb.width;
+            o.out[0].h = (int32_t)g_fb.height;
+            o.out[0].enabled = 1;
+        }
+        return copy_to_user(p, arg, &o, sizeof o);
     }
     default:
         return AE_NOTTY;

@@ -11,7 +11,7 @@ B := $(PYTHON) tools/build.py
 MEM ?= 256M
 SMP ?= 1
 
-.PHONY: all help deps run run-bios debug test smoke integration storage network smp stress posix desktop hardware observability soak check clean dist release release-test repro perf
+.PHONY: all help deps run run-bios debug test smoke integration storage network smp stress posix desktop hardware observability media fuzz-media soak check clean dist release release-test repro perf
 
 all:
 	$(B) build --variant release
@@ -74,6 +74,14 @@ hardware:
 observability:
 	$(PYTHON) tools/build.py build --variant test
 	$(PYTHON) tools/observability_test.py
+
+# 1.6: desktop and media acceptance; fuzz targets
+media:
+	$(PYTHON) tools/build.py build --variant test
+	$(PYTHON) tools/media_test.py
+
+fuzz-media:
+	$(PYTHON) tools/media_fuzz.py run --seconds 600
 
 soak:
 	$(B) build --variant test

@@ -135,6 +135,18 @@ SOURCES = {
         "digest": "8ae4d2d73161cc2335f5675d3b8b6edfa0642301679764a246940488ea3ce20d",
         "top": "edk2-stable202605-r1-bin",
     },
+    # 1.6: HarfBuzz (text shaping). The SHA-256 is the digest GitHub
+    # publishes for the release asset (checked against the download on
+    # 2026-11-07). Only src/ and the licence are unpacked (the archive's
+    # test fonts and docs are not needed).
+    "harfbuzz": {
+        "version": "15.0.0",
+        "url": "https://github.com/harfbuzz/harfbuzz/releases/download/15.0.0/harfbuzz-15.0.0.tar.xz",
+        "algo": "sha256",
+        "digest": "968536e9abd782f07f7954044c0c4020199fcdd39b41d221ec42d2a3be4a44df",
+        "top": "harfbuzz-15.0.0",
+        "only": ["src/", "COPYING", "README.md"],
+    },
 }
 
 # Single files pinned to a commit (0.7). stb has no releases; the commit is
@@ -148,6 +160,70 @@ FILES = {
         "algo": "sha256",
         "digest": "ecd30b05e0dd4fea3a13c26810dd9e1992dc379049482c393d5a19e6b5090aab",
         "name": "stb_truetype.h",
+    },
+    # 1.6: stb_image (PNG/JPEG decoding) at the last commit touching the
+    # file (v2.30); the file's git blob id 9eedabed... matches GitHub's
+    # tree for that commit. SHA-256 of the file downloaded on 2026-11-07.
+    "stb_image": {
+        "version": "2.30-013ac3b",
+        "url": "https://raw.githubusercontent.com/nothings/stb/013ac3beddff3dbffafd5177e7972067cd2b5083/"
+               "stb_image.h",
+        "algo": "sha256",
+        "digest": "594c2fe35d49488b4382dbfaec8f98366defca819d916ac95becf3e75f4200b3",
+        "name": "stb_image.h",
+    },
+    # 1.6: Noto Sans CJK JP (region-subset OTF, version 2.004) and its
+    # licence (SIL OFL 1.1) at the last commit touching the font; the git
+    # blob ids (4af556ab..., d952d62c...) match GitHub's tree for that
+    # commit. Subset further at build time (tools/cjkfont.py) before it
+    # ships; the full file never goes into the image.
+    "noto_sans_jp": {
+        "version": "2.004-165c01b",
+        "url": "https://raw.githubusercontent.com/notofonts/noto-cjk/165c01b46ea533872e002e0785ff17e44f6d97d8/"
+               "Sans/SubsetOTF/JP/NotoSansJP-Regular.otf",
+        "algo": "sha256",
+        "digest": "dff723ba59d57d136764a04b9b2d03205544f7cd785a711442d6d2d085ac5073",
+        "name": "NotoSansJP-Regular.otf",
+    },
+    "noto_cjk_license": {
+        "version": "165c01b",
+        "url": "https://raw.githubusercontent.com/notofonts/noto-cjk/165c01b46ea533872e002e0785ff17e44f6d97d8/"
+               "LICENSE",
+        "algo": "sha256",
+        "digest": "6a73f9541c2de74158c0e7cf6b0a58ef774f5a780bf191f2d7ec9cc53efe2bf2",
+        "name": "LICENSE",
+    },
+    # 1.6: Unicode 17.0.0 character data for the bidi algorithm (tables
+    # generated at build time by tools/gen_unicode.py) and its conformance
+    # test (host tests only). unicode.org publishes no digests: SHA-256 of
+    # the files downloaded on 2026-11-07.
+    "ucd_bidi_class": {
+        "version": "17.0.0",
+        "url": "https://www.unicode.org/Public/17.0.0/ucd/extracted/DerivedBidiClass.txt",
+        "algo": "sha256",
+        "digest": "4867b4b7f0731ed1bfcd34cc6251211ff1542541fce0734b6fbda139ee80b3a4",
+        "name": "DerivedBidiClass.txt",
+    },
+    "ucd_bidi_brackets": {
+        "version": "17.0.0",
+        "url": "https://www.unicode.org/Public/17.0.0/ucd/BidiBrackets.txt",
+        "algo": "sha256",
+        "digest": "dadbaf38a0d0246e5b805bf8725cb81b7c621f93d030595635f5ba2c2f179428",
+        "name": "BidiBrackets.txt",
+    },
+    "ucd_bidi_mirroring": {
+        "version": "17.0.0",
+        "url": "https://www.unicode.org/Public/17.0.0/ucd/BidiMirroring.txt",
+        "algo": "sha256",
+        "digest": "a2f16fb873ab4fcdf3221cb1a8a85a134ddd6ed03603181823ff5206af3741ce",
+        "name": "BidiMirroring.txt",
+    },
+    "ucd_bidi_test": {
+        "version": "17.0.0",
+        "url": "https://www.unicode.org/Public/17.0.0/ucd/BidiCharacterTest.txt",
+        "algo": "sha256",
+        "digest": "a3e6e905ab5afbe318a96df5401d0372a04cd73ef139ab5e3cf0ae241c255488",
+        "name": "BidiCharacterTest.txt",
     },
 }
 
@@ -212,6 +288,8 @@ def fetch_source(name: str) -> None:
             rel = Path(*parts[1:]) if len(parts) > 1 else None
             if rel is None:
                 continue
+            if s.get("only") and not any(rel.as_posix().startswith(o) for o in s["only"]):
+                continue  # 1.6: unpack only what the build uses
             out = tmp / rel
             if m.isdir():
                 out.mkdir(parents=True, exist_ok=True)

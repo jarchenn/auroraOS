@@ -6,6 +6,7 @@
  * pty, whose line discipline echoes and edits (Ctrl-C there is SIGINT for
  * the foreground process group). Text is UTF-8, one cell per code point. */
 #include "desktop/desktop.h"
+#include "gui/tk.h"
 #include "apps/cmdline.h"
 #include "apps/app_util.h"
 #include "fs/vfs.h"
@@ -177,7 +178,7 @@ static void cmd_help(void)
         "  sync / df            flush the data disk / show storage use",
         "  cd [path] / pwd      change / show the current directory",
         "  open <app|path>      terminal, files, notes, settings, about, or a path",
-        "  theme <light|dark>   switch the desktop theme",
+        "  theme <light|dark|contrast>  switch the desktop theme",
         "  display <w>x<h>      change the screen resolution",
         "  keymap <name>        keyboard layout: us, us-intl (dead keys)",
         "  run <prog> [args] [&] start a user program from /system/bin (& = background)",
@@ -408,18 +409,18 @@ static bool ieq(const char *a, const char *b)
 static void cmd_open(int argc, char **argv)
 {
     if (argc < 2) {
-        out_color(C_ERROR, "usage: open <terminal|files|notes|settings|about|path>");
+        out_color(C_ERROR, "usage: open <terminal|files|notes|settings|images|about|path>");
         return;
     }
     const char *a = argv[1];
-    static const char *const apps[] = { "terminal", "files", "notes", "settings", "welcome" };
+    static const char *const apps[] = { "terminal", "files", "notes", "settings", "welcome", "images" };
     for (size_t i = 0; i < ARRAY_LEN(apps); i++)
         if (ieq(a, apps[i])) {
             if (i == 0) {
                 wm_focus(wm_get(T.win_id));
                 return;
             }
-            ui_launch(apps[i], NULL);
+            ui_launch(i == 5 ? "viewer" : apps[i], NULL);
             return;
         }
     if (ieq(a, "about")) {
@@ -435,18 +436,23 @@ static void cmd_open(int argc, char **argv)
         outf(C_ERROR, "open: %s: %s", a, vfs_strerror(r));
         return;
     }
-    ui_launch(st.type == VFS_DIR ? "files" : "notes", path);
+    /* 1.6: PNG and JPEG files open in Images */
+    size_t pl = strlen(path);
+    bool image = (pl > 4 && (ieq(path + pl - 4, ".png") || ieq(path + pl - 4, ".jpg"))) ||
+                 (pl > 5 && ieq(path + pl - 5, ".jpeg"));
+    ui_launch(st.type == VFS_DIR ? "files" : image ? "viewer" : "notes", path);
 }
 
 static void cmd_theme(int argc, char **argv)
 {
-    if (argc < 2 || (!ieq(argv[1], "light") && !ieq(argv[1], "dark"))) {
-        out_color(C_ERROR, "usage: theme <light|dark>");
+    /* 1.6: "contrast" is the high-contrast theme */
+    if (argc < 2 || (!ieq(argv[1], "light") && !ieq(argv[1], "dark") && !ieq(argv[1], "contrast"))) {
+        out_color(C_ERROR, "usage: theme <light|dark|contrast>");
         return;
     }
-    bool dark = ieq(argv[1], "dark");
-    ui_set_theme(dark);
-    outf(C_DIM, "theme set to %s", dark ? "dark" : "light");
+    int mode = ieq(argv[1], "contrast") ? THEME_CONTRAST : ieq(argv[1], "dark") ? THEME_DARK : THEME_LIGHT;
+    ui_set_theme_mode(mode);
+    outf(C_DIM, "theme set to %s", theme_mode_name(mode));
 }
 
 /* ---- Programs ----------------------------------------------------------- */
@@ -1468,9 +1474,19 @@ static void resized(struct window *w)
     wm_invalidate(w);
 }
 
+/* 1.6: accessibility: one terminal node (the screen is text). */
+static int a11y(struct window *w, struct a11y_node *out, int max)
+{
+    if (max < 1)
+        return 0;
+    a11y_node_set(&out[0], A11Y_TERMINAL, 1, rect_make(0, 0, w->content.w, w->content.h), "Terminal", NULL,
+                  w->focused ? A11Y_FOCUSED : 0);
+    return 1;
+}
+
 static const struct window_ops ops = {
     .render = render, .key = key, .text = text, .mouse = mouse, .tick = tick, .destroyed = destroyed,
-    .resized = resized,
+    .resized = resized, .a11y = a11y,
 };
 
 static void on_sigchld(int s) { (void)s; } /* interrupts poll(); idle() reaps */

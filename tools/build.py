@@ -31,6 +31,7 @@ import mkfat  # noqa: E402
 import make_initramfs  # noqa: E402
 import userland  # noqa: E402
 import sounds  # noqa: E402
+import media16  # noqa: E402  (1.6)
 
 ROOT = env.ROOT
 BUILD = env.BUILD
@@ -252,7 +253,7 @@ USER_SHARED = {
 # AURORA_HOST mode against newlib) and the generated bitmap fonts.
 GUI_SHARED = ["kernel/graphics/rect.c", "kernel/graphics/surface.c", "kernel/lib/format.c", "kernel/fs/path.c",
               "kernel/lib/string.c"]
-GUI_APPS = ["terminal", "notes", "files", "settings", "welcome", "greeter"]  # greeter: 1.0f developer-guide example
+GUI_APPS = ["terminal", "notes", "files", "settings", "welcome", "greeter", "viewer", "a11y"]  # greeter: 1.0f developer-guide example; 1.6: viewer, a11y
 
 
 def build_gui(variant: str, cc, base_flags, udir: Path, force: bool) -> dict:
@@ -274,7 +275,11 @@ def build_gui(variant: str, cc, base_flags, udir: Path, force: bool) -> dict:
     def objs(paths):
         return [compile_obj(cc, flags, p, objdir, force) for p in paths]
 
-    common = objs([ROOT / p for p in GUI_SHARED] + [asset_c] + sorted((ROOT / "user/gui/common").glob("*.c")))
+    # 1.6: HarfBuzz, the bidi tables, the image decoder (tools/media16.py).
+    flags += media16.gui_flags()
+    common = objs([ROOT / p for p in GUI_SHARED] + [asset_c] + sorted((ROOT / "user/gui/common").glob("*.c"))
+                  + media16.gui_sources(gen))
+    common += media16.gui_cxx_objects(objdir, force)
     lib = objs(sorted((ROOT / "user/gui/lib").glob("*.c")))
     script = ROOT / "user/linker.ld"
     libs = [userland.SYSROOT / "lib" / n for n in ("crt0.o", "libaurora.a", "libc.a", "libm.a")]
@@ -297,6 +302,7 @@ def build_initramfs(variant: str, programs: dict) -> Path:
     extra = {f"system/bin/{name}": path.read_bytes() for name, path in programs.items()}
     extra.update(userland.port_data(with_tests=(variant == "test")))
     extra["system/share/sounds/test.wav"] = sounds.test_wav()  # 0.8h
+    extra.update(media16.initramfs_files(variant))  # 1.6: CJK font, licences, sample media
     # 0.8f: the installer copies Limine's UEFI loader onto the new ESP.
     fetch_deps.fetch_limine()
     extra["system/boot/BOOTX64.EFI"] = (fetch_deps.LIMINE_DIR / "BOOTX64.EFI").read_bytes()
@@ -379,7 +385,7 @@ def cmd_test(args):
     out = BUILD / "host-tests"
     out.mkdir(parents=True, exist_ok=True)
     tests = sorted((ROOT / "tests/host").glob("test_*.c"))
-    common = [str(ROOT / s) for s in HOST_TEST_SOURCES]
+    common = [str(ROOT / s) for s in HOST_TEST_SOURCES] + media16.host_test_sources()  # 1.6
     flags = ["-std=c11", "-O1", "-g", "-Wall", "-Wextra", "-Wno-unused-parameter", "-DAURORA_HOST=1",
              '-DAURORA_VERSION="host"', '-DAURORA_BUILD_ID="host"', '-DAURORA_VARIANT="host"',
              "-I" + str(ROOT / "kernel/include"), "-I" + str(ROOT / "kernel"), "-I" + str(ROOT / "tests/host"),

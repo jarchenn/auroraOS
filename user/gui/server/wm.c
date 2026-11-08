@@ -63,7 +63,7 @@ struct rect wm_work_area(void)
 {
     struct rect d = dock_rect();
     int32_t bottom = d.y - 6;
-    return rect_make(0, MENUBAR_H, desktop_width(), bottom - MENUBAR_H);
+    return rect_make(0, MENUBAR_H, desktop_primary().w, bottom - MENUBAR_H); /* 1.6: the primary output */
 }
 
 static const char *state_name(enum win_state s)
@@ -148,7 +148,7 @@ struct window *wm_create(struct client *c, uint32_t cid, const struct m_create *
     int32_t cw = CLAMP(m->w, minw, maxw), ch = CLAMP(m->h, minh, maxh);
     struct rect work = wm_work_area();
     static const int32_t offs[APP_COUNT][2] = { { 70, 70 }, { 150, 110 }, { 250, 80 }, { 330, 120 }, { 0, 0 },
-                                                { 120, 60 } };
+                                                { 200, 90 } /* 1.6: Images */, { 120, 60 } };
     int32_t x, y;
     if (w->app == APP_WELCOME || (w->flags & WINF_DIALOG)) {
         x = (desktop_width() - cw) / 2;
@@ -335,9 +335,11 @@ void wm_toggle_maximize(struct window *w)
         w->state = WIN_NORMAL;
         set_frame(w, w->restore_frame);
     } else {
-        struct rect wa = wm_work_area();
+        /* 1.6: maximize on the output the window is on */
+        struct rect wa = desktop_output_area(w->frame.x + w->frame.w / 2, w->frame.y + TITLE_H / 2);
         int32_t minw, minh, maxw, maxh;
         limits(w, &minw, &minh, &maxw, &maxh);
+        maxw = MAX(maxw, MIN(w->max_w > 0 ? w->max_w : wa.w, wa.w));
         struct rect target = rect_make(wa.x + 6, wa.y + 4, MIN(wa.w - 12, maxw), MIN(wa.h - 4, maxh + TITLE_H));
         w->restore_frame = w->frame;
         w->state = WIN_MAXIMIZED;

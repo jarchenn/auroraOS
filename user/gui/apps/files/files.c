@@ -1,10 +1,12 @@
 /* Files: browses the real VFS. Re-reads the directory whenever the VFS
  * generation counter changes, so edits from Terminal/Notes show up. */
 #include "desktop/desktop.h"
+#include "gui/tk.h"
 #include "apps/app_util.h"
 #include "fs/vfs.h"
 #include "lib.h"
 #include <stdio.h>
+#include <strings.h>
 
 #define MAX_ENTRIES 128
 #define TOOLBAR_H 44
@@ -26,6 +28,12 @@ static struct {
     bool dir_ro;
     int hover_btn; /* 1 = up, 2 = refresh, 10+i sidebar */
     int hover_row;
+    /* 1.6 */
+    bool side_focus;   /* Tab moves the keyboard between the list and Locations */
+    int place_sel;
+    int press_row;     /* row under a button press (drag source), -1 */
+    int32_t press_x, press_y;
+    bool dragged;
 } F;
 
 static const struct {
@@ -70,6 +78,8 @@ static void reload(void)
         F.sel = F.n - 1;
     F.gen = vfs_generation();
     TEST_EVENT("FILES path=%s entries=%d err=%d", F.path, F.n, F.err);
+    for (int i = 0; i < F.n && i < 24; i++) /* 1.6: row order for the tests */
+        TEST_EVENT("FILES_ENTRY i=%d name=%s", i, F.ents[i].name);
 }
 
 static void navigate(const char *path)
@@ -100,18 +110,32 @@ static void go_up(void)
         navigate(parent);
 }
 
+static bool is_image(const char *n)
+{
+    size_t l = strlen(n);
+    return (l >= 4 && (!strcasecmp(n + l - 4, ".png") || !strcasecmp(n + l - 4, ".jpg"))) ||
+           (l >= 5 && !strcasecmp(n + l - 5, ".jpeg"));
+}
+
+static void entry_path(int i, char *full, size_t cap)
+{
+    str_copy(full, F.path, cap);
+    if (strcmp(full, "/"))
+        str_append(full, "/", cap);
+    str_append(full, F.ents[i].name, cap);
+}
+
 static void open_entry(int i)
 {
     if (i < 0 || i >= F.n)
         return;
     char full[VFS_PATH_MAX + 1];
-    str_copy(full, F.path, sizeof full);
-    if (strcmp(full, "/"))
-        str_append(full, "/", sizeof full);
-    str_append(full, F.ents[i].name, sizeof full);
+    entry_path(i, full, sizeof full);
     TEST_EVENT("FILES_OPEN path=%s", full);
     if (F.ents[i].type == VFS_DIR)
         navigate(full);
+    else if (is_image(F.ents[i].name))
+        ui_launch("viewer", full); /* 1.6: images open in Images */
     else
         ui_launch("notes", full); /* the running Notes opens it, or a new one starts */
 }
@@ -142,6 +166,8 @@ static void render(struct window *w, struct surface *s)
             draw_round_rect(s, r, 6, t->selection, 255, 0xF);
         else if (F.hover_btn == 10 + i)
             draw_round_rect(s, r, 6, t->button_hover, 255, 0xF);
+        if (F.side_focus && i == F.place_sel) /* 1.6: keyboard focus */
+            draw_round_frame(s, rect_inset(r, -1), 7, g_theme->focus_ring, 255);
         app_draw_folder_icon(s, r.x + 8, r.y + 5);
         text_draw(s, FONT_UI, r.x + 34, r.y + 5, places[i].label, cur ? t->sel_text : t->text);
     }
@@ -181,7 +207,8 @@ static void render(struct window *w, struct surface *s)
         if (F.ents[i].type == VFS_FILE)
             k_snprintf(size, sizeof size, "%u B", F.ents[i].size);
         text_draw(s, FONT_UI, lx + lw - 200, r.y + 5, size, dim);
-        text_draw(s, FONT_UI, lx + lw - 110, r.y + 5, F.ents[i].type == VFS_DIR ? "Folder" : "Text", dim);
+        text_draw(s, FONT_UI, lx + lw - 110, r.y + 5,
+                  F.ents[i].type == VFS_DIR ? "Folder" : is_image(F.ents[i].name) ? "Image" : "Text", dim);
         y += ROW_H;
     }
     /* Footer */
@@ -209,6 +236,25 @@ static int row_at(struct surface *s, int32_t x, int32_t y)
 static void mouse(struct window *w, const struct win_mouse *m)
 {
     struct surface *s = &w->content;
+    if (m->kind == WM_MOUSE_UP) {
+        F.press_row = -1;
+        return;
+    }
+    /* 1.6: dragging a row (6 px with the button down) starts a drag and
+     * drop with the file's path ("text/uri-list"). */
+    if (m->kind == WM_MOUSE_MOVE && (m->buttons & 1) && F.press_row >= 0 && F.press_row < F.n && !F.dragged) {
+        int32_t dx = m->x - F.press_x, dy = m->y - F.press_y;
+        if (dx * dx + dy * dy >= 36) {
+            char full[VFS_PATH_MAX + 2];
+            entry_path(F.press_row, full, sizeof full - 1);
+            str_append(full, "\n", sizeof full);
+            F.dragged = true;
+            TEST_EVENT("FILES_DRAG name=%s", F.ents[F.press_row].name);
+            ui_drag_start("text/uri-list", F.ents[F.press_row].name, full, strlen(full));
+            F.press_row = -1;
+            return;
+        }
+    }
     if (m->kind == WM_MOUSE_MOVE) {
         int hb = 0;
         if (rect_contains(up_btn(), m->x, m->y))
@@ -243,6 +289,11 @@ static void mouse(struct window *w, const struct win_mouse *m)
             return;
         }
     int r = row_at(s, m->x, m->y);
+    F.press_row = r;
+    F.press_x = m->x;
+    F.press_y = m->y;
+    F.dragged = false;
+    F.side_focus = false;
     if (r >= 0) {
         F.sel = r;
         TEST_EVENT("FILES_SELECT name=%s clicks=%u", F.ents[r].name, m->clicks);
@@ -255,13 +306,50 @@ static void mouse(struct window *w, const struct win_mouse *m)
 static void key(struct window *w, const struct key_event *e)
 {
     int rows = visible_rows(&w->content);
+    /* 1.6: Tab moves between the file list and Locations; F5 refreshes. */
+    if (e->key == KEY_TAB && !(e->mods & (MOD_CTRL | MOD_ALT))) {
+        F.side_focus = !F.side_focus;
+        TEST_EVENT("FILES_FOCUS %s", F.side_focus ? "locations" : "list");
+        wm_invalidate(w);
+        return;
+    }
+    if (e->key == KEY_F5) {
+        reload();
+        wm_invalidate(w);
+        return;
+    }
+    if (F.side_focus) {
+        int np = (int)ARRAY_LEN(places);
+        if (e->key == KEY_UP)
+            F.place_sel = (F.place_sel + np - 1) % np;
+        else if (e->key == KEY_DOWN)
+            F.place_sel = (F.place_sel + 1) % np;
+        else if (e->key == KEY_ENTER) {
+            F.side_focus = false;
+            navigate(places[F.place_sel].path);
+            return;
+        } else if (e->key == KEY_BACKSPACE) {
+            go_up();
+            return;
+        } else {
+            return;
+        }
+        wm_invalidate(w);
+        return;
+    }
     switch (e->key) {
     case KEY_UP: if (F.sel > 0) F.sel--; else F.sel = 0; break;
     case KEY_DOWN: if (F.sel < F.n - 1) F.sel++; break;
+    case KEY_HOME: F.sel = F.n ? 0 : -1; break;
+    case KEY_END: F.sel = F.n - 1; break;
+    case KEY_PGUP: F.sel = MAX(F.n ? 0 : -1, F.sel - rows); break;
+    case KEY_PGDN: F.sel = MIN(F.n - 1, F.sel + rows); break;
     case KEY_ENTER: open_entry(F.sel); return;
     case KEY_BACKSPACE: go_up(); return;
     default: return;
     }
+    if (F.sel >= 0 && F.sel < F.n)
+        TEST_EVENT("FILES_SELECT name=%s clicks=0", F.ents[F.sel].name);
     if (F.sel >= 0 && F.sel < F.scroll)
         F.scroll = F.sel;
     if (F.sel >= F.scroll + rows)
@@ -284,8 +372,37 @@ static void destroyed(struct window *w)
 
 static void resized(struct window *w) { wm_invalidate(w); }
 
+static int a11y(struct window *w, struct a11y_node *out, int max)
+{
+    struct surface *s = &w->content;
+    int n = 0;
+    if (n < max)
+        a11y_node_set(&out[n++], A11Y_BUTTON, 1, up_btn(), "Up", NULL, 0);
+    if (n < max)
+        a11y_node_set(&out[n++], A11Y_LABEL, 1, rect_make(48, 9, s->w - 148, 26), "Location", F.path, 0);
+    if (n < max)
+        a11y_node_set(&out[n++], A11Y_BUTTON, 1, refresh_btn(s), "Refresh", NULL, 0);
+    if (n < max)
+        a11y_node_set(&out[n++], A11Y_LIST, 1, rect_make(0, TOOLBAR_H, SIDEBAR_W, s->h - TOOLBAR_H), "Locations",
+                      places[F.place_sel].label, F.side_focus ? A11Y_FOCUSED : 0);
+    for (int i = 0; i < (int)ARRAY_LEN(places) && n < max; i++)
+        a11y_node_set(&out[n++], A11Y_LIST_ITEM, 2, place_rect(i), places[i].label, places[i].path,
+                      !strcmp(F.path, places[i].path) ? A11Y_SELECTED : 0);
+    if (n < max)
+        a11y_node_set(&out[n++], A11Y_LIST, 1,
+                      rect_make(SIDEBAR_W, TOOLBAR_H + HEADER_H, s->w - SIDEBAR_W, s->h - TOOLBAR_H - HEADER_H - FOOTER_H),
+                      "Files", F.sel >= 0 && F.sel < F.n ? F.ents[F.sel].name : "", F.side_focus ? 0 : A11Y_FOCUSED);
+    int rows = visible_rows(s);
+    for (int i = F.scroll; i < F.n && i < F.scroll + rows && n < max; i++)
+        a11y_node_set(&out[n++], A11Y_LIST_ITEM, 2,
+                      rect_make(SIDEBAR_W + 6, TOOLBAR_H + HEADER_H + (i - F.scroll) * ROW_H, s->w - SIDEBAR_W - 12, ROW_H),
+                      F.ents[i].name, F.ents[i].type == VFS_DIR ? "folder" : "file", i == F.sel ? A11Y_SELECTED : 0);
+    return n;
+}
+
 static const struct window_ops ops = {
     .render = render, .key = key, .mouse = mouse, .tick = tick, .destroyed = destroyed, .resized = resized,
+    .a11y = a11y,
 };
 
 static struct window *files_open(const char *path)
@@ -297,6 +414,7 @@ static struct window *files_open(const char *path)
             return NULL;
         F.win_id = w->id;
         F.hover_row = -1;
+        F.press_row = -1;
         navigate(path ? path : "/home");
     } else if (path) {
         navigate(path);

@@ -222,6 +222,40 @@ Built on 0.8 (`integration`), in QEMU only; see
   one thread per CPU. Done (tested with LLDB).
 * Crash dumps as ELF cores on a GPT partition, loaded by LLDB with symbols
   and backtrace. Done (NVMe only).
+## 1.6: Desktop and media (done in QEMU, branch `roadmap-1.6`)
+
+Built on 0.8 (`integration`), alongside 0.9 and 1.0, which are on other
+branches. Every item has an automated test (`make media`, STATUS.md "1.6").
+
+* Complex text shaping: HarfBuzz 15.0.0, header-only libc++ (D-1.6-1),
+  used for right-to-left, joining, Indic and combining text; Latin keeps
+  the 0.7 path (D-1.6-2).
+* Right-to-left text: own UAX #9 implementation, all of Unicode's
+  BidiCharacterTest.txt passes (D-1.6-4).
+* CJK fonts: Noto Sans CJK JP subset to JIS X 0208 at build time (1.5 MB,
+  D-1.6-3); font fallback from the DejaVu faces.
+* Input-method framework in the display server with a romaji-to-kana
+  engine and a dictionary (D-1.6-5).
+* Drag and drop through the server (Files to Notes and Images, D-1.6-6).
+* PNG and JPEG decoding (stb_image 2.30 behind limits, D-1.6-11) and an
+  image viewer, Images.
+* Audio input (`/dev/audioin`, `record`) and a test of multi-stream mixing
+  (D-1.6-7). QEMU on the dev host has no file-backed audio input, so the
+  captured content is the "none" backend's silence.
+* Multiple displays: virtio-gpu (modern transport) with several outputs,
+  spanned by the compositor (D-1.6-8). Native GPU drivers stay out of reach.
+* Accessibility: keyboard access to every core app, a high-contrast theme
+  (D-1.6-10), and a role/name tree queryable through the server, printed
+  by `a11y` (D-1.6-9).
+* Fuzz targets for the new untrusted-input parsers (PNG, JPEG, the font
+  loader, D-1.6-13); they led to a validation gate in front of
+  stb_truetype (D-1.6-12).
+
+Not done: a screen reader (the tree exists; nothing speaks it), input
+methods for Chinese and Korean, Hangul and kanji outside JIS X 0208 in the
+font, bidi-aware caret movement in Notes (its grid shows shaped right-to-left
+rows, but the caret moves logically), vertical text, display hot-plug and
+per-output resolution changes on virtio-gpu.
 
 ## Later items (from the 0.1 roadmap)
 
