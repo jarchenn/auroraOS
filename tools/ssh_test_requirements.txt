@@ -1,0 +1,10 @@
+# 1.5: the host-side SSH server of tools/network2_test.py (ssh-session),
+# installed into build/ssh-venv with `pip install --require-hashes`.
+# Wheels for CPython 3.12 on Windows x86-64; SHA-256 as published on PyPI
+# (checked against https://pypi.org/pypi/<name>/<version>/json, 2026-11-08).
+paramiko==3.5.1 --hash=sha256:43b9a0501fc2b5e70680388d9346cf252cfb7d00b0667c39e80eb43a408b8f61
+bcrypt==5.0.0 --hash=sha256:64ee8434b0da054d830fa8e89e1c8bf30061d539044a39524ff7dec90481e5c2
+cryptography==50.0.2 --hash=sha256:7afa5a6602a9f29af1f3a2965f831bae7c9d5d597b7cbb716d41ab3b7d89879c
+pynacl==1.6.2 --hash=sha256:62985f233210dee6548c223301b6c25440852e13d59a8b81490203c3227c5ba0
+cffi==2.1.1 --hash=sha256:f53e442b08449d42821fa4a4fba000095af9f62742a500f978a9f557ec44339a
+pycparser==3.12 --hash=sha256:a076f3f489b39b43ed13563a1dafe42447445bec2e294154ec5c57fcdda4c85e
