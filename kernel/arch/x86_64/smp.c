@@ -285,18 +285,25 @@ NORETURN void smp_park_self(void)
 bool smp_park_aps(uint32_t timeout_ms)
 {
     struct cpu *self = this_cpu();
+    uint64_t asked = 0;
     for (uint32_t i = 0; i < g_ncpus; i++) {
         struct cpu *c = &g_cpus[i];
         if (c == self || !c->online)
             continue;
         c->park_request = true;
+        asked |= 1ull << i;
         lapic_send_ipi(c->apic_id, IPI_RESCHED_VECTOR);
     }
     uint64_t deadline = time_ms() + timeout_ms;
     for (;;) {
+        /* 1.0-rc1 matrix (power s3-100-cycles-devices at -smp 4, cycle 77:
+         * "2 AP(s) parked" of 3): an AP clears park_request before its
+         * cache flush and sets `parked` after it, so waiting for the request
+         * to clear let S3 begin while an AP was still in WBINVD. Wait for
+         * `parked` itself. */
         bool all = true;
         for (uint32_t i = 0; i < g_ncpus; i++)
-            if (&g_cpus[i] != self && g_cpus[i].park_request)
+            if (((asked >> i) & 1) && (g_cpus[i].park_request || !__atomic_load_n(&g_cpus[i].parked, __ATOMIC_ACQUIRE)))
                 all = false;
         if (all)
             return true;
