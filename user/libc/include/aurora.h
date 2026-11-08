@@ -28,6 +28,13 @@ long aurora_ping(uint32_t ip_be, uint16_t seq, uint64_t timeout_ms); /* round tr
 bool aurora_parse_ipv4(const char *s, uint32_t *ip_be);
 void aurora_format_ipv4(uint32_t ip_be, char *buf, size_t cap);
 
+/* 1.5: IPv6 and the packet filter (aurora_abi.h). The BSD socket API
+ * (<sys/socket.h>, <netdb.h>) covers everything else. */
+int aurora_netinfo6(struct aurora_netinfo6 *out);
+long aurora_ping6(const struct aurora_sockaddr6 *dst, uint16_t seq, uint64_t timeout_ms); /* round trip ms */
+int aurora_resolve2(const char *name, int qtype, struct aurora_sockaddr6 *out, int max, const struct aurora_resolve *opt);
+long aurora_pf(int op, void *arg, uint64_t n);
+
 uint64_t aurora_uptime_ms(void);
 int aurora_sysinfo(struct aurora_sysinfo *out);
 

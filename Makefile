@@ -11,7 +11,7 @@ B := $(PYTHON) tools/build.py
 MEM ?= 256M
 SMP ?= 1
 
-.PHONY: all help deps run run-bios debug test smoke integration storage network smp stress posix desktop hardware soak check clean dist release release-test repro perf
+.PHONY: all help deps run run-bios debug test smoke integration storage network smp stress posix desktop hardware soak check clean dist release release-test repro perf network2 netfuzz
 
 all:
 	$(B) build --variant release
@@ -49,6 +49,14 @@ storage:
 network:
 	$(B) build --variant test
 	$(PYTHON) tools/network_test.py
+
+# 1.5: networking expansion (IPv6, TCP, pf, reassembly, SSH, throughput) and its fuzz targets
+network2:
+	$(B) build --variant test release
+	$(PYTHON) tools/network2_test.py
+
+netfuzz:
+	$(PYTHON) tools/net_fuzz.py run --seconds 60
 
 smp:
 	$(B) build --variant test

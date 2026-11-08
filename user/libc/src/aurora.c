@@ -24,6 +24,13 @@ long aurora_recvfrom(int fd, void *buf, size_t len, struct aurora_sockaddr *from
 }
 int aurora_netinfo(struct aurora_netinfo *out) { return (int)__ret(__sys1(SYS_NETINFO, out)); }
 long aurora_ping(uint32_t ip, uint16_t seq, uint64_t t) { return __ret(__sys3(SYS_PING, ip, seq, t)); }
+int aurora_netinfo6(struct aurora_netinfo6 *out) { return (int)__ret(__sys1(SYS_NETINFO6, out)); }
+long aurora_ping6(const struct aurora_sockaddr6 *dst, uint16_t seq, uint64_t t) { return __ret(__sys3(SYS_PING6, dst, seq, t)); }
+int aurora_resolve2(const char *name, int qtype, struct aurora_sockaddr6 *out, int max, const struct aurora_resolve *opt)
+{
+    return (int)__ret(__sys5(SYS_RESOLVE2, name, qtype, out, max, opt));
+}
+long aurora_pf(int op, void *arg, uint64_t n) { return __ret(__sys3(SYS_PF, op, arg, n)); }
 uint64_t aurora_uptime_ms(void) { return (uint64_t)__sys0(SYS_UPTIME); }
 int aurora_sysinfo(struct aurora_sysinfo *out) { return (int)__ret(__sys1(SYS_SYSINFO, out)); }
 
