@@ -884,7 +884,22 @@ passphrase prompt); the suites those commits touch were re-run on
 Run once on `8f79a0a`: `perf_test.py` (5 boots, 5 bench runs, -smp 1,
 host load median 57 %): boot to desktop 10.9 s median, syscall 1.64 us,
 PFS write+fsync 5.8 MB/s, TCP send/recv 14.2/16.9 MB/s, full frame 17.6 ms.
-Release, release test and the reproducibility runs: see below.
+
+Reproducibility, release and the test kernel's build changes: the first
+repro runs on the merged tree failed. 0.9's UBSan test kernel recorded
+absolute source paths (check locations, and anonymous struct names in
+type descriptors), and 0.9's BearSSL stamp hashed the tree's paths. UBSan
+variants now compile from the tree root with relative paths (46f6094,
+1cdc1b5, c3e5bcf, c8a3737), and the stamp is path-free (a4ebfa8). On
+`c8a3737`: `repro_test.py --release` PASS (3778 files identical, 0
+different, 19/19 required artifacts); `repro_test.py --external-build-dir`
+PASS (3772 identical, 0 different, 19/19); `make release` wrote
+aurora-0.9.0 (after the CHANGELOG got its 0.9.0 section) and
+`release_test.py` passed 8/8; `make check` 29 ok; hardening 9/9 at -smp 1
+and 4. The test kernel changed only in those strings, and these were
+re-run on it: smoke 4/5 at -smp 1 and 4 (`boot-uefi-128M`, D-INT-3),
+interaction 23/23 at both, posix 11/11 at both (c3e5bcf); hardening 9/9
+and smoke 4/5 at -smp 4 again on c8a3737.
 
 ## 1.4: Power management
 
