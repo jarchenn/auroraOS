@@ -457,8 +457,19 @@ def s_limits(d):
                 events.append({"type": "key", "data": {"down": True, "key": {"type": "qcode", "data": k}}})
             for k in reversed(keys):
                 events.append({"type": "key", "data": {"down": False, "key": {"type": "qcode", "data": k}}})
+        before = d.g.serial().count("@@KEY key=")
         d.g.command("input-send-event", events=events)
-        time.sleep(0.02)
+        # The burst itself stays back-to-back (that is the test); the next
+        # burst waits until the server has seen this one, because QEMU's
+        # i8042 holds only one burst and drops the rest if a starved guest
+        # has not drained it yet (0.9.0 merge run under load).
+        presses = sum(len(char_keys(ch)) for ch in burst[i:i + 7])
+        t_end = time.time() + 15
+        while d.g.serial().count("@@KEY key=") < before + presses:
+            if time.time() > t_end:
+                raise GuestError(f"burst {burst[i:i + 7]!r}: the server saw "
+                                 f"{d.g.serial().count('@@KEY key=') - before} of {presses} key presses")
+            time.sleep(0.01)
     time.sleep(0.5)
     d.g.key("ret")
     d.g.wait_for(r"@@TERM rapidburst0123456789abcdefghijklmnopqrstuvwxyz\s*$", timeout=10, since=since)
