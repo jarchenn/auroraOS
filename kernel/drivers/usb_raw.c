@@ -203,6 +203,7 @@ bool usb_raw_probe(struct usb_dev *d, const struct usb_desc_config *c)
     r->gen = next_gen++;
     r->qr = r->qw = 0;
     int idx = (int)(r - raws);
+    (void)idx; /* TEST_EVENT only */
     if (usb_irq_start(d, e0, MIN((uint32_t)e0->mps, (uint32_t)RAW_SLOT_DATA), in_cb) ||
         usb_irq_start(d, e1, MIN((uint32_t)e1->mps, (uint32_t)RAW_SLOT_DATA), in_cb))
         klog("usb-raw: slot %d: cannot arm the IN endpoints", d->slot);
