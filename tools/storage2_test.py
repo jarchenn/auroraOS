@@ -8,6 +8,8 @@
   exfat-interop     the same with tools/exfat_py.py as the other OS
   ext2-read         an ext2 volume built by tools/mkext2.py: every file reads
                     back identical, writing is refused (read-only)
+  files-eject       the desktop's Files app lists the stick under Devices, opens
+                    it, and its Eject button ejects it safely (mouse, real input)
   hotplug-pull      a stick plugged in while Aurora runs is mounted; pulled
                     (QMP device_del) in the middle of a write loop; the OS's own
                     disk (PFS on virtio) passes fsck (tools/crashcheck/pfscheck.c,
@@ -651,7 +653,53 @@ def encryption():
             f"right one opens it ({kdf} under TCG)")
 
 
-ALL = [fat32_interop, exfat_interop, ext2_read, hotplug_pull, snapshot_restore, quota_limit, encryption]
+# ---- Files: eject with the mouse --------------------------------------------------------
+
+@scenario
+def files_eject():
+    from interaction_test import Desktop  # the desktop driver of the interaction suite
+    PyFat, PyFatFS = pyfat()
+    stick = blank(WORK / "files-stick.img", 64 * MIB)
+    pf = PyFat()
+    pf.mkfs(str(stick), fat_type=PyFat.FAT_TYPE_FAT32, size=64 * MIB, label="DESKSTK")
+    pf.close()
+    fs = PyFatFS(str(stick), encoding="utf-8")
+    fs.writebytes("/shown in Files.txt", b"hello desktop\n")
+    fs.makedir("/A folder")
+    fs.close()
+    g = Guest(env.BUILD / "test" / "aurora.img", name="files-eject", keep_dir=OUT / "st2-files-eject",
+              extra=stick_args(stick))
+    with g:
+        d = Desktop(g)
+        d.boot()
+        g.wait_for(r"@@FOCUS id=1 app=Welcome", timeout=60)
+        g.key("ret")
+        g.wait_for(r"@@WIN_CLOSE id=1", timeout=20)
+        g.wait_for(r"@@MEDIA_MOUNT dev=usb0 name=DESKSTK type=fat32", timeout=60, since=0)
+        since = g.mark()
+        d.open_app("Files")
+        m = g.wait_for(r"@@FILES_DEVICE i=0 name=DESKSTK x=(\d+) y=(\d+) eject_x=(\d+) eject_y=(\d+)", timeout=30,
+                       since=since)
+        dev = (int(m.group(1)), int(m.group(2)))
+        ej = (int(m.group(3)), int(m.group(4)))
+        since = g.mark()
+        d.click(*d.content_point("Files", *dev))
+        m2 = g.wait_for(r"@@FILES path=/media/DESKSTK entries=(\d+) err=0", timeout=20, since=since)
+        check(m2.group(1) == "2", f"Files shows {m2.group(1)} entries on the stick")
+        since = g.mark()
+        d.click(*d.content_point("Files", *ej))
+        g.wait_for(r"@@FILES_EJECT name=DESKSTK ok=1", timeout=60, since=since)
+        g.wait_for(r"@@MEDIA_EJECT name=DESKSTK dev=usb0 ok=1 flush=1", timeout=30, since=since)
+        g.wait_for(r"@@FILES path=/home entries=\d+ err=0", timeout=20, since=since)
+        no_lockdep(g)
+    tree, problems = fatcheck.check(str(stick))
+    check(not problems, f"fatcheck after eject: {problems}")
+    check(tree.get("/shown in Files.txt") == b"hello desktop\n", "the stick's file changed")
+    return "Files listed the stick under Devices, opened /media/DESKSTK (2 entries), Eject unmounted it " \
+           "(SYNCHRONIZE CACHE + START STOP UNIT) and went back to /home; the stick checks clean"
+
+
+ALL = [fat32_interop, exfat_interop, ext2_read, files_eject, hotplug_pull, snapshot_restore, quota_limit, encryption]
 
 
 def main():
