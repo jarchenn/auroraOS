@@ -152,6 +152,70 @@ FILES = {
 }
 
 
+# 1.7: test-only Python packages for tools/storage2_test.py: pyfatfs (an
+# independent FAT implementation used to read and write sticks "as another
+# OS") and its dependencies. Pure-Python wheels, pinned to the SHA-256 that
+# PyPI publishes for each file (checked on 2026-11-07). They are only
+# unpacked into one directory that the test puts on sys.path; nothing here
+# installs or runs them, and they never go into an Aurora image.
+WHEELS_VERSION = "1.7"
+WHEELS = {
+    "pyfatfs-1.1.0": ("https://files.pythonhosted.org/packages/cb/de/feb531b25eb2315aa73a7dba335c253ee0075ff7f55b6fe742fb6d492ade/"
+                      "pyfatfs-1.1.0-py3-none-any.whl",
+                      "7401fd39d9e92f531b2abea5b5d1d2c19d5461f4ba9ce8819b1ba35aea73c65d"),
+    "fs-2.4.16": ("https://files.pythonhosted.org/packages/b9/5c/a3d95dc1ec6cdeb032d789b552ecc76effa3557ea9186e1566df6aac18df/"
+                  "fs-2.4.16-py2.py3-none-any.whl",
+                  "660064febbccda264ae0b6bace80a8d1be9e089e0a5eb2427b7d517f9a91545c"),
+    "appdirs-1.4.4": ("https://files.pythonhosted.org/packages/3b/00/2344469e2084fb287c2e0b57b72910309874c3245463acd6cf5e3db69324/"
+                      "appdirs-1.4.4-py2.py3-none-any.whl",
+                      "a841dacd6b99318a741b166adb07e19ee71a274450e68237b4650ca1055ab128"),
+    "six-1.17.0": ("https://files.pythonhosted.org/packages/b7/ce/149a00dd41f10bc29e5921b496af8b574d8413afcd5e30dfa0ed46c2cc5e/"
+                   "six-1.17.0-py2.py3-none-any.whl",
+                   "4721f391ed90541fddacab5acf947aa0d3dc7d27b2e1e8eda2be8970586c3274"),
+    "setuptools-75.8.0": ("https://files.pythonhosted.org/packages/69/8a/b9dc7678803429e4a3bc9ba462fa3dd9066824d3c607490235c6a796be5a/"
+                          "setuptools-75.8.0-py3-none-any.whl",
+                          "e3982f444617239225d675215d51f6ba05f845d4eec313da4418fdbb56fb27e3"),
+}
+WHEELS_DIR = THIRD_PARTY / f"pywheels-{WHEELS_VERSION}"
+
+
+def fetch_wheels() -> Path:
+    stamp = WHEELS_DIR / ".verified"
+    want = "\n".join(f"{k} {v[1]}" for k, v in sorted(WHEELS.items())) + "\n"
+    if stamp.exists() and stamp.read_text() == want:
+        print(f"python test wheels: already present in {WHEELS_DIR.relative_to(ROOT)}")
+        return WHEELS_DIR
+    tmp = WHEELS_DIR.with_suffix(".tmp")
+    if tmp.exists():
+        shutil.rmtree(tmp)
+    tmp.mkdir(parents=True)
+    for name, (url, digest) in sorted(WHEELS.items()):
+        print(f"{name}: downloading {url}")
+        try:
+            data = fetch(url)
+        except Exception as exc:
+            sys.exit(f"error: could not download {name}: {exc}")
+        got = sha256(data)
+        if got != digest:
+            sys.exit(f"error: {name} SHA-256 mismatch: got {got}, expected {digest}")
+        with zipfile.ZipFile(io.BytesIO(data)) as zf:
+            for info in zf.infolist():
+                parts = Path(info.filename).parts
+                if info.filename.startswith(("/", "\\")) or ".." in parts or not parts:
+                    sys.exit(f"error: unsafe path in {name}: {info.filename}")
+                if info.is_dir():
+                    continue
+                out = tmp / Path(*parts)
+                out.parent.mkdir(parents=True, exist_ok=True)
+                out.write_bytes(zf.read(info))
+        print(f"{name}: verified sha256 {got[:16]}...")
+    if WHEELS_DIR.exists():
+        shutil.rmtree(WHEELS_DIR)
+    tmp.rename(WHEELS_DIR)
+    stamp.write_text(want)
+    return WHEELS_DIR
+
+
 def file_dir(name: str) -> Path:
     s = FILES[name]
     return THIRD_PARTY / f"{name}-{s['version']}"
@@ -231,6 +295,7 @@ def main() -> int:
         fetch_source(name)
     for name in FILES:
         fetch_file(name)
+    fetch_wheels()
     return 0
 
 
