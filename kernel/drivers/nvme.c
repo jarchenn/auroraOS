@@ -66,6 +66,11 @@ static phys_addr_t prplist_phys;
 static struct blkdev bd;
 static uint32_t nsid = 1;
 static uint64_t irq_waits, irq_missed, prp_list_cmds;
+/* Merge 0.8+0.9: FLUSH accounting for the crash-consistency check. vwc =
+ * Identify Controller VWC bit 0 (a volatile write cache is present, so
+ * FLUSH is what makes completed writes durable). */
+static uint64_t flush_cmds, flush_errors;
+static bool vwc;
 static uint32_t max_pages = MAX_PAGES;
 
 static uint32_t r32(unsigned off) { return *(volatile uint32_t *)(regs + off); }
@@ -208,6 +213,12 @@ static int nvme_write(struct blkdev *d, uint64_t lba, uint32_t count, const void
     return rw(0x01, lba, count);
 }
 
+/* NVM Flush (opcode 0x00). Every read/write above is synchronous (submit
+ * waits for its completion), so by the time a Flush is submitted every
+ * earlier write has completed, and the spec's rule (Flush covers the
+ * commands completed before it was submitted) makes them all durable,
+ * whichever I/O queue carried them. Writes never set FUA: PFS orders its
+ * commits with flushes only. */
 static int nvme_flush(struct blkdev *d)
 {
     UNUSED(d);
@@ -215,7 +226,12 @@ static int nvme_flush(struct blkdev *d)
     memset(&c, 0, sizeof c);
     c.cdw0 = 0x00;
     c.nsid = nsid;
-    return submit(&ioq[0], &c, NULL) ? -1 : 0;
+    flush_cmds++;
+    if (submit(&ioq[0], &c, NULL)) {
+        flush_errors++;
+        return -1;
+    }
+    return 0;
 }
 
 static const struct blk_ops ops = { nvme_read, nvme_write, nvme_flush };
@@ -302,6 +318,7 @@ void nvme_init(void)
     copy_str(serial, buf + 4, 20, sizeof serial);
     copy_str(model, buf + 24, 40, sizeof model);
     uint8_t mdts = buf[77];
+    vwc = buf[525] & 1;
     if (mdts && (1u << mdts) < max_pages)
         max_pages = 1u << mdts;
     uint32_t nn = (uint32_t)buf[516] | (uint32_t)buf[517] << 8 | (uint32_t)buf[518] << 16 | (uint32_t)buf[519] << 24;
@@ -367,4 +384,7 @@ void nvme_stats(struct nvme_stats *s)
     s->irq_waits = irq_waits;
     s->irq_missed = irq_missed;
     s->prp_list_cmds = prp_list_cmds;
+    s->flushes = flush_cmds;
+    s->flush_errors = flush_errors;
+    s->vwc = vwc;
 }

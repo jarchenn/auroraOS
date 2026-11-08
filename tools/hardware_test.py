@@ -35,7 +35,7 @@ import hwimage  # noqa: E402
 import sounds  # noqa: E402
 from qemu_harness import Guest, GuestError  # noqa: E402
 
-OUT = env.BUILD / "test-results"
+OUT = env.RESULTS
 WORK = env.BUILD / f"hw-work-smp{os.environ.get('AURORA_TEST_SMP', '1')}"
 results = []
 
@@ -246,10 +246,15 @@ def storage_irq_modes():
         check(int(nvme["irq_waits"]) == cmds, f"{opt}: {nvme['irq_waits']} interrupt waits for {cmds} NVMe commands")
         check(int(ahci["irq_waits"]) == int(ahci["cmds"]), f"{opt}: AHCI waits {ahci['irq_waits']} != {ahci['cmds']}")
         check(int(nvme["prp_lists"]) > 0, "no command used a PRP list")
+        # Merge 0.8+0.9: blktest's AURORA_BLK_FLUSH reaches the device as an
+        # NVM Flush (the write-cache model behind crashcheck --device nvme).
+        check(int(nvme["flushes"]) > 0 and nvme["flush_errors"] == "0",
+              f"{opt}: NVMe flushes={nvme['flushes']} errors={nvme['flush_errors']}")
         if want_nvme == "msix":
             check(int(nvme["irq1"]) > 0 and int(nvme["irq0"]) > 0, "MSI-X vectors 0 and 1 did not both fire")
         out.append(f"{opt or 'default'}: NVMe {want_nvme} ({cmds} cmds, {nvme['prp_lists']} with PRP lists, "
-                   f"{nvme['ioq']} I/O queue pairs), AHCI {want_ahci} ({ahci['cmds']} cmds)")
+                   f"{nvme['ioq']} I/O queue pairs, {nvme['flushes']} flushes, vwc={nvme['vwc']}), "
+                   f"AHCI {want_ahci} ({ahci['cmds']} cmds)")
     return "; ".join(out) + "; every completion was preceded by its interrupt"
 
 
@@ -548,13 +553,21 @@ def install_and_boot():
 
 @scenario
 def libc_tls_regression():
-    g = autorun_guest("tls", "stderrtest\nstderrtest mixed\ninstall --list\necho autorun-done\n")
+    # Merge 0.8+0.9: every program is a static PIE at a random base now, so
+    # the TLS image comes through AT_BASE; tlsalign covers a 64-aligned
+    # segment (stderrtest/install: 8-aligned; posixtest: 16-aligned), each
+    # run twice so two different load biases are exercised.
+    g = autorun_guest("tls", "stderrtest\nstderrtest mixed\ninstall --list\ntlsalign\ntlsalign\n"
+                      "echo autorun-done\n")
     with g:
         g.wait_for(r"autorun-done", timeout=180)
         s = g.serial()
     check("stderrtest: ok" in s and "stderrtest: then stderr" in s, "stderr output missing")
+    check(s.count("tlsalign: ok") == 2 and "tlsalign: FAIL" not in s,
+          "tlsalign: " + (re.search(r"tlsalign: FAIL[^\n]*", s) or re.search(r"$", s)).group(0))
     check("segmentation fault" not in s, "a program crashed")
-    return "stderr works as the first stdio use; install (8-aligned TLS segment) runs"
+    return ("stderr works as the first stdio use; install (8-aligned TLS segment) runs; a 64-aligned TLS "
+            "segment is laid out right in the main thread and a second thread, under two PIE load biases")
 
 
 ALL = [uefi_ovmf_boot, panic_log_warm_reboot, udp_log_streaming, time_hpet_tsc_rtc, storage_irq_modes,

@@ -11,7 +11,7 @@ B := $(PYTHON) tools/build.py
 MEM ?= 256M
 SMP ?= 1
 
-.PHONY: all help deps run run-bios debug test smoke integration storage network smp stress posix desktop hardware soak check clean dist hardening fuzz fuzz-run crashcheck tls
+.PHONY: all help deps run run-bios debug test smoke integration storage network smp stress posix desktop hardware soak check clean dist hardening fuzz fuzz-run crashcheck tls syscall-fuzz
 
 all:
 	$(B) build --variant release
@@ -85,7 +85,8 @@ tls:
 
 crashcheck:
 	$(B) build --variant test
-	$(PYTHON) tools/crashcheck.py --cuts 1000 --rounds 150
+	$(PYTHON) tools/crashcheck.py --cuts 1000 --rounds 150 --device virtio
+	$(PYTHON) tools/crashcheck.py --cuts 1000 --rounds 150 --device nvme
 
 fuzz:
 	$(PYTHON) tools/fuzz_build.py ci
