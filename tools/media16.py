@@ -70,7 +70,8 @@ def gui_cxx_objects(objdir: Path, force: bool):
     obj = objdir / "harfbuzz.o"
     flags = cxx_flags()
     stamp = objdir / "harfbuzz.flags"
-    line = " ".join(flags) + (fetch_deps.source_dir("harfbuzz") / ".verified").read_text()
+    # the stamp is compared, not shipped: no checkout or build path in it (1.0d)
+    line = env.portable(" ".join(flags)) + (fetch_deps.source_dir("harfbuzz") / ".verified").read_text()
     if force or not obj.exists() or not stamp.exists() or stamp.read_text() != line:
         objdir.mkdir(parents=True, exist_ok=True)
         print("  UCXX harfbuzz.cc (HarfBuzz 15.0.0, HB_TINY)")

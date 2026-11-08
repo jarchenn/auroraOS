@@ -92,6 +92,13 @@ def repro_flags():
     return flags + ["-fdebug-compilation-dir=."]
 
 
+def host_repro_flags():
+    """The path mappings of repro_flags() for host compilers (the 1.6 font
+    subsetter, fuzz targets): -ffile-prefix-map is understood by GCC and
+    clang alike, -fdebug-compilation-dir only by clang."""
+    return [f for f in repro_flags() if f.startswith("-ffile-prefix-map=")]
+
+
 def portable(text: str) -> str:
     """`text` with the source root (and an external build directory)
     replaced, for build stamps and digests that must not depend on where

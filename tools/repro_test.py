@@ -254,7 +254,20 @@ def main():
         print(f"  only in A: {rel}")
     for rel in only_b[:20]:
         print(f"  only in B: {rel}")
-    passed = not differ and not only_a and not only_b
+    # Artifacts that must exist and be compared (1.6 HarfBuzz C++ object,
+    # stb_image decoder, generated bidi tables, the subset CJK font; 1.8
+    # observability programs); a build that silently skipped one would
+    # otherwise still pass.
+    required = ["cjk/NotoSansCJKjp-Aurora.otf"]
+    for v in a.variants:
+        required += [f"{v}/user/gui/obj/harfbuzz.o", f"{v}/user/gui/obj/user_gui_common_image.c.o",
+                     f"{v}/gen/unicode_tables.c", f"{v}/user/gui/viewer", f"{v}/user/gui/a11y",
+                     f"{v}/user/trace", f"{v}/user/prof", f"{v}/kernel.elf", f"{v}/initramfs.img"]
+    missing = [r for r in required if r not in identical]
+    print(f"required artifacts identical: {len(required) - len(missing)}/{len(required)}")
+    for rel in missing:
+        print(f"  MISSING OR DIFFERENT: {rel}")
+    passed = not differ and not only_a and not only_b and not missing
     result = dict(passed=passed, commit=commit, worktree=a.worktree, dirty=dirty, source_date_epoch=epoch,
                   build_id=build_id, external_build_dir=a.external_build_dir, version_tag=a.version_tag,
                   builds=[str(b) for b in builds], variants=a.variants, release=a.release, copy_deps=a.copy_deps,
