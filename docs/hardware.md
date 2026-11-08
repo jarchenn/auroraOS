@@ -97,6 +97,12 @@ fresh install. Installs made by 0.8 (fixed names `kernel.elf`,
 `initramfs.img`) are upgraded too; their files become entry 2 and are
 removed by the upgrade after that. Tests: host `espboot`,
 `tools/upgrade_test.py`.
+## Power management (1.4)
+
+Every driver above has suspend and resume hooks (S3), INTx goes through the
+ACPI `_PRT`, and the AML interpreter (uACPI) handles batteries, the lid,
+the power button, backlight and P-states: see [power.md](power.md). As for
+the rest of 0.8: QEMU device models only.
 
 ## Diagnostics
 

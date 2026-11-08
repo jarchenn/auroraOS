@@ -200,3 +200,26 @@ size_t usb_msc_info(char *t, size_t cap)
                                 (unsigned long long)mscs[i].cmds, (unsigned long long)mscs[i].errors);
     return n;
 }
+
+/* 1.4 S3: the stick was addressed and configured again (drivers/xhci.c);
+ * the bulk endpoints are added back and the unit is waited for, so the
+ * block device (same name) works again. */
+int usb_msc_resume(struct usb_dev *d)
+{
+    for (int i = 0; i < nmsc; i++) {
+        struct msc *m = &mscs[i];
+        if (m->dev != d)
+            continue;
+        if (usb_configure_eps(d))
+            return -1;
+        uint8_t tur[6] = { 0 };
+        int r = -1;
+        for (int k = 0; k < 20 && (r = bot(m, tur, 6, NULL, 0, false)) != 0; k++) {
+            uint8_t sense[18], rs[6] = { 0x03, 0, 0, 0, 18, 0 };
+            bot(m, rs, 6, sense, 18, true); /* the reset is reported as a unit attention */
+            time_sleep_ms(20);
+        }
+        return r ? -2 : 0;
+    }
+    return 0;
+}

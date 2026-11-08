@@ -77,6 +77,11 @@ void virtq_kick(struct virtq *q);
 /* Reaps one completed chain; returns its head or -1 if none is ready. */
 int virtq_reap(struct virtq *q, uint32_t *len);
 
+/* 1.4 S3: reset (suspend) and the handshake again with the boot features
+ * and the same, emptied, queue memory (resume). */
+void virtio_quiesce(struct virtio_dev *v);
+bool virtio_restart(struct virtio_dev *v);
+bool virtq_restart(struct virtio_dev *v, struct virtq *q);
 /* Physically contiguous, zeroed, page-aligned DMA memory. */
 void *dma_alloc(size_t pages, phys_addr_t *phys);
 

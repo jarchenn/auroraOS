@@ -32,7 +32,7 @@ import vm  # noqa: E402
 from interaction_test import Desktop, TITLE_H  # noqa: E402
 from qemu_harness import Guest, GuestError  # noqa: E402
 
-OUT = env.BUILD / "test-results"
+OUT = env.RESULTS  # AURORA_TEST_RESULTS (side-by-side runs)
 WORK = env.BUILD / f"guide-work-smp{os.environ.get('AURORA_TEST_SMP', '1')}"
 IMG = env.BUILD / "test" / "aurora.img"
 results = []

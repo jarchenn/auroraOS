@@ -11,6 +11,7 @@
 #include "memory/uvm.h"
 #include "memory/virtual.h"
 #include "arch/x86_64/io.h"
+#include "core/devpm.h"
 #include "lib.h"
 
 #define DISPI_INDEX 0x01CE
@@ -47,6 +48,9 @@ static uint16_t dispi_read(uint16_t idx)
     outw(DISPI_INDEX, idx);
     return inw(DISPI_DATA);
 }
+
+static int display_suspend(void);
+static int display_resume(void);
 
 static void dispi_write(uint16_t idx, uint16_t v)
 {
@@ -95,8 +99,41 @@ void display_init(void)
     }
     D.lfb = lfb;
     D.bochs = true;
+    static const struct devpm_ops pm = { "display", 70, display_suspend, display_resume };
+    devpm_register(&pm);
     klog("display: bochs dispi id %x, %llu KiB vram, max %ux%u", id, (unsigned long long)(D.vram >> 10), D.max_w,
          D.max_h);
+}
+
+/* 1.4 S3: the adapter comes back in VGA text mode (or blank). Bochs
+ * DISPI: program the current mode again, unblank the attribute controller
+ * and repaint from the owner's buffer. A GOP-only framebuffer has no
+ * driver here; the firmware has to restore it (D-1.4-3). */
+static void present_rect(struct aurora_display_rect r);
+
+static int display_suspend(void) { return 0; }
+
+static int display_resume(void)
+{
+    if (!D.bochs)
+        return 0;
+    uint32_t w = g_fb.width, h = g_fb.height;
+    dispi_write(DISPI_ENABLE, 0);
+    dispi_write(DISPI_XRES, (uint16_t)w);
+    dispi_write(DISPI_YRES, (uint16_t)h);
+    dispi_write(DISPI_BPP, 32);
+    dispi_write(DISPI_VIRT_W, (uint16_t)w);
+    dispi_write(DISPI_VIRT_H, (uint16_t)h);
+    dispi_write(DISPI_X_OFF, 0);
+    dispi_write(DISPI_Y_OFF, 0);
+    dispi_write(DISPI_ENABLE, DISPI_ENABLED | DISPI_LFB);
+    (void)inb(0x3DA);  /* attribute controller flip-flop to "index" */
+    outb(0x3C0, 0x20); /* palette address source: the screen is on */
+    if (dispi_read(DISPI_XRES) != w || dispi_read(DISPI_YRES) != h)
+        return AE_IO;
+    if (D.owner && D.buf)
+        present_rect((struct aurora_display_rect){ 0, 0, (int32_t)D.bw, (int32_t)D.bh });
+    return 0;
 }
 
 bool display_can_set_mode(void) { return D.bochs; }

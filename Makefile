@@ -11,7 +11,7 @@ B := $(PYTHON) tools/build.py
 MEM ?= 256M
 SMP ?= 1
 
-.PHONY: all help deps run run-bios debug test smoke integration storage network smp stress posix desktop hardware observability media fuzz-media soak check clean dist release release-test repro perf hardening fuzz fuzz-run crashcheck tls syscall-fuzz
+.PHONY: all help deps run run-bios debug test smoke integration storage network smp stress posix desktop hardware observability media fuzz-media soak check clean dist release release-test repro perf hardening fuzz fuzz-run crashcheck tls syscall-fuzz power fuzz-power
 
 all:
 	$(B) build --variant release
@@ -82,6 +82,15 @@ media:
 
 fuzz-media:
 	$(PYTHON) tools/media_fuzz.py run --seconds 600
+
+# 1.4: power management (S3 x100, battery/lid/button, idle) on QEMU
+power:
+	$(PYTHON) tools/build.py build --variant test
+	$(PYTHON) tools/power_test.py
+
+# 1.4: host fuzzers for the AML interpreter and the ACPI table parser
+fuzz-power:
+	$(PYTHON) tools/fuzz_power.py run --seconds 600
 
 soak:
 	$(B) build --variant test

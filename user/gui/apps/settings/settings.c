@@ -41,6 +41,7 @@ static struct {
     bool have_settings;
     struct tk_panel disp, kbd;
     struct tk_widget *mode_list, *mode_apply, *mode_note;
+    struct tk_widget *sleep_btn; /* 1.4 */
     struct tk_widget *map_list, *map_apply, *delay_menu, *rate_menu, *kbd_note, *test_field;
     char mode_names[SETTINGS_MODES][24];
     char map_names[8][40];
@@ -212,7 +213,29 @@ static void render_display(struct surface *s)
     char cur[64];
     snprintf(cur, sizeof cur, "Current: %dx%d", desktop_width(), desktop_height());
     text_draw(s, FONT_UI, 24, 84, cur, t->text_dim);
+    /* 1.4: power (battery, AC, sleep) */
+    struct aurora_power_status ps;
+    bool have = aurora_power_status(&ps) == 0;
+    text_draw(s, FONT_UI_BOLD, 284, 160, "Power", t->text);
+    char line[64];
+    if (have && ps.have_battery && ps.battery_present)
+        snprintf(line, sizeof line, "Battery %d%%%s", ps.battery_percent,
+                 (ps.battery_state & AURORA_BAT_CHARGING) ? ", charging" : "");
+    else
+        snprintf(line, sizeof line, "No battery");
+    text_draw(s, FONT_UI, 284, 182, line, t->text_dim);
+    snprintf(line, sizeof line, "%s", have && ps.s3_supported ? "Sleep: suspend to RAM" : "Sleep: not supported");
+    text_draw(s, FONT_UI, 284, 200, line, t->text_dim);
+    S.sleep_btn->enabled = have && ps.s3_supported;
     tk_render(&S.disp, s);
+}
+
+static void do_sleep(struct tk_widget *w, void *ctx)
+{
+    (void)w;
+    (void)ctx;
+    TEST_EVENT("SETTINGS_SLEEP");
+    ui_power(3);
 }
 
 static void render_keyboard(struct surface *s)
@@ -446,6 +469,8 @@ static void build_pages(struct window *w)
     S.mode_apply->on_activate = apply_mode;
     S.mode_note = tk_add(&S.disp, TK_LABEL, rect_make(24, 378, 500, 22), "");
     S.mode_note->style = 1;
+    S.sleep_btn = tk_add(&S.disp, TK_BUTTON, rect_make(284, 224, 120, 28), "Sleep");
+    S.sleep_btn->on_activate = do_sleep;
 
     tk_init(&S.kbd, w);
     S.map_list = tk_add(&S.kbd, TK_LIST, rect_make(24, 84, 240, 130), NULL);

@@ -130,16 +130,20 @@ void vmm_init(void)
     map_kernel_range((uint64_t)__data_start, (uint64_t)__kernel_end, PTE_W | PTE_NX);  /* RW */
 
     /* Direct map: usable RAM, bootloader memory, the kernel and modules
-     * read-write; ACPI and "reserved mapped" firmware regions read-only.
+     * read-write; ACPI tables and NVS read-write (1.4); "reserved mapped"
+     * firmware regions read-only.
      * Plain reserved and bad memory stay unmapped so stray accesses fault. */
     for (size_t i = 0; i < g_boot.memmap_count; i++) {
         const struct boot_mem_region *r = &g_boot.memmap[i];
         if (r->type == BOOT_MEM_USABLE || r->type == BOOT_MEM_BOOTLOADER_RECLAIMABLE ||
             r->type == BOOT_MEM_KERNEL_AND_MODULES)
             map_hhdm_range(r->base, r->base + r->length, PTE_W | PTE_NX);
-        else if (r->type == BOOT_MEM_ACPI_RECLAIMABLE || r->type == BOOT_MEM_ACPI_NVS ||
-                 r->type == BOOT_MEM_RESERVED_MAPPED)
-            map_hhdm_range(r->base, r->base + r->length, PTE_NX); /* firmware tables: read-only */
+        else if (r->type == BOOT_MEM_ACPI_RECLAIMABLE || r->type == BOOT_MEM_ACPI_NVS)
+            /* 1.4: writable, because AML and the OS write there (the FACS
+             * waking vector, NVS operation regions); never executable. */
+            map_hhdm_range(r->base, r->base + r->length, PTE_W | PTE_NX);
+        else if (r->type == BOOT_MEM_RESERVED_MAPPED)
+            map_hhdm_range(r->base, r->base + r->length, PTE_NX); /* firmware data: read-only */
     }
 
     /* Framebuffer. Limine documents its PAT layout (PAT5 = WC); we only use
@@ -324,22 +328,27 @@ bool vmm_map_framebuffer(phys_addr_t pa, size_t bytes)
  * removed (device registers stay mapped for the kernel's lifetime). The
  * same physical page is only mapped once. */
 static uint64_t mmio_next = VMM_MMIO_BASE + PAGE_SIZE;
-static struct { phys_addr_t pa; uint64_t va; uint64_t pages; bool writable; } mmio_maps[64];
+static struct { phys_addr_t pa; uint64_t va; uint64_t pages; uint64_t flags; } mmio_maps[128];
 static int mmio_count;
 
+void *vmm_map_mmio(phys_addr_t pa, size_t bytes, bool writable) { return vmm_map_phys(pa, bytes, writable, false); }
+
 /* Device registers: uncached (PCD|PWT), never executable (NX), writable only
- * on request. Merge 0.8+0.9: the reuse lookup now runs under vmm_lock (0.8
- * drivers on other CPUs map BARs too) and only reuses a mapping that is at
- * least as writable as asked for, so a read-only mapping (CR0.WP) is never
- * handed to a driver that writes. */
-void *vmm_map_mmio(phys_addr_t pa, size_t bytes, bool writable)
+ * on request; 1.4: `cached` maps write-back (firmware data in RAM outside
+ * the HHDM, e.g. SeaBIOS's ACPI tables). Merge 0.8+0.9: the reuse lookup
+ * runs under vmm_lock and only reuses a mapping of the same memory type
+ * that is at least as writable as asked for (never a read-only mapping
+ * for a driver that writes). */
+void *vmm_map_phys(phys_addr_t pa, size_t bytes, bool writable, bool cached)
 {
     phys_addr_t base = ALIGN_DOWN(pa, PAGE_SIZE);
     uint64_t pages = (ALIGN_UP(pa + bytes, PAGE_SIZE) - base) / PAGE_SIZE;
+    uint64_t want = (writable ? PTE_W : 0) | PTE_NX | (cached ? 0 : PTE_PCD | PTE_PWT);
     uint64_t f = spin_lock_irqsave(&vmm_lock);
     for (int i = 0; i < mmio_count; i++)
         if (base >= mmio_maps[i].pa && base + pages * PAGE_SIZE <= mmio_maps[i].pa + mmio_maps[i].pages * PAGE_SIZE &&
-            (mmio_maps[i].writable || !writable)) {
+            (mmio_maps[i].flags & (PTE_PCD | PTE_PWT)) == (want & (PTE_PCD | PTE_PWT)) &&
+            ((mmio_maps[i].flags & PTE_W) || !writable)) {
             void *r = (void *)(uintptr_t)(mmio_maps[i].va + (pa - mmio_maps[i].pa));
             spin_unlock_irqrestore(&vmm_lock, f);
             return r;
@@ -350,8 +359,7 @@ void *vmm_map_mmio(phys_addr_t pa, size_t bytes, bool writable)
     }
     uint64_t va = mmio_next;
     for (uint64_t i = 0; i < pages; i++)
-        if (!paging_map_4k(kernel_pml4, va + i * PAGE_SIZE, base + i * PAGE_SIZE,
-                           (writable ? PTE_W : 0) | PTE_NX | PTE_PCD | PTE_PWT)) {
+        if (!paging_map_4k(kernel_pml4, va + i * PAGE_SIZE, base + i * PAGE_SIZE, want)) {
             spin_unlock_irqrestore(&vmm_lock, f);
             return NULL;
         }
@@ -359,7 +367,7 @@ void *vmm_map_mmio(phys_addr_t pa, size_t bytes, bool writable)
     mmio_maps[mmio_count].pa = base;
     mmio_maps[mmio_count].va = va;
     mmio_maps[mmio_count].pages = pages;
-    mmio_maps[mmio_count].writable = writable;
+    mmio_maps[mmio_count].flags = want;
     mmio_count++;
     spin_unlock_irqrestore(&vmm_lock, f);
     return (void *)(uintptr_t)(va + (pa - base));

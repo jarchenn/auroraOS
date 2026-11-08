@@ -26,13 +26,45 @@ uint64_t hpet_period_fs(void) { return period_fs; }
 uint64_t tsc_frequency(void) { return tsc_hz; }
 bool tsc_is_invariant(void) { return tsc_invariant; }
 
+static uint64_t resume_offset_ns; /* 1.4: keeps hpet_ns monotonic across S3 */
+
+static uint64_t hpet_raw_ns(void)
+{
+    uint64_t t = rd(0xF0);
+    /* ticks * period_fs / 1e6 without overflow for decades of uptime */
+    return (t / 1000000ull) * period_fs + (t % 1000000ull) * period_fs / 1000000ull;
+}
+
 uint64_t hpet_ns(void)
 {
     if (!hpet)
         return time_ms() * 1000000ull;
-    uint64_t t = rd(0xF0);
-    /* ticks * period_fs / 1e6 without overflow for decades of uptime */
-    return (t / 1000000ull) * period_fs + (t % 1000000ull) * period_fs / 1000000ull;
+    return hpet_raw_ns() + resume_offset_ns;
+}
+
+/* S3 resets the HPET (counter 0, disabled) and the TSC. The clocks restart
+ * where they stopped: monotonic time does not count the time asleep. */
+static uint64_t suspended_ns;
+static uint64_t hpet_cfg;
+
+void hpet_suspend(void)
+{
+    if (!hpet)
+        return;
+    hpet_cfg = rd(0x10);
+    suspended_ns = hpet_ns();
+}
+
+void hpet_resume(void)
+{
+    if (!hpet)
+        return;
+    wr(0x10, hpet_cfg & ~1ull);
+    wr(0xF0, 0);
+    wr(0x10, hpet_cfg | 1);
+    resume_offset_ns = suspended_ns - hpet_raw_ns();
+    tsc_base = rdtsc();
+    hpet_base_ns = hpet_ns();
 }
 
 uint64_t time_ns_fine(void)

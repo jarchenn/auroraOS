@@ -158,6 +158,19 @@ SOURCES = {
         "top": "harfbuzz-15.0.0",
         "only": ["src/", "COPYING", "README.md"],
     },
+    # 1.4: uACPI, the AML interpreter (D-1.4-1). Release 6.1.1 is tag 6.1.1
+    # = commit fd92d3f3bdd614afda47d08ff5fc373c6d1e4c27; the archive is
+    # GitHub's tarball of that commit. uACPI publishes no digest, so the
+    # SHA-256 is the one of the archive downloaded twice (identical) and
+    # inspected on 2026-11-07 (see DEPENDENCIES.md). Only source/ and
+    # include/ are compiled, by tools/build.py; nothing in it is run.
+    "uacpi": {
+        "version": "6.1.1",
+        "url": "https://codeload.github.com/uACPI/uACPI/tar.gz/fd92d3f3bdd614afda47d08ff5fc373c6d1e4c27",
+        "algo": "sha256",
+        "digest": "6fc2f95db32d6a188d9fed9b12450fdc574e66b709d94eafc7bded54aa81a163",
+        "top": "uACPI-fd92d3f3bdd614afda47d08ff5fc373c6d1e4c27",
+    },
 }
 
 # Single files pinned to a commit (0.7). stb has no releases; the commit is
@@ -280,11 +293,45 @@ def source_dir(name: str) -> Path:
     return THIRD_PARTY / f"{name}-{s['version']}"
 
 
+PATCHES = ROOT / "tools" / "patches"
+
+
+def patch_file(name: str):
+    """1.4: Aurora's local fixes to a pinned source (tools/patches/<name>-
+    <version>.py, a list of exact replacements), or None."""
+    s = SOURCES[name]
+    f = PATCHES / f"{name}-{s['version']}.py"
+    return f if f.exists() else None
+
+
+def expected_stamp(name: str) -> str:
+    s = SOURCES[name]
+    f = patch_file(name)
+    if not f:
+        return s["digest"]
+    return s["digest"] + "+patch:" + hashlib.sha256(f.read_bytes()).hexdigest()
+
+
+def apply_patches(name: str, tree: Path) -> int:
+    f = patch_file(name)
+    if not f:
+        return 0
+    ns = {}
+    exec(compile(f.read_text(), str(f), "exec"), ns)  # our own file, in the repository
+    for rel_path, old, new in ns["PATCHES"]:
+        target = tree / rel_path
+        text = target.read_text(encoding="utf-8")
+        if text.count(old) != 1:
+            sys.exit(f"error: {f.name}: the text to replace occurs {text.count(old)} times in {rel_path}")
+        target.write_text(text.replace(old, new), encoding="utf-8")
+    return len(ns["PATCHES"])
+
+
 def fetch_source(name: str) -> None:
     s = SOURCES[name]
     dest = source_dir(name)
     stamp = dest / ".verified"
-    if stamp.exists() and stamp.read_text().strip() == s["digest"]:
+    if stamp.exists() and stamp.read_text().strip() == expected_stamp(name):
         print(f"{name} {s['version']}: already present in {dest.relative_to(ROOT)}")
         return
     print(f"{name} {s['version']}: downloading {s['url']}")
@@ -317,11 +364,12 @@ def fetch_source(name: str) -> None:
             elif m.isfile():
                 out.parent.mkdir(parents=True, exist_ok=True)
                 out.write_bytes(tf.extractfile(m).read())
+    n = apply_patches(name, tmp)
     if dest.exists():
         shutil.rmtree(dest)
     tmp.rename(dest)
-    stamp.write_text(s["digest"] + "\n")
-    print(f"{name} {s['version']}: verified {s['algo']} {digest[:16]}...")
+    stamp.write_text(expected_stamp(name) + "\n")
+    print(f"{name} {s['version']}: verified {s['algo']} {digest[:16]}..." + (f", {n} local fix(es) applied" if n else ""))
 
 
 def main() -> int:

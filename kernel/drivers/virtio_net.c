@@ -5,6 +5,7 @@
 #include "drivers/virtio.h"
 #include "arch/x86_64/io.h"
 #include "core/log.h"
+#include "core/devpm.h"
 #include "lib.h"
 
 #define VIRTIO_NET_F_MAC (1u << 5)
@@ -30,6 +31,30 @@ static void post_rx(int i)
     int head = virtq_submit(&rxq, &b, 1);
     if (head >= 0)
         rx_head_buf[head] = (int16_t)i;
+}
+
+/* 1.4: the network task is frozen, so nothing sends or polls meanwhile.
+ * Frames still queued for transmission are dropped (TCP retransmits). */
+static int vnet_suspend(void)
+{
+    virtio_quiesce(&dev);
+    return 0;
+}
+
+static int vnet_resume(void)
+{
+    if (!virtio_restart(&dev) || !virtq_restart(&dev, &rxq) || !virtq_restart(&dev, &txq)) {
+        present = false;
+        outb(dev.io + VIRTIO_REG_STATUS, VIRTIO_STATUS_FAILED);
+        return AE_IO;
+    }
+    virtio_finish(&dev);
+    for (int i = 0; i < TX_BUFS; i++)
+        tx_busy[i] = false;
+    for (int i = 0; i < RX_BUFS; i++)
+        post_rx(i);
+    virtq_kick(&rxq);
+    return 0;
 }
 
 bool vnet_init(uint8_t mac[6])
@@ -61,6 +86,8 @@ bool vnet_init(uint8_t mac[6])
         post_rx(i);
     virtq_kick(&rxq);
     present = true;
+    static const struct devpm_ops pm = { "virtio-net", 61, vnet_suspend, vnet_resume };
+    devpm_register(&pm);
     return true;
 }
 

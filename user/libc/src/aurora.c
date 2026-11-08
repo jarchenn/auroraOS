@@ -68,6 +68,7 @@ void aurora_test_event(const char *fmt, ...)
 }
 
 int aurora_power(int how) { return (int)__ret(__sys1(SYS_POWER, how)); }
+int aurora_power_status(struct aurora_power_status *out) { return (int)__ret(__sys1(SYS_POWER_STATUS, (long)out)); }
 int aurora_klog(struct aurora_klog *out) { return (int)__ret(__sys1(SYS_KLOG, out)); }
 int aurora_cpuinfo(struct aurora_cpus *out) { return (int)__ret(__sys1(SYS_CPUINFO, out)); }
 int aurora_proclist(struct aurora_procs *out) { return (int)__ret(__sys1(SYS_PROCLIST, out)); }

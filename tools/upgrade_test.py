@@ -47,7 +47,7 @@ import aurora_env as env  # noqa: E402
 import hwimage  # noqa: E402
 from qemu_harness import Guest, GuestError  # noqa: E402
 
-OUT = env.BUILD / "test-results"
+OUT = env.RESULTS  # AURORA_TEST_RESULTS (side-by-side runs)
 WORK = env.BUILD / f"upgrade-work-smp{os.environ.get('AURORA_TEST_SMP', '1')}"
 B_BUILD = env.BUILD / "upgrade-b"
 B_TAG = "+upgrade-b"

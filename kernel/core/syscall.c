@@ -8,6 +8,8 @@
 #include "core/pty.h"
 #include "core/local.h"
 #include "core/power.h"
+#include "drivers/acpi_aml.h"
+#include "drivers/cpuidle.h"
 #include "drivers/display.h"
 #include "memory/heap.h"
 #include "core/boot.h"
@@ -1166,6 +1168,48 @@ static long sys_clock_settime(struct process *p, int clock, uint64_t uts)
     return 0;
 }
 
+/* 1.4: battery, AC, lid, backlight and sleep state for the menu bar. */
+static long sys_power_status(struct process *p, uint64_t uptr)
+{
+    struct acpi_power_snapshot *sn = kmalloc(sizeof *sn);
+    if (!sn)
+        return AE_NOMEM;
+    acpi_power_snapshot(sn);
+    struct aurora_power_status st;
+    memset(&st, 0, sizeof st);
+    st.version = 1;
+    st.have_battery = (uint32_t)sn->nbatteries;
+    st.battery_percent = -1;
+    for (int i = 0; i < sn->nbatteries; i++)
+        if (sn->bat[i].present) {
+            st.battery_present = 1;
+            st.battery_percent = sn->bat[i].percent;
+            st.battery_state = sn->bat[i].st.state;
+            st.battery_rate = sn->bat[i].st.rate;
+            st.battery_remaining = sn->bat[i].st.remaining;
+            st.battery_voltage = sn->bat[i].st.voltage;
+            st.battery_full = sn->bat[i].info.last_full_capacity;
+            st.battery_design = sn->bat[i].info.design_capacity;
+            st.battery_unit = sn->bat[i].info.power_unit;
+            str_copy(st.battery_model, sn->bat[i].info.model, sizeof st.battery_model);
+            break;
+        }
+    st.have_ac = sn->have_ac;
+    st.ac_online = sn->ac_online;
+    st.have_lid = sn->have_lid;
+    st.lid_open = sn->lid_open;
+    st.have_backlight = sn->have_backlight;
+    st.brightness = sn->brightness;
+    kfree(sn);
+    st.s3_supported = suspend_supported();
+    st.suspend_count = suspend_stats()->cycles;
+    st.suspend_failures = suspend_stats()->failures;
+    st.idle_method = (uint32_t)cpuidle_method();
+    st.pstates = (uint32_t)cpufreq_pstate_count();
+    st.event_seq = power_event_seq();
+    return copy_to_user(p, uptr, &st, sizeof st);
+}
+
 void syscall_dispatch(struct interrupt_frame *f)
 {
     struct process *p = process_current();
@@ -1468,13 +1512,16 @@ void syscall_dispatch(struct interrupt_frame *f)
     case SYS_POWER:
         if (p->uid != 0)
             r = AE_PERM;
-        else if (a != POWER_RESTART && a != POWER_OFF)
+        else if (a != POWER_RESTART && a != POWER_OFF && a != POWER_SUSPEND)
             r = AE_INVAL;
+        else if (a == POWER_SUSPEND && !suspend_supported())
+            r = AE_NOTSUP;
         else {
             power_request((int)a);
             r = 0;
         }
         break;
+    case SYS_POWER_STATUS: r = sys_power_status(p, a); break;
     case SYS_KLOG: {
         struct heap_stats hs;
         kheap_stats(&hs);

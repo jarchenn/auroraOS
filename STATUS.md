@@ -23,6 +23,15 @@ fails on `AURORA_PANIC`, `LOCKDEP:` or `UBSAN:`. The 30-minute SMP stress
 and the soak were **not** re-run (their rows are the 0.7 results). Since 0.8
 all UEFI boots use the pinned OVMF. **All results are from QEMU; none from
 real hardware.**
+The summary table is from the 0.8 run on 2026-11-07 (Windows 11 x86-64
+host, 16 cores) on commit e6dbc52 (the last code change of 0.8; later
+commits touch documentation only). Every guest suite was run at `-smp 1`
+and at `-smp 4` (`AURORA_TEST_SMP=4`) and fails on any lock-validator
+(`LOCKDEP`) report. The 30-minute SMP stress and the soak were **not**
+re-run on 0.8 (their rows are the 0.7 results). Since 0.8 all UEFI boots use
+the pinned OVMF. **All results are from QEMU; none from real hardware.**
+Release 1.4 (power management, branch `roadmap-1.4`) has its own matrix
+and final-run table in the "1.4: Power management" section.
 
 ## Summary of the final run
 
@@ -695,6 +704,120 @@ Fixes on the merged tree:
 ### Final run
 
 FINAL_RUN_PLACEHOLDER
+## 1.4: Power management
+
+**Branch `roadmap-1.4` (from `roadmap-0.8`). Everything below ran on QEMU
+11.1.0 only.** No laptop (or second reference machine) was available, so
+the roadmap's acceptance tests are QEMU analogues; real-laptop behaviour,
+embedded controllers and power draw in watts are **not run (no hardware)**.
+Design: `docs/power.md`; decisions D-1.4-1..10.
+
+### QEMU-verified
+
+| Item | Status | Evidence (`make power`, `tools/power_test.py`) |
+|---|---|---|
+| AML interpreter: uACPI 6.1.1, pinned and hash-verified, local fixes applied after verification | implemented+tested (QEMU, host) | every boot: namespace loaded, `\_S3`/`\_S5` found, `_PRT` 64 routes through 5 links; S5 power-off through `_PTS(5)` (`acpi-poweroff`, `power-button`); host fuzzer `aml` |
+| `_S3`, `_PTS`, `_WAK` | implemented+tested (QEMU) | every S3 cycle (`@@SUSPEND_RESUMED`) |
+| `_PRT` INTx routing (D-0.8-3's gap) | implemented+tested (QEMU) | `storage-irq-modes` with `pci=nomsi` (NVMe and AHCI on INTx through `_PRT`, every completion preceded by its interrupt); `_SRS` for the links after every resume |
+| S3: CPU state, AP trampoline and per-CPU state, LAPIC/IOAPIC/HPET, PIC, PIT | implemented+tested (QEMU) | `s3-100-cycles-devices` at -smp 1 and -smp 4 (3 APs parked and restarted every cycle); `s3-seabios`; OVMF and SeaBIOS waking vectors |
+| driver hooks: AHCI, NVMe, xHCI (re-enumeration), e1000e, HDA, virtio-blk, virtio-net, display, PS/2 | implemented+tested (QEMU models) | `s3-100-cycles-devices`: each hook 100 suspends + 100 resumes, 0 errors; USB keyboard and stick re-enumerated 200 times; virtio-net in `s3-virtio-net`; display and PS/2 in `s3-desktop-entry-points` |
+| mixer and user-space suspend notification | implemented+tested (QEMU) | `/dev/power` `suspend`/`resume cycle=N`; mixer saw 100/100 of each; display server drops held keys and repaints (`@@DISPLAY_RESUMED`) |
+| Sleep in Settings, the Terminal and the Aurora menu; `systemctl suspend`/`sleep` | implemented+tested (QEMU) | `s3-desktop-entry-points`: all four suspended and resumed; screen pixel-identical outside the Terminal |
+| battery `_BIF`/`_BIX`/`_BST`, AC `_PSR`, lid `_LID`, status in the menu bar | implemented+tested (QEMU + test SSDT) | `battery-lid-button`: 80 % charging -> 75 % idle -> AC offline -> discharging, each an event and a menu-bar update; host `acpi_power` |
+| lid and power-button events to user space; policies | implemented+tested (QEMU) | `battery-lid-button`: lid close suspended (lid=suspend), lid open reported after wake; QMP `system_powerdown` with button=suspend suspended; default poweroff in `make smp` `power-button` |
+| GPE -> method -> Notify | implemented+tested (QEMU) | `gpe-notify`: PCI hot-plug GPE 1 ran the DSDT's `_E01`, its Notify reached `/dev/power` |
+| backlight `_BCM` | implemented+tested (QEMU + test SSDT) | `battery-lid-button`: `_BCM(40)` read back through `_BQC`. QEMU's display has no backlight: no-op there, as asked |
+| CPU idle: MWAIT, HLT fallback | implemented+tested (QEMU) | `idle-residency`: HLT by default (hypervisor), MWAIT with `-cpu max,+monitor idle=mwait` at -smp 1 |
+| frequency: HWP, CPPC, `_PSS`/`_PCT` | `_PSS`/`_PCT` implemented+tested (QEMU + SSDT); HWP and CPPC implemented, **not run** | `battery-lid-button`: P2 written through `_PCT`'s I/O register, host read back 0x0c; QEMU's CPUs report no HWP/CPPC/EIST (detected and logged) |
+| fuzzing: AML interpreter and ACPI table parsers | implemented+tested (host, libFuzzer) | see the fuzzing table |
+
+### Idle (QEMU TCG; watts need hardware)
+
+Measured by `idle-residency` (`powertest idle 20` on an idle desktop: idle
+time from the TSC, wall time from the HPET; "wakeups" are idle-loop entries,
+i.e. interrupts that ended an idle period), final run, QEMU TCG on a loaded
+16-core Windows host:
+
+| Config | CPU | Idle residency | Wakeups/s |
+|---|---|---|---|
+| -smp 1, HLT (default; hypervisor present) | cpu0 | 100.0 % | 361.2 |
+| -smp 1, MWAIT (`-cpu max,+monitor`, `idle=mwait`) | cpu0 | 100.0 % | 279.3 |
+| -smp 4, HLT | cpu0 | 99.9 % | 154.8 |
+| -smp 4, HLT | cpu1 | 99.9 % | 112.5 |
+| -smp 4, HLT | cpu2 | 99.9 % | 116.2 |
+| -smp 4, HLT | cpu3 | 99.9 % | 119.6 |
+
+The floor is the periodic tick: every CPU takes the 250 Hz LAPIC timer and
+CPU 0 also the 250 Hz PIT that drives `time_ms` (D-0.8-9); there is no
+tickless idle. Residency rounds to 100 % because TCG executes the tick
+handlers in microseconds. **Power draw in watts: needs hardware** (and the
+1.0 baseline comparison with it).
+
+### Fuzzing
+
+`tools/fuzz_power.py` (libFuzzer + ASan + UBSan, LLVM 23 on the host):
+
+| Run | Target | Executions | Result |
+|---|---|---|---|
+| 1 (600 s requested) | aml | 192 | F-1.4-2 (uACPI PkgLength past the code) |
+| 1 (600 s) | acpitab | 2,833 | F-1.4-1 (RSDP extended checksum length, 0.5 code) |
+| 2 (600 s, after the fixes) | aml | 97,411 | F-1.4-3 (uACPI Extended Interrupt count) |
+| 2 (600 s) | acpitab | 11,970,697 | no finding |
+| 4 (600 s, all fixes) | aml | 81,805 | no finding |
+| ci (corpus replay, final code) | both | 636 + 154 inputs | no finding |
+
+Each finding is a regression seed in `tools/fuzz/corpus/`; F-1.4-2 and
+F-1.4-3 are fixed in the pinned uACPI by `tools/patches/uacpi-6.1.1.py`
+(D-1.4-9), F-1.4-1 in `kernel/drivers/acpi_tables.c`. The corpora were
+minimized with libFuzzer's `-merge=1`. The AML target is slow (about 140
+executions/s: every input builds and tears down a namespace).
+
+### Real-laptop acceptance tests
+
+| Roadmap acceptance test | Status |
+|---|---|
+| 100 consecutive suspend/resume cycles with no failure, then network, USB and audio work | **not run (no hardware)**; QEMU analogue passed at -smp 1 and -smp 4 (`s3-100-cycles-devices`) |
+| Idle power draw measured and recorded against the 1.0 baseline | **not run (no hardware)**: QEMU has no power model; residency and wakeups recorded above instead |
+| Battery, lid, power button and backlight on the laptop | **not run (no hardware)**; no embedded-controller driver yet (D-1.4-8) |
+
+### Final run of 1.4
+
+Code commit 37533d9 (later commits: documentation only), 2026-11-07,
+QEMU 11.1.0 TCG on the Windows 11 host, which ran 6+ other QEMU guests at
+the same time. Each guest suite ran at `-smp 1` and at `-smp 4`.
+
+| Suite | -smp 1 | -smp 4 |
+|---|---|---|
+| `make test` (host) | 15/15 suites, 0 failures (new: `acpi_power`, 58 checks) | - |
+| `make check` | 27/27 | - |
+| `make smoke` | 5/5 | 5/5 |
+| `make integration` | 23/23 | 23/23 |
+| `make desktop` | 10/10 | 10/10 |
+| `make storage` | 5/5 | 5/5 |
+| `make network` | 9/9 | 9/9 |
+| `make posix` | 9/10: `fork-1000` FAIL | 9/10: `fork-1000` FAIL |
+| `make smp` | 8/8 | 8/8 |
+| `make hardware` | 12/12 | 11/12: `hda-wav-playback` FAIL (see below) |
+| `make power` (new) | 7/7 (100/100 S3 cycles, median 0.31 s, max 0.39 s) | 7/7 (100/100 S3 cycles, median 0.45 s, max 0.94 s) |
+| `make fuzz-power` (ci replay) | ok, both targets | - |
+
+**`fork-1000`** (both configurations): `forktest 1000` reported free pages
+before 119213 / after 119212 (-smp 1) and 119165 / 119163 (-smp 4), so the
+suite's "baseline restored" line never came. **It also happens on 0.8**:
+the same probe (`forktest 300` x3, then `forktest 1000` x2 through autorun)
+on a `roadmap-0.8` build printed "1000 cycles, free pages before 55197
+after 55196 (LEAK)" for the first 1000-cycle run and a clean second run.
+The unmodified `roadmap-0.8` posix suite, re-run on the same host the same
+day (`-smp 1`), also ended 9/10 with the same `fork-1000` timeout (the other
+nine passed). It passed 10/10 in the 0.8 final run, so whether the first
+1000-cycle run comes back exactly to its baseline varies between runs on
+0.8 too; the cause was not found and is not fixed on this branch.
+
+**`hda-wav-playback` at -smp 4**: "50 % volume: 22982 of 48000 frames
+exact". It passed at -smp 1 in this run and at -smp 4 in the previous full
+chain on the 1.4 code; it ran while a second posix suite (the 0.8
+comparison) loaded the host. Re-run alone afterwards at -smp 4 on the
+same build: PASS (48000 frames at 100 % and 50 % bit-exact, 53 interrupts).
 
 ## Later items
 

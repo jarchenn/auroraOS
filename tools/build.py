@@ -97,6 +97,16 @@ KERNEL_CFLAGS = [
     "-Werror=incompatible-pointer-types", "-Werror=int-conversion",
 ]
 
+# uACPI configuration (shared by the kernel, the glue and the host fuzzers):
+# the kernel heap knows block sizes, so frees are unsized; logging is
+# pre-formatted by uACPI.
+UACPI_DEFINES = ["-DUACPI_DEFAULT_LOG_LEVEL=UACPI_LOG_WARN",
+                 # write back and invalidate caches right before SLP_EN (S1-S3)
+                 '-DUACPI_ARCH_FLUSH_CPU_CACHE()=__asm__ volatile("wbinvd" ::: "memory")']
+# Third-party code: keep -Wall, drop the project's stricter style warnings.
+UACPI_CFLAGS = ["-Wno-shadow", "-Wno-sign-compare", "-Wno-missing-field-initializers",
+                "-Wno-unused-parameter", "-Wno-implicit-fallthrough"]
+
 
 # Kernel modules that are hardware independent and compiled into host tests.
 HOST_TEST_SOURCES = [
@@ -207,13 +217,19 @@ def build_kernel(variant: str) -> Path:
     asset_c = generate(gen)
     defines = [f'-DAURORA_VERSION="{VERSION}"', f'-DAURORA_BUILD_ID="{git_id()}"',
                f'-DAURORA_VARIANT="{variant}"'] + VARIANTS[variant]
-    incs = ["-I" + str(ROOT / "kernel/include"), "-I" + str(ROOT / "kernel"), "-I" + str(gen)]
+    uacpi = fetch_deps.source_dir("uacpi")
+    env.require("uacpi (run make deps)", (uacpi / ".verified").exists() and uacpi)
+    incs = ["-I" + str(ROOT / "kernel/include"), "-I" + str(ROOT / "kernel"), "-I" + str(gen),
+            "-I" + str(uacpi / "include")]
     sources = sorted((ROOT / "kernel").rglob("*.c")) + sorted((ROOT / "kernel").rglob("*.S"))
     sources = [s for s in sources if "host" not in s.parts] + [asset_c]
+    # 1.4: the uACPI AML interpreter (D-1.4-1), pinned in tools/fetch_deps.py.
+    third = sorted((uacpi / "source").glob("*.c"))
+    sources += third
     objs = []
     stamp = vdir / "flags.txt"
-    flagline = " ".join(KERNEL_CFLAGS + env.repro_flags() + defines + UBSAN_FLAGS + KCOV_FLAGS + sorted(NO_INSTRUMENT)
-                        + sorted(KCOV_FILES)) + " " + env.toolchain_id()
+    flagline = " ".join(KERNEL_CFLAGS + env.repro_flags() + defines + UACPI_DEFINES + UACPI_CFLAGS + UBSAN_FLAGS
+                        + KCOV_FLAGS + sorted(NO_INSTRUMENT) + sorted(KCOV_FILES)) + " " + env.toolchain_id()
     flags_changed = not stamp.exists() or stamp.read_text() != flagline
     vdir.mkdir(parents=True, exist_ok=True)
     if flags_changed:
@@ -227,8 +243,9 @@ def build_kernel(variant: str) -> Path:
             continue
         obj.parent.mkdir(parents=True, exist_ok=True)
         print(f"  CC  {rel(src)}")
-        run([cc] + KERNEL_CFLAGS + env.repro_flags() + instrument_flags(variant, src) + defines + incs +
-            ["-MMD", "-MF", str(dep), "-c", src.as_posix(), "-o", str(obj)])
+        extra = UACPI_CFLAGS if src in third else []
+        run([cc] + KERNEL_CFLAGS + env.repro_flags() + instrument_flags(variant, src) + defines + UACPI_DEFINES + extra
+            + incs + ["-MMD", "-MF", str(dep), "-c", src.as_posix(), "-o", str(obj)])
     elf = vdir / "kernel.elf"
     script = ROOT / "kernel/linker.ld"
     if (not elf.exists() or any(o.stat().st_mtime > elf.stat().st_mtime for o in objs)
@@ -376,6 +393,8 @@ def build_initramfs(variant: str, programs: dict) -> Path:
     fetch_deps.fetch_limine()
     extra["system/boot/BOOTX64.EFI"] = (fetch_deps.LIMINE_DIR / "BOOTX64.EFI").read_bytes()
     extra["system/licenses/limine-LICENSE.txt"] = (fetch_deps.LIMINE_DIR / "LICENSE").read_bytes()
+    # 1.4: uACPI is compiled into the kernel (MIT: the notice ships with it)
+    extra["system/licenses/uacpi-LICENSE.txt"] = (fetch_deps.source_dir("uacpi") / "LICENSE").read_bytes()
     raw = make_initramfs.pack(ROOT / "initramfs", extra)
     # 0.7: compressed ("AZIP", 64-bit size, zlib stream), inflated by the
     # kernel at boot (kernel/lib/inflate.c).
@@ -459,6 +478,20 @@ def vars_copy(dirpath: Path) -> Path:
     return dst
 
 
+def host_test_extra(stem):
+    """1.4: tests that need uACPI (its object API) link it with the host
+    kernel-API stubs of the AML fuzzer."""
+    if stem != "test_acpi_power":
+        return []
+    u = fetch_deps.source_dir("uacpi")
+    env.require("uacpi (run make deps)", (u / ".verified").exists() and u)
+    return (["-I" + str(u / "include"), "-I" + str(ROOT / "tools/fuzz/harness"),
+             "-DUACPI_DEFAULT_LOG_LEVEL=UACPI_LOG_ERROR", "-Wno-unused-parameter", "-Wno-sign-compare",
+             "-Wno-missing-field-initializers", "-Wno-implicit-fallthrough",
+             str(ROOT / "kernel/drivers/acpi_power.c"), str(ROOT / "tools/fuzz/harness/aml_host_os.c")]
+            + [str(x) for x in sorted((u / "source").glob("*.c"))])
+
+
 def cmd_test(args):
     cc = env.require("host-cc", env.host_cc())
     out = BUILD / "host-tests"
@@ -478,7 +511,8 @@ def cmd_test(args):
     failed = 0
     for t in tests:
         exe = out / (t.stem + env.EXE)
-        cmd = [cc] + flags + (san if use_san else []) + [str(t), str(ROOT / "tests/host/harness.c")] + common + ["-o", str(exe)]
+        cmd = [cc] + flags + (san if use_san else []) + [str(t), str(ROOT / "tests/host/harness.c")] + common
+        cmd += host_test_extra(t.stem) + ["-o", str(exe)]
         r = subprocess.run(cmd)
         if r.returncode != 0:
             print(f"FAIL (compile) {t.stem}")

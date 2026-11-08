@@ -9,6 +9,7 @@
 #include "memory/virtual.h"
 #include "core/log.h"
 #include "core/boot.h"
+#include "drivers/acpi_aml.h"
 #include "lib.h"
 
 static struct pci_dev devs[PCI_MAX_DEVICES];
@@ -351,14 +352,27 @@ static bool setup_msi(const struct pci_dev *d, struct pci_irq *irq)
 
 static bool setup_intx(const struct pci_dev *d, struct pci_irq *irq)
 {
-    if (!d->irq_pin || d->irq_line == 0 || d->irq_line >= 16 || !apic_active())
+    if (!d->irq_pin || !apic_active())
         return false;
-    /* Without an AML interpreter there is no _PRT: the firmware's
-     * Interrupt Line (an ISA IRQ) is mapped through the MADT overrides
-     * (D-0.8-3). Level triggered as PCI requires. */
-    const struct acpi_info *a = acpi_info();
-    uint16_t flags = 0;
-    uint32_t gsi = a ? acpi_isa_gsi(a, d->irq_line, &flags) : d->irq_line;
+    /* 1.4: the ACPI _PRT (through its link devices) gives the GSI, trigger
+     * and polarity (D-1.4-4). Without a route, fall back to the 0.8 rule:
+     * the firmware's Interrupt Line (an ISA IRQ) through the MADT
+     * overrides, level triggered, active high (D-0.8-3). */
+    uint32_t gsi;
+    bool level = true, active_low = false;
+    const char *how = "_PRT";
+    if (!acpi_pci_route(d->bus, d->dev, d->irq_pin, &gsi, &level, &active_low)) {
+        if (d->irq_line == 0 || d->irq_line >= 16)
+            return false;
+        const struct acpi_info *a = acpi_info();
+        uint16_t flags = 0;
+        gsi = a ? acpi_isa_gsi(a, d->irq_line, &flags) : d->irq_line;
+        level = true;
+        active_low = false;
+        how = "Interrupt Line";
+    }
+    klog("pci %02x:%02x.%x: INTx pin %c -> GSI %u (%s, %s, active %s)", d->bus, d->dev, d->fn, 'A' + d->irq_pin - 1,
+         gsi, how, level ? "level" : "edge", active_low ? "low" : "high");
     int li = -1;
     for (int i = 0; i < nintx; i++)
         if (intx[i].gsi == gsi)
@@ -382,16 +396,23 @@ static bool setup_intx(const struct pci_dev *d, struct pci_irq *irq)
     irq->nvec = 1;
     __atomic_store_n(&intx[li].users[intx[li].n], irq, __ATOMIC_RELEASE);
     __atomic_add_fetch(&intx[li].n, 1, __ATOMIC_RELEASE);
-    /* Active high: QEMU's PIIX routes PIRQs onto the ISA lines without
-     * inversion. */
-    if (!ioapic_route_gsi(gsi, (uint8_t)intx[li].vector, true, false))
+    if (!ioapic_route_gsi(gsi, (uint8_t)intx[li].vector, level, active_low))
         return false;
     pci_write16(d, 4, (uint16_t)(pci_read16(d, 4) & ~0x400u)); /* INTx enabled */
     return true;
 }
 
+#define MAX_IRQ_USERS 24
+static struct pci_irq *irq_users[MAX_IRQ_USERS];
+static int nirq_users;
+
 int pci_irq_setup(const struct pci_dev *d, int want, pci_irq_fn fn, void *ctx, struct pci_irq *out)
 {
+    bool known = false;
+    for (int i = 0; i < nirq_users; i++)
+        known |= irq_users[i] == out;
+    if (!known && nirq_users < MAX_IRQ_USERS)
+        irq_users[nirq_users++] = out; /* 1.4: re-programmed after S3 */
     memset(out, 0, sizeof *out);
     out->dev = d;
     out->fn = fn;
@@ -429,4 +450,93 @@ void pci_irq_mask(struct pci_irq *irq, int index, bool masked)
         return;
     volatile uint32_t *e = irq->msix_table + index * 4 + 3;
     *e = masked ? (*e | 1) : (*e & ~1u);
+}
+
+/* ---- 1.4: S3 ------------------------------------------------------------------ */
+/* What a device reset loses (Linux's pci_save_state, D-1.4-3): the standard
+ * header (BARs, command, bus numbers and windows of bridges, interrupt line),
+ * the MSI capability, the MSI-X control word (the MSI-X table lives in a BAR
+ * and is rewritten from the vectors the driver was given) and the PCIe
+ * device control registers. */
+static struct {
+    uint32_t hdr[16];
+    uint32_t msi[6];
+    uint16_t msix_ctl;
+    uint16_t pcie_devctl, pcie_devctl2;
+} saved[PCI_MAX_DEVICES];
+
+void pci_suspend_all(void)
+{
+    for (int i = 0; i < ndevs; i++) {
+        const struct pci_dev *d = &devs[i];
+        for (int k = 0; k < 16; k++)
+            saved[i].hdr[k] = pci_read32(d, (uint8_t)(4 * k));
+        if (d->msi_cap)
+            for (int k = 0; k < 6; k++)
+                saved[i].msi[k] = pci_read32(d, (uint8_t)(d->msi_cap + 4 * k));
+        if (d->msix_cap)
+            saved[i].msix_ctl = pci_read16(d, (uint8_t)(d->msix_cap + 2));
+        if (d->pcie_cap) {
+            saved[i].pcie_devctl = pci_read16(d, (uint8_t)(d->pcie_cap + 8));
+            saved[i].pcie_devctl2 = pci_read16(d, (uint8_t)(d->pcie_cap + 0x28));
+        }
+    }
+}
+
+static void restore_msix_table(struct pci_irq *irq)
+{
+    if (irq->mode != PCI_IRQ_MSIX || !irq->msix_table)
+        return;
+    volatile uint32_t *t = irq->msix_table;
+    const struct pci_dev *d = irq->dev;
+    uint16_t ctl = pci_read16(d, (uint8_t)(d->msix_cap + 2));
+    int size = (ctl & 0x7FF) + 1;
+    pci_write16(d, (uint8_t)(d->msix_cap + 2), (uint16_t)(ctl | 0x8000 | 0x4000)); /* function mask */
+    for (int i = 0; i < size; i++)
+        t[i * 4 + 3] |= 1;
+    for (int i = 0; i < irq->nvec; i++) {
+        t[i * 4 + 0] = msi_addr();
+        t[i * 4 + 1] = 0;
+        t[i * 4 + 2] = irq->vector[i];
+        t[i * 4 + 3] &= ~1u;
+    }
+    pci_write16(d, (uint8_t)(d->msix_cap + 2), (uint16_t)((ctl | 0x8000) & ~0x4000));
+}
+
+int pci_resume_all(void)
+{
+    int changed = 0;
+    for (int i = 0; i < ndevs; i++) {
+        const struct pci_dev *d = &devs[i];
+        uint32_t id = pci_read32(d, 0);
+        if (id != saved[i].hdr[0]) {
+            klog("pci %02x:%02x.%x: id %08x after resume (was %08x); not restored", d->bus, d->dev, d->fn, id,
+                 saved[i].hdr[0]);
+            continue;
+        }
+        /* Decoding off while the BARs go back; command register last. */
+        pci_write16(d, 4, (uint16_t)(pci_read16(d, 4) & ~7u));
+        for (int k = 15; k >= 3; k--) {
+            uint32_t now = pci_read32(d, (uint8_t)(4 * k));
+            if (now != saved[i].hdr[k]) {
+                pci_write32(d, (uint8_t)(4 * k), saved[i].hdr[k]);
+                changed++;
+            }
+        }
+        if (d->pcie_cap) {
+            pci_write16(d, (uint8_t)(d->pcie_cap + 8), saved[i].pcie_devctl);
+            pci_write16(d, (uint8_t)(d->pcie_cap + 0x28), saved[i].pcie_devctl2);
+        }
+        if (d->msi_cap) {
+            for (int k = 1; k < 6; k++)
+                pci_write32(d, (uint8_t)(d->msi_cap + 4 * k), saved[i].msi[k]);
+            pci_write16(d, (uint8_t)(d->msi_cap + 2), (uint16_t)(saved[i].msi[0] >> 16));
+        }
+        pci_write16(d, 4, (uint16_t)saved[i].hdr[1]);
+        if (d->msix_cap)
+            pci_write16(d, (uint8_t)(d->msix_cap + 2), saved[i].msix_ctl);
+    }
+    for (int i = 0; i < nirq_users; i++)
+        restore_msix_table(irq_users[i]);
+    return changed;
 }

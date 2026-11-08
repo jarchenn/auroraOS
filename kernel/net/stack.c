@@ -709,6 +709,14 @@ int net_dhcp(uint64_t timeout_ms)
     return g_net.configured ? 0 : AE_TIMEDOUT;
 }
 
+void net_resume(void)
+{
+    if (!g_net.up || !net_task_ptr)
+        return;
+    dhcp_start();
+    sched_wake(net_task_ptr);
+}
+
 /* ---- DNS ---------------------------------------------------------------- */
 
 int net_resolve_via(const char *name, uint32_t server, uint16_t port, uint32_t *ip, uint64_t timeout_ms)

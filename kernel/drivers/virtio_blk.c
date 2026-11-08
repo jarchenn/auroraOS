@@ -6,6 +6,7 @@
 #include "core/time.h"
 #include "core/log.h"
 #include "fs/pfs.h"
+#include "core/devpm.h"
 #include "lib.h"
 #include "core/trace.h"
 
@@ -30,12 +31,33 @@ static uint64_t sectors;
 static uint8_t *dma;           /* [0..15] header, [16] status, [4096..] data */
 static phys_addr_t dma_phys;
 static uint64_t nreq, nerr;
+static int do_request(uint32_t type, uint64_t sector, uint32_t count, bool write_data);
 
 bool vblk_present(void) { return present; }
 uint64_t vblk_sectors(void) { return sectors; }
 bool vblk_readonly(void) { return (dev.features & VIRTIO_BLK_F_RO) != 0; }
 uint64_t vblk_requests(void) { return nreq; }
 uint64_t vblk_errors(void) { return nerr; }
+
+/* 1.4: requests are synchronous under the BKL, so none is in flight. */
+static int vblk_suspend(void)
+{
+    if (present && (dev.features & VIRTIO_BLK_F_FLUSH))
+        do_request(VIRTIO_BLK_T_FLUSH, 0, 0, false);
+    virtio_quiesce(&dev);
+    return 0;
+}
+
+static int vblk_resume(void)
+{
+    if (!virtio_restart(&dev) || !virtq_restart(&dev, &vq)) {
+        present = false;
+        outb(dev.io + VIRTIO_REG_STATUS, VIRTIO_STATUS_FAILED);
+        return AE_IO;
+    }
+    virtio_finish(&dev);
+    return 0;
+}
 
 bool vblk_init(void)
 {
@@ -59,6 +81,8 @@ bool vblk_init(void)
     sectors = (uint64_t)inl(dev.io + VIRTIO_REG_CONFIG) | (uint64_t)inl(dev.io + VIRTIO_REG_CONFIG + 4) << 32;
     virtio_finish(&dev);
     present = true;
+    static const struct devpm_ops pm = { "virtio-blk", 60, vblk_suspend, vblk_resume };
+    devpm_register(&pm);
     klog("vblk: %llu MiB disk, queue %u, flush %s%s", (unsigned long long)(sectors / 2048), vq.num,
          (dev.features & VIRTIO_BLK_F_FLUSH) ? "yes" : "no", vblk_readonly() ? ", read-only" : "");
     return true;

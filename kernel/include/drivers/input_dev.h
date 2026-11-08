@@ -7,6 +7,7 @@ struct file;
 struct process;
 
 void input_dev_wake(void); /* IRQ context: new bytes queued */
+void input_dev_resume(void); /* 1.4: decoders reset after S3 */
 struct file *input_dev_open(int *err);
 void input_dev_close(struct file *f);
 long input_dev_read(struct process *p, struct file *f, uint64_t ubuf, uint64_t len);

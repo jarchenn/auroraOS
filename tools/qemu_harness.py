@@ -67,6 +67,7 @@ class Guest:
         self.serial_path = self.tmp / "serial.log"
         self.proc = None
         self.qmp = None
+        self.events = []
         self._buf = b""
         self._pos = 0
         self.cursor = None  # last cursor position reported by the guest (test builds)
@@ -156,8 +157,33 @@ class Guest:
             if "event" in msg:
                 if msg["event"] == "RESET":
                     self.resets = getattr(self, "resets", 0) + 1
+                # 1.4: kept for wait_event (SUSPEND, WAKEUP, ...)
+                self.events.append(msg)
                 continue
             return msg
+
+    def wait_event(self, name, timeout=60, after=0):
+        """Waits until QMP event `name` arrives (the n-th one is
+        self.events[after:]); returns the event. Events are read while
+        issuing query-status, the cheapest command."""
+        deadline = time.time() + timeout
+        while True:
+            for i in range(after, len(self.events)):
+                if self.events[i]["event"] == name:
+                    return i, self.events[i]
+            if not self.alive():
+                raise GuestError(f"QEMU exited while waiting for event {name}")
+            if "AURORA_PANIC" in self.serial():
+                text = self.serial()
+                raise GuestError("guest panicked:\n" + text[text.find("AURORA_PANIC") - 20:][:3000])
+            if time.time() > deadline:
+                raise GuestError(f"timeout waiting for QMP event {name}\n--- serial tail ---\n{self.serial()[-3000:]}")
+            self.command("query-status")
+            time.sleep(0.05)
+
+    def hmp(self, line):
+        """A human-monitor command (e.g. `o /b 0xe0 0x01`, an I/O port write)."""
+        return self.command("human-monitor-command", **{"command-line": line})
 
     def command(self, name, **args):
         req = {"execute": name}

@@ -41,4 +41,11 @@ void apic_timer_tick(void); /* LAPIC timer vector handler */
 
 #define LAPIC_ICR_LO 0x300
 
+/* 1.4 S3: IOAPIC redirection entries are saved before sleep; on wake the
+ * LAPIC is set up again, the entries rewritten and the timer restarted with
+ * the boot calibration. */
+void apic_suspend(void);
+void apic_resume_bsp(void);
+void apic_resume_ap(void);
+
 #endif

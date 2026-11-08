@@ -19,7 +19,7 @@ Unknown numbers return `-ENOSYS`. Structures use fixed-width types only;
 their layouts are in `kernel/include/abi/aurora_abi.h` and are checked
 against the libc at compile time (`user/libc/src/abi_check.c`).
 
-## Calls (98)
+## Calls (99)
 
 Arguments and results are as written in the ABI header. "libc" lists the
 functions in Aurora's libc layer (`user/libc/src`) that issue the call. A "-"
@@ -139,7 +139,7 @@ takes and return 0 (actions) or the value asked for (getters), or -errno.
 | 104 | `SYS_SENDMSG` | (fd, const struct aurora_msg *) | bytes |  | `aurora_sendmsg` |
 | 105 | `SYS_RECVMSG` | (fd, struct aurora_msg *) | bytes (0 = peer closed) |  | `aurora_recvmsg` |
 | 106 | `SYS_TEST_EVENT` | (const char *text, len) | - | "@@text" on the serial log, test builds | `aurora_test_event` |
-| 107 | `SYS_POWER` | (how) | - | 1 restart, 2 power off; root only; syncs /home first | `aurora_power` |
+| 107 | `SYS_POWER` | (how) | - | 1 restart, 2 power off, 3 suspend (S3, 1.4); root only; syncs /home first | `aurora_power` |
 | 108 | `SYS_KLOG` | (struct aurora_klog *) | - | kernel log statistics and heap use | `aurora_klog` |
 | 109 | `SYS_CPUINFO` | (struct aurora_cpus *) | - |  | `aurora_cpuinfo` |
 | 110 | `SYS_PROCLIST` | (struct aurora_procs *) | - |  | `aurora_proclist` |
@@ -163,6 +163,12 @@ takes and return 0 (actions) or the value asked for (getters), or -errno.
 | 180 | `SYS_TRACE` | (op, arg, void *buf, len) | - | AURORA_TRACE_* below; root only | `aurora_trace` |
 | 181 | `SYS_TRACE_MARK` | (id, arg) | - | user tracepoint (compositor frames); no-op when disabled | `aurora_trace_mark` |
 | 182 | `SYS_PROF` | (op, arg, void *buf, len) | - | AURORA_PROF_* below; root only | `aurora_prof` |
+
+### 1.4 power management (numbers from 220 on, after every other release)
+
+| No. | Call | Arguments | Result | Notes | libc |
+|---:|---|---|---|---|---|
+| 220 | `SYS_POWER_STATUS` | (struct aurora_power_status *) | - | battery, AC, lid, backlight, sleep | `aurora_power_status` |
 
 ## Error numbers (43)
 

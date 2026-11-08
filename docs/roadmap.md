@@ -157,6 +157,18 @@ Deferred by the roadmap: native GPU drivers, Wi-Fi, Bluetooth, laptop power
 management, Secure Boot, a second machine.
 
 ## 0.9: Hardening (done; merged with 0.8 as 0.9.0)
+## 1.4: Power management (QEMU part done; nothing run on a laptop)
+
+Branch `roadmap-1.4` (from `roadmap-0.8`). uACPI 6.1.1 as the AML
+interpreter; ACPI S3 with hooks in every driver (xHCI re-enumerates its
+devices); battery, AC, lid, power button and backlight through control
+methods; MWAIT/HLT idle and HWP/CPPC/`_PSS` frequency scaling; `systemctl`,
+Sleep in the menu, Settings and the Terminal. 100 consecutive S3 cycles
+with network, USB and audio checked afterwards, at -smp 1 and -smp 4, on
+QEMU (`make power`). Not done: an embedded-controller driver, S4, wake
+sources, watts on hardware (see [power.md](power.md), D-1.4-1..10).
+
+## 0.9 and later
 
 Turns "it works" into "it holds up". Built on branch `roadmap-0.9`, then
 merged with `roadmap-0.8` (branch `merge-0.8-0.9`) as version `0.9.0`.

@@ -15,6 +15,7 @@
 #include "core/time.h"
 #include "core/log.h"
 #include "arch/x86_64/io.h"
+#include "core/devpm.h"
 #include "lib.h"
 
 #define REG_CAP 0x00
@@ -75,6 +76,7 @@ static uint64_t irq_waits, irq_missed, prp_list_cmds;
 static uint64_t flush_cmds, flush_errors;
 static bool vwc;
 static uint32_t max_pages = MAX_PAGES;
+static uint32_t to_ms_saved = 2000;
 
 static uint32_t r32(unsigned off) { return *(volatile uint32_t *)(regs + off); }
 static void w32(unsigned off, uint32_t v) { *(volatile uint32_t *)(regs + off) = v; }
@@ -330,6 +332,69 @@ static void copy_str(char *out, const uint8_t *in, int n, size_t cap)
     out[k] = 0;
 }
 
+/* 1.4 S3: flush and a normal shutdown notification (CC.SHN) before
+ * sleep; on resume the controller is enabled again with the same queue
+ * memory, emptied, and the I/O queue pairs are created again. */
+static void queue_reset(struct queue *q)
+{
+    memset(q->sq, 0, 4096);
+    memset((void *)q->cq, 0, 4096);
+    q->sq_tail = q->cq_head = 0;
+    q->phase = 1;
+}
+
+static int nvme_suspend(void)
+{
+    if (!nioq)
+        return 0;
+    struct sqe c;
+    memset(&c, 0, sizeof c);
+    c.nsid = nsid;
+    submit(&ioq[0], &c, NULL); /* Flush */
+    w32(REG_CC, (r32(REG_CC) & ~(3u << 14)) | (1u << 14)); /* SHN = normal */
+    uint64_t dl = time_ms() + to_ms_saved;
+    while (((r32(REG_CSTS) >> 2) & 3) != 2 && time_ms() < dl)
+        cpu_pause();
+    if (((r32(REG_CSTS) >> 2) & 3) != 2)
+        klog("nvme: shutdown notification not completed before suspend");
+    return 0;
+}
+
+static int nvme_resume(void)
+{
+    if (!nioq)
+        return 0;
+    w32(REG_CC, 0);
+    if (!wait_rdy(false, to_ms_saved))
+        return AE_IO;
+    queue_reset(&adminq);
+    for (int i = 0; i < nioq; i++)
+        queue_reset(&ioq[i]);
+    w32(REG_AQA, (QDEPTH - 1) << 16 | (QDEPTH - 1));
+    w64(REG_ASQ, adminq.sq_phys);
+    w64(REG_ACQ, adminq.cq_phys);
+    if (irq.mode != PCI_IRQ_MSIX) {
+        w32(REG_INTMS, 0xFFFFFFFFu);
+        w32(REG_INTMC, 1);
+    }
+    w32(REG_CC, (6u << 16) | (4u << 20) | 1u);
+    if (!wait_rdy(true, to_ms_saved)) {
+        klog("nvme: controller did not become ready after resume");
+        return AE_IO;
+    }
+    uint32_t got = 0;
+    admin(0x09, 0, 0, 0x07, (NIOQ - 1) | (NIOQ - 1) << 16, &got);
+    for (int i = 0; i < nioq; i++) {
+        struct queue *q = &ioq[i];
+        if (admin(0x05, 0, q->cq_phys, (QDEPTH - 1) << 16 | (uint32_t)q->id, (uint32_t)q->vec << 16 | 3, NULL) ||
+            admin(0x01, 0, q->sq_phys, (QDEPTH - 1) << 16 | (uint32_t)q->id, (uint32_t)q->id << 16 | 1, NULL)) {
+            klog("nvme: I/O queue pair %d not recreated after resume", q->id);
+            return AE_IO;
+        }
+    }
+    return 0;
+}
+
 void nvme_init(void)
 {
     const struct pci_dev *d = pci_find_class(0x01, 0x08, 0x02, 0);
@@ -346,6 +411,7 @@ void nvme_init(void)
     uint32_t mqes = (uint32_t)(cap & 0xFFFF) + 1;
     dstrd = (uint32_t)(cap >> 32) & 0xF;
     uint32_t to_ms = (uint32_t)((cap >> 24) & 0xFF) * 500 + 500;
+    to_ms_saved = to_ms;
     uint32_t mpsmin = (uint32_t)(cap >> 48) & 0xF;
     if (mqes < QDEPTH || mpsmin != 0 || !((cap >> 37) & 1)) {
         klog("nvme: unsupported controller (MQES %u, MPSMIN %u, CSS %llx)", mqes, mpsmin,
@@ -440,6 +506,8 @@ void nvme_init(void)
          "max %u KiB/command", d->vendor, d->device, vs >> 16, (vs >> 8) & 0xFF, model, serial,
          (unsigned long long)(nsze / 2048), nioq, pci_irq_mode_name(irq.mode), irq.nvec, max_pages * 4);
     blkdev_register(&bd);
+    static const struct devpm_ops pm = { "nvme", 20, nvme_suspend, nvme_resume };
+    devpm_register(&pm);
 }
 
 bool nvme_present(void) { return nioq > 0; }

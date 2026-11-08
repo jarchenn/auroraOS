@@ -10,6 +10,7 @@
 #include "core/time.h"
 #include "core/log.h"
 #include "arch/x86_64/io.h"
+#include "core/devpm.h"
 #include "lib.h"
 
 #define MAX_PORTS 4
@@ -200,6 +201,30 @@ static void ata_string(char *out, const uint16_t *w, int words, size_t cap)
     out[n] = 0;
 }
 
+/* Programs a port's command list and FIS area and starts it (boot and
+ * resume). */
+static bool port_start(struct port *p)
+{
+    port_stop(p);
+    /* Spin-up and power-on (staggered spin-up controllers need SUD). */
+    pw(p, P_CMD, pr(p, P_CMD) | (1u << 1) | (1u << 2));
+    uint64_t dl = time_ms() + 1000;
+    while ((pr(p, P_SSTS) & 0xF) != 3 && time_ms() < dl)
+        cpu_pause();
+    if ((pr(p, P_SSTS) & 0xF) != 3)
+        return false;
+    pw(p, P_CLB, (uint32_t)p->mem_phys);
+    pw(p, P_CLBU, (uint32_t)(p->mem_phys >> 32));
+    pw(p, P_FB, (uint32_t)(p->mem_phys + 1024));
+    pw(p, P_FBU, (uint32_t)((p->mem_phys + 1024) >> 32));
+    pw(p, P_SERR, 0xFFFFFFFFu);
+    pw(p, P_IS, 0xFFFFFFFFu);
+    pw(p, P_IE, 0x7DC0007Fu); /* errors, D2H, PIO setup, DMA setup, SDB, ... */
+    pw(p, P_CMD, pr(p, P_CMD) | CMD_FRE);
+    pw(p, P_CMD, pr(p, P_CMD) | CMD_ST);
+    return true;
+}
+
 static void port_init(int n)
 {
     if (nports >= MAX_PORTS)
@@ -219,16 +244,8 @@ static void port_init(int n)
     p->mem = dma_alloc(2 + 16, &p->mem_phys); /* 8 KiB control + 64 KiB data */
     if (!p->mem)
         return;
-    port_stop(p);
-    pw(p, P_CLB, (uint32_t)p->mem_phys);
-    pw(p, P_CLBU, (uint32_t)(p->mem_phys >> 32));
-    pw(p, P_FB, (uint32_t)(p->mem_phys + 1024));
-    pw(p, P_FBU, (uint32_t)((p->mem_phys + 1024) >> 32));
-    pw(p, P_SERR, 0xFFFFFFFFu);
-    pw(p, P_IS, 0xFFFFFFFFu);
-    pw(p, P_IE, 0x7DC0007Fu); /* errors, D2H, PIO setup, DMA setup, SDB, ... */
-    pw(p, P_CMD, pr(p, P_CMD) | CMD_FRE);
-    pw(p, P_CMD, pr(p, P_CMD) | CMD_ST);
+    if (!port_start(p))
+        return;
     /* IDENTIFY DEVICE */
     if (issue(p, 0xEC, 0, 0, 512, false)) {
         klog("ahci: port %d: IDENTIFY failed", n);
@@ -252,6 +269,38 @@ static void port_init(int n)
     nports++;
     klog("ahci: port %d: \"%s\", %llu sectors", n, p->bd.model, (unsigned long long)sectors);
     blkdev_register(&p->bd);
+}
+
+/* 1.4 S3: write back the disks' caches and put them in standby, stop the
+ * ports; on resume take the HBA again (AHCI mode, interrupts) and restart
+ * each port with the same memory. */
+static int ahci_suspend(void)
+{
+    for (int i = 0; i < nports; i++) {
+        struct port *p = &ports[i];
+        if (issue(p, 0xEA, 0, 0, 0, false))
+            klog("ahci: port %d: FLUSH CACHE before suspend failed", p->n);
+        issue(p, 0xE0, 0, 0, 0, false); /* STANDBY IMMEDIATE */
+        port_stop(p);
+    }
+    hw(GHC, hr(GHC) & ~2u);
+    return 0;
+}
+
+static int ahci_resume(void)
+{
+    hw(GHC, hr(GHC) | (1u << 31));
+    hw(IS, 0xFFFFFFFFu);
+    hw(GHC, hr(GHC) | 2);
+    int bad = 0;
+    for (int i = 0; i < nports; i++) {
+        struct port *p = &ports[i];
+        if (!port_start(p) || !wait_clear(p, P_TFD, 0x88, 5000)) {
+            klog("ahci: port %d: did not come back after resume", p->n);
+            bad++;
+        }
+    }
+    return bad ? AE_IO : 0;
 }
 
 void ahci_init(void)
@@ -287,6 +336,8 @@ void ahci_init(void)
     for (int i = 0; i < 32; i++)
         if (pi & (1u << i))
             port_init(i);
+    static const struct devpm_ops pm = { "ahci", 10, ahci_suspend, ahci_resume };
+    devpm_register(&pm);
 }
 
 void ahci_stats(int i, uint64_t *cmds, uint64_t *irq_waits, uint64_t *missed, int *mode)

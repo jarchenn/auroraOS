@@ -35,6 +35,7 @@
 #include "core/log.h"
 #include "abi/aurora_abi.h"
 #include "arch/x86_64/io.h"
+#include "core/devpm.h"
 #include "lib.h"
 
 #define GCAP 0x00
@@ -522,11 +523,11 @@ static long a_write(void *ctx, struct file *f, uint64_t pos, const void *buf, si
     len &= ~(size_t)3; /* whole frames */
     if (!len)
         return 0;
-    if (!running)
-        stream_start();
     const uint8_t *src = buf;
     size_t done = 0;
     while (done < len) {
+        if (!running)
+            stream_start(); /* first write, or the first one after a resume */
         uint64_t fl = spin_lock_irqsave(&alock);
         update_position();
         if (wpos < hw_abs + 256) { /* fell behind the hardware: underrun */
@@ -729,17 +730,9 @@ static size_t info(char *t, size_t cap)
                               (unsigned long long)in_overruns);
 }
 
-bool hda_init(void)
+/* Controller reset and CORB/RIRB with the memory allocated at boot. */
+static bool controller_up(void)
 {
-    const struct pci_dev *d = pci_find_class(0x04, 0x03, 0xFF, 0);
-    if (!d)
-        return false;
-    pci_enable_mmio(d);
-    uint64_t size;
-    regs = pci_map_bar(d, 0, &size);
-    if (!regs || size < 0x100)
-        return false;
-    /* Controller reset. */
     w32(GCTL, r32(GCTL) & ~1u);
     if (!wait_bits(GCTL, 1, 0, 4, 100))
         klog("hda: reset did not assert");
@@ -750,29 +743,11 @@ bool hda_init(void)
         return false;
     }
     time_sleep_ms(2); /* codecs need 521 us to request a state change */
-    uint16_t gcap = r16(GCAP);
-    unsigned iss = (gcap >> 8) & 0xF, oss = (gcap >> 12) & 0xF;
-    if (!oss) {
-        klog("hda: no output streams");
-        return false;
-    }
-    sd_index = iss;
-    sd_off = 0x80 + 0x20 * iss;
-    uint16_t codecs = r16(STATESTS);
-    for (int i = 0; i < 15 && cad < 0; i++)
-        if (codecs & (1u << i))
-            cad = i;
-    if (cad < 0) {
-        klog("hda: no codec answered");
-        return false;
-    }
-    /* CORB/RIRB */
-    corb = dma_alloc(1, &corb_phys);
-    rirb = dma_alloc(1, &rirb_phys);
-    ring = dma_alloc(RING / 4096, &ring_phys);
-    bdl = dma_alloc(1, &bdl_phys);
-    if (!corb || !rirb || !ring || !bdl)
-        return false;
+    return true;
+}
+
+static void corb_rirb_up(void)
+{
     w8(CORBCTL, 0);
     w8(RIRBCTL, 0);
     wait_bits(CORBCTL, 2, 0, 1, 50);
@@ -797,6 +772,76 @@ bool hda_init(void)
     rirb_rp = 0;
     w8(CORBCTL, 2);
     w8(RIRBCTL, 3); /* DMA on; "interrupt" on so the response count resets (RIRBSTS) */
+}
+
+/* 1.4 S3: the stream stops (what was buffered and not yet played, up to
+ * the 64 KiB ring, is dropped); on resume the controller, the codec path
+ * and the interrupt are set up again, and the next write restarts the
+ * stream. */
+static bool suspended_stream;
+
+static int hda_suspend(void)
+{
+    uint64_t f = spin_lock_irqsave(&alock);
+    suspended_stream = running;
+    if (running)
+        stream_stop();
+    spin_unlock_irqrestore(&alock, f);
+    w32(INTCTL, 0);
+    w8(CORBCTL, 0);
+    w8(RIRBCTL, 0);
+    return 0;
+}
+
+static int hda_resume(void)
+{
+    if (!controller_up())
+        return AE_IO;
+    corb_rirb_up();
+    if (!setup_codec())
+        return AE_IO;
+    if (suspended_stream)
+        klog("hda: playback was running at suspend; it restarts with the next write");
+    return 0;
+}
+
+bool hda_init(void)
+{
+    const struct pci_dev *d = pci_find_class(0x04, 0x03, 0xFF, 0);
+    if (!d)
+        return false;
+    pci_enable_mmio(d);
+    uint64_t size;
+    regs = pci_map_bar(d, 0, &size);
+    if (!regs || size < 0x100)
+        return false;
+    /* Controller reset. */
+    if (!controller_up())
+        return false;
+    uint16_t gcap = r16(GCAP);
+    unsigned iss = (gcap >> 8) & 0xF, oss = (gcap >> 12) & 0xF;
+    if (!oss) {
+        klog("hda: no output streams");
+        return false;
+    }
+    sd_index = iss;
+    sd_off = 0x80 + 0x20 * iss;
+    uint16_t codecs = r16(STATESTS);
+    for (int i = 0; i < 15 && cad < 0; i++)
+        if (codecs & (1u << i))
+            cad = i;
+    if (cad < 0) {
+        klog("hda: no codec answered");
+        return false;
+    }
+    /* CORB/RIRB */
+    corb = dma_alloc(1, &corb_phys);
+    rirb = dma_alloc(1, &rirb_phys);
+    ring = dma_alloc(RING / 4096, &ring_phys);
+    bdl = dma_alloc(1, &bdl_phys);
+    if (!corb || !rirb || !ring || !bdl)
+        return false;
+    corb_rirb_up();
     if (!setup_codec())
         return false;
     pci_irq_setup(d, 1, on_irq, NULL, &irq);
@@ -811,6 +856,8 @@ bool hda_init(void)
             dev8_register("/dev/audioin", &audioin_ops, NULL, DEV8_ROOT_ONLY | DEV8_STREAM);
         }
     }
+    static const struct devpm_ops pm = { "hda", 50, hda_suspend, hda_resume };
+    devpm_register(&pm);
     hwinfo_register(info);
     klog("hda: %04x:%04x, %u output stream(s), stream descriptor %u, irq %s; /dev/audio is 48 kHz 16-bit stereo",
          d->vendor, d->device, oss, sd_index, pci_irq_mode_name(irq.mode));

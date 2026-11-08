@@ -14,7 +14,12 @@
  * Mixing: per period of 1024 frames, each client's samples are scaled by
  * its volume and the master volume, summed in 32 bits and saturated to
  * 16 bits. With one client at 100/100 the output equals the input. When
- * no client has data, nothing is written and the device plays silence. */
+ * no client has data, nothing is written and the device plays silence.
+ *
+ * 1.4: the mixer reads /dev/power. On "suspend" it stops feeding the
+ * device (queued client data waits); on "resume" it carries on, and the
+ * kernel restarts the stream with the first write (what was buffered in
+ * the device at suspend, up to 64 KiB, is not played). */
 #include <aurora.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -46,6 +51,28 @@ static struct client *clients[MAX_CLIENTS];
 static int master = 100;
 static int dev = -1;
 static uint64_t written_total, periods, mixed_clients_max;
+static int power_fd = -1;
+static bool suspended;
+static unsigned suspends;
+
+static void power_events(void)
+{
+    char buf[1024];
+    long n;
+    while ((n = read(power_fd, buf, sizeof buf - 1)) > 0) {
+        buf[n] = 0;
+        for (char *line = strtok(buf, "\n"); line; line = strtok(NULL, "\n")) {
+            if (!strcmp(line, "suspend")) {
+                suspended = true;
+                suspends++;
+                aurora_test_event("MIXER_SUSPEND n=%u", suspends);
+            } else if (!strncmp(line, "resume", 6) || !strncmp(line, "suspend-failed", 14)) {
+                suspended = false;
+                aurora_test_event("MIXER_RESUME n=%u", suspends);
+            }
+        }
+    }
+}
 
 static void drop(int i)
 {
@@ -231,14 +258,20 @@ int main(void)
     }
     printf("mixer: %u Hz %u-bit %u channels on codec %s, %u-byte device buffer; listening on %s\n", ai.rate, ai.bits,
            ai.channels, ai.codec, ai.buffer_bytes, SOCKET_NAME);
+    power_fd = open("/dev/power", O_RDONLY | O_CLOEXEC | O_NONBLOCK);
     aurora_test_event("MIXER_READY rate=%u codec=%s", ai.rate, ai.codec);
     for (;;) {
-        struct pollfd pf[MAX_CLIENTS + 2];
-        int map[MAX_CLIENTS + 2], n = 0;
+        struct pollfd pf[MAX_CLIENTS + 3];
+        int map[MAX_CLIENTS + 3], n = 0;
         bool have_data = false, draining = false;
         pf[n].fd = lfd;
         pf[n].events = POLLIN;
         map[n++] = -1;
+        if (power_fd >= 0) {
+            pf[n].fd = power_fd;
+            pf[n].events = POLLIN;
+            map[n++] = -3;
+        }
         for (int i = 0; i < MAX_CLIENTS; i++) {
             if (!clients[i])
                 continue;
@@ -248,7 +281,7 @@ int main(void)
             pf[n].events = POLLIN;
             map[n++] = i;
         }
-        if (have_data) {
+        if (have_data && !suspended) {
             pf[n].fd = dev;
             pf[n].events = POLLOUT;
             map[n++] = -2;
@@ -278,13 +311,15 @@ int main(void)
                     clients[slot]->fd = fd;
                     clients[slot]->volume = 100;
                 }
+            } else if (map[k] == -3) {
+                power_events();
             } else if (map[k] >= 0) {
                 if (clients[map[k]])
                     handle(map[k]);
             }
         }
         /* Mix while the device has room (writes block when it is full). */
-        for (int rounds = 0; rounds < 4; rounds++) {
+        for (int rounds = 0; rounds < 4 && !suspended; rounds++) {
             bool any = false;
             for (int i = 0; i < MAX_CLIENTS; i++)
                 any |= clients[i] && clients[i]->len > 0;

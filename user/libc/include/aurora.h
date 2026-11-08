@@ -44,7 +44,8 @@ long aurora_sendmsg(int fd, const void *buf, size_t len, const int *fds, unsigne
 long aurora_recvmsg(int fd, void *buf, size_t len, int *fds, unsigned *nfds, unsigned msg_flags, unsigned *out_flags);
 /* Test builds: prints "@@<text>" on the serial log (no-op otherwise). */
 void aurora_test_event(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
-int aurora_power(int how); /* 1 restart, 2 power off (root) */
+int aurora_power(int how); /* 1 restart, 2 power off, 3 suspend (root) */
+int aurora_power_status(struct aurora_power_status *out); /* 1.4 */
 int aurora_klog(struct aurora_klog *out);
 int aurora_cpuinfo(struct aurora_cpus *out);
 int aurora_proclist(struct aurora_procs *out);

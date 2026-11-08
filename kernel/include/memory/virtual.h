@@ -38,6 +38,7 @@ uint64_t vmm_translate(uint64_t va);
 uint64_t vmm_kernel_table_pages(void); /* page-table pages of the kernel half */
 /* Maps device memory (uncached) into the MMIO window; NULL on failure. */
 void *vmm_map_mmio(phys_addr_t pa, size_t bytes, bool writable);
+void *vmm_map_phys(phys_addr_t pa, size_t bytes, bool writable, bool cached);
 /* Extends the framebuffer's direct-map window (same cache type as at boot)
  * to cover [pa, pa + bytes) for larger display modes. */
 bool vmm_map_framebuffer(phys_addr_t pa, size_t bytes);

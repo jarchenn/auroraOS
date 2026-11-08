@@ -36,6 +36,8 @@
 #include "fs/wlog.h"
 #include "arch/percpu.h"
 void virtio_rng_init(void);
+#include "drivers/acpi_aml.h"
+#include "drivers/cpuidle.h"
 #include "lib.h"
 void panic_halt_ipi(void);
 #include "limine.h"
@@ -227,6 +229,9 @@ static NORETURN void kmain_stage2(void)
     }
     pci_init();
     virtio_rng_init(); /* 0.9f: entropy from the host, if a virtio-rng device exists */
+    acpi_aml_init(); /* 1.4: uACPI; before drivers (INTx routing via _PRT) */
+    cpuidle_init();
+    power_init();
     display_init();
     sysnodes_init();
     hw_init_storage(); /* 0.8d: AHCI, NVMe (and partitions) */

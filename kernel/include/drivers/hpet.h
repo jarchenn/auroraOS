@@ -16,6 +16,8 @@ uint64_t time_ns_fine(void);
 int hpet_nmi_timer_setup(uint32_t hz);
 void hpet_nmi_timer_arm(bool first);
 void hpet_nmi_timer_stop(void);
+void hpet_suspend(void); /* 1.4: S3 */
+void hpet_resume(void);
 void time_crosscheck(uint32_t ms, uint64_t *pit_us, uint64_t *hpet_us, uint64_t *tsc_us);
 
 #endif

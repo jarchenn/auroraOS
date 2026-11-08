@@ -16,9 +16,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 BUILD = Path(os.environ["AURORA_BUILD_DIR"]).resolve() if os.environ.get("AURORA_BUILD_DIR") else ROOT / "build"
-# Where guest suites put logs, screenshots and JSON results. Two runs at
-# different -smp counts can go side by side with AURORA_TEST_RESULTS set
-# (relative to the repository; always absolute, QEMU runs in a temp dir).
+# Where guest suites put logs, screenshots and JSON results, so that two
+# runs (e.g. -smp 1 and -smp 4) can go side by side: AURORA_TEST_RESULTS
+# (0.9; relative to the repository or absolute; QEMU runs in a temp dir).
+# 1.4 called the same thing AURORA_RESULTS; that name is no longer read.
 RESULTS = (ROOT / os.environ["AURORA_TEST_RESULTS"]).resolve() if os.environ.get("AURORA_TEST_RESULTS") else BUILD / "test-results"
 IS_WINDOWS = os.name == "nt"
 EXE = ".exe" if IS_WINDOWS else ""

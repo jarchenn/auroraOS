@@ -61,7 +61,12 @@ enum { MENU_NONE = 0, MENU_AURORA, MENU_APP };
 static int menu_open;
 static int menu_hover = -1;
 static struct rect menu_rect;
-static struct rect mb_aurora_rect, mb_app_rect, mb_clock_rect;
+static struct rect mb_aurora_rect, mb_app_rect, mb_clock_rect, mb_power_rect;
+/* 1.4: power status shown in the menu bar (only on machines with a battery
+ * or an AC adapter), refreshed on /dev/power events. */
+static int power_fd = -1;
+static struct aurora_power_status pstat;
+static bool pstat_valid;
 
 struct menu_item {
     const char *label;
@@ -69,7 +74,7 @@ struct menu_item {
     int action;
 };
 enum { ACT_NONE = 0, ACT_ABOUT, ACT_SETTINGS, ACT_THEME, ACT_REBOOT, ACT_MINIMIZE, ACT_CLOSE, ACT_CYCLE, ACT_WELCOME,
-       ACT_POWEROFF };
+       ACT_POWEROFF, ACT_SLEEP };
 
 static struct menu_item aurora_items[] = {
     { "About Aurora", "", ACT_ABOUT },
@@ -77,6 +82,7 @@ static struct menu_item aurora_items[] = {
     { "Welcome Guide", "", ACT_WELCOME },
     { "Dark Appearance", "", ACT_THEME },
     { NULL, NULL, ACT_NONE },
+    { "Sleep", "", ACT_SLEEP },
     { "Restart", "", ACT_REBOOT },
     { "Shut Down", "", ACT_POWEROFF },
 };
@@ -333,6 +339,8 @@ static void layout_menubar(void)
                             text_width(FONT_UI_BOLD, focused_app_name()) + 18, MENUBAR_H - 4);
     int32_t cw = text_width(FONT_UI, "Uptime 00:00:00") + 16;
     mb_clock_rect = rect_make(desktop_primary().w - cw - 4, 0, cw + 4, MENUBAR_H);
+    int32_t pw = (pstat_valid && (pstat.have_battery || pstat.have_ac)) ? text_width(FONT_UI, "AC 100%") + 34 : 0;
+    mb_power_rect = rect_make(mb_clock_rect.x - pw, 0, pw, MENUBAR_H);
 }
 
 static void paint_menubar(struct surface *s)
@@ -354,13 +362,71 @@ static void paint_menubar(struct surface *s)
     snprintf(up, sizeof up, "Uptime %u:%02u:%02u", (unsigned)(sec / 3600), (unsigned)(sec / 60 % 60),
              (unsigned)(sec % 60));
     text_draw(s, FONT_UI, mb_clock_rect.x + 8, ty, up, t->menubar_text);
-    /* 1.6: input method indicator, left of the clock. */
+    /* 1.6: input method indicator, left of the clock (and of 1.4's power indicator). */
     const char *badge = ime_badge();
     int32_t bw = MAX(text_width(FONT_UI_BOLD, badge) + 10, 22);
-    struct rect br = rect_make(mb_clock_rect.x - bw - 6, 4, bw, MENUBAR_H - 8);
+    struct rect br = rect_make(mb_power_rect.x - bw - 6, 4, bw, MENUBAR_H - 8);
     draw_round_rect(s, br, 4, ime_on() ? t->accent : t->menubar_text, ime_on() ? 255 : 40, 0xF);
     text_draw(s, FONT_UI_BOLD, br.x + (bw - text_width(FONT_UI_BOLD, badge)) / 2, ty, badge,
               ime_on() ? t->accent_text : t->menubar_text);
+    if (mb_power_rect.w > 0) {
+        /* battery outline, fill by charge, then the percentage */
+        int32_t bx = mb_power_rect.x + 6, by = MENUBAR_H / 2 - 5;
+        bool bat = pstat.have_battery && pstat.battery_present;
+        draw_frame(s, rect_make(bx, by, 20, 10), t->menubar_text);
+        draw_fill(s, rect_make(bx + 20, by + 3, 2, 4), t->menubar_text);
+        int pct = bat && pstat.battery_percent >= 0 ? pstat.battery_percent : 0;
+        if (bat)
+            draw_fill(s, rect_make(bx + 2, by + 2, 16 * pct / 100, 6),
+                      pct <= 10 ? RGB(0xE0, 0x40, 0x40) : t->menubar_text);
+        char lbl[24];
+        if (bat)
+            snprintf(lbl, sizeof lbl, "%s%d%%", (pstat.have_ac && pstat.ac_online) ? "AC " : "", pct);
+        else
+            snprintf(lbl, sizeof lbl, "%s", pstat.ac_online ? "AC" : "-");
+        text_draw(s, FONT_UI, bx + 26, ty, lbl, t->menubar_text);
+    }
+}
+
+static void power_refresh(void)
+{
+    struct aurora_power_status st;
+    if (aurora_power_status(&st) != 0)
+        return;
+    bool changed = !pstat_valid || memcmp(&st, &pstat, sizeof st) != 0;
+    pstat = st;
+    pstat_valid = true;
+    if (changed) {
+        compositor_damage(rect_make(0, 0, scr_w, MENUBAR_H));
+        if (st.have_battery || st.have_ac)
+            TEST_EVENT("MENUBAR_POWER battery=%d pct=%d state=%u ac=%u", st.battery_present ? 1 : 0,
+                       st.battery_percent, st.battery_state, st.ac_online);
+    }
+}
+
+/* Events from /dev/power: refresh the indicator; after a resume, repaint
+ * everything (the kernel already put the last frame back). */
+static void power_events(void)
+{
+    char buf[1024];
+    long n;
+    bool resumed = false;
+    while ((n = read(power_fd, buf, sizeof buf - 1)) > 0) {
+        buf[n] = 0;
+        if (strstr(buf, "resume cycle="))
+            resumed = true;
+        if (strstr(buf, "suspend") || resumed) {
+            /* Keyboards are reset across S3, so a key held at suspend never
+             * reports its release: forget held keys and stop the repeat. */
+            repeat_sc = 0;
+            memset(keys_down, 0, sizeof keys_down);
+        }
+    }
+    power_refresh();
+    if (resumed) {
+        compositor_damage_all();
+        TEST_EVENT("DISPLAY_RESUMED");
+    }
 }
 
 static void paint_dock(struct surface *s)
@@ -574,6 +640,7 @@ static void run_action(int act)
     case ACT_THEME: set_theme(g_theme->dark ? THEME_LIGHT : THEME_DARK); break;
     case ACT_REBOOT: aurora_power(1); break;
     case ACT_POWEROFF: aurora_power(2); break;
+    case ACT_SLEEP: TEST_EVENT("MENU_SLEEP"); aurora_power(3); break;
     case ACT_MINIMIZE: if (f) wm_minimize(f); break;
     case ACT_CLOSE: if (f) wm_request_close(f); break;
     case ACT_CYCLE: wm_cycle(); break;
@@ -1487,7 +1554,7 @@ static void handle_message(struct client *c, uint8_t *buf, long n, int *fds, uns
         NEED(struct m_op);
         struct m_op m;
         memcpy(&m, p, sizeof m);
-        if (m.op == 1 || m.op == 2)
+        if (m.op == 1 || m.op == 2 || m.op == 3) /* 3: suspend (1.4) */
             aurora_power((int)m.op);
         break;
     }
@@ -1642,6 +1709,8 @@ int main(int argc, char **argv)
     cur_x = desktop_primary().w / 2;
     cur_y = desktop_primary().h / 2;
     compositor_move_cursor(cur_x, cur_y);
+    power_fd = open("/dev/power", O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+    power_refresh();
     layout_menubar();
     publish_screen();
     TEST_EVENT("CURSOR x=%d y=%d", cur_x, cur_y);
@@ -1657,13 +1726,16 @@ int main(int argc, char **argv)
     struct rect old_app = mb_app_rect;
     perf_init();
     for (;;) {
-        struct pollfd pfd[2 + MAX_CLIENTS];
-        struct client *who[2 + MAX_CLIENTS];
+        struct pollfd pfd[3 + MAX_CLIENTS];
+        struct client *who[3 + MAX_CLIENTS];
         int n = 0;
         pfd[n].fd = listen_fd;
         pfd[n].events = POLLIN;
         who[n++] = NULL;
         pfd[n].fd = input_fd;
+        pfd[n].events = POLLIN;
+        who[n++] = NULL;
+        pfd[n].fd = power_fd; /* -1 is ignored by poll */
         pfd[n].events = POLLIN;
         who[n++] = NULL;
         for (int i = 0; i < MAX_CLIENTS; i++)
@@ -1687,7 +1759,9 @@ int main(int argc, char **argv)
             accept_clients();
         if (pfd[1].revents)
             read_input();
-        for (int i = 2; i < n; i++)
+        if (pfd[2].revents && power_fd >= 0)
+            power_events();
+        for (int i = 3; i < n; i++)
             if (pfd[i].revents && who[i]->alive)
                 read_client(who[i]);
         for (int i = 0; i < MAX_CLIENTS; i++)

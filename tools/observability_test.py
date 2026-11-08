@@ -42,7 +42,7 @@ from hardware_test import write_gpt  # noqa: E402
 from qemu_harness import Guest, GuestError, _free_port  # noqa: E402
 
 SMP = int(os.environ.get("AURORA_TEST_SMP", "1"))
-OUT = env.BUILD / "test-results"
+OUT = env.RESULTS  # AURORA_TEST_RESULTS (side-by-side runs)
 WORK = env.BUILD / f"obs-work-smp{SMP}"
 KERNEL = env.BUILD / "test" / "kernel.elf"
 CRASHDUMP_TYPE = "6A5B3C2D-8E1F-4A7B-9C0D-43524153484B"

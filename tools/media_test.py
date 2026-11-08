@@ -51,9 +51,9 @@ import sounds  # noqa: E402
 from qemu_harness import Guest, GuestError  # noqa: E402
 from interaction_test import Desktop, TITLE_H  # noqa: E402
 
-OUT = env.BUILD / "test-results"
+OUT = env.RESULTS  # AURORA_TEST_RESULTS (side-by-side runs)
 SHOTS = OUT / "media"
-WORK = env.BUILD / "media-work"
+WORK = env.RESULTS / "media-work"
 IMG = env.BUILD / "test" / "aurora.img"
 GOLDEN = env.ROOT / "tests" / "golden"
 TOL, MAX_DIFF, MIN_SLACK = 8, 0.001, 64  # as tools/desktop_test.py

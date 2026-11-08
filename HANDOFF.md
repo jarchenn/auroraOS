@@ -26,6 +26,16 @@ theme and an accessibility tree (STATUS.md "1.6", D-1.6-1..14,
 stb_image 2.30, Noto Sans CJK JP and the Unicode 17 bidi data; the build
 needs libc++ headers (shipped with LLVM and llvm-mingw; `AURORA_LIBCXX`
 overrides the search).
+**1.4 (power management, branch `roadmap-1.4`, from `roadmap-0.8`)**:
+uACPI 6.1.1 is the AML interpreter (pinned, hash-verified, with one local
+fixes applied after verification); ACPI S3 suspend/resume with hooks in every
+driver; battery, AC, lid, power button and backlight through control
+methods; MWAIT/HLT idle and HWP/CPPC/`_PSS` frequency scaling; `/dev/power`
+events, `systemctl`, Sleep in the menu, Settings and the Terminal.
+**QEMU only**: 100 S3 cycles with network, USB and audio checked after,
+laptop devices through a test SSDT; nothing ran on a laptop and no watts
+were measured. See `docs/power.md`, D-1.4-1..10 and the 1.4 matrix in
+`STATUS.md`.
 
 ## Reproduce everything
 
@@ -51,6 +61,9 @@ make tls                 # 0.9 TLS (BearSSL) negative and positive cases
 make crashcheck          # 0.9 power-loss replay, virtio-blk and NVMe (1,000 cuts each)
 make fuzz                # host parser fuzzers: replay the corpus (fuzz-run: fuzz)
 make syscall-fuzz SECONDS=1800   # coverage-guided syscall fuzzer at -smp 4
+make power               # 1.4: S3 x100 + devices, battery/lid/button, GPE, idle (7 scenarios, QEMU)
+make fuzz-power          # 1.4: AML interpreter + ACPI table fuzzers (libFuzzer), 10 min each
+AURORA_TEST_RESULTS=dir make network   # any suite: artefacts elsewhere (parallel -smp runs)
 AURORA_TEST_NIC=e1000e make network   # any suite on the e1000e NIC model
 python tools/desktop_test.py --update-goldens   # regenerate tests/golden (inspect them!)
 python tools/aurora_cc.py prog.c -o prog   # cross-compile a program
@@ -169,6 +182,12 @@ in STATUS.md).
     stay under 7 MiB for the 128 MiB boot; `build.py` enforces it, about
     150 KB of room is left in the test image). It was not fast-forwarded
     onto `integration`, which another worktree had checked out.
+16. 1.4 next steps: an embedded-controller driver (EC operation regions and
+    `_Qxx` queries; real laptops' batteries and lids sit behind it), `_PRW`
+    wake sources (lid, keyboard), S4, tickless idle (the 250 Hz tick and the
+    PIT keep about 400 wakeups/s on an idle CPU 0), uACPI 7.x (GPE and
+    lifetime fixes, new kernel API), `_PRT` behind PCI bridges, and the
+    real-laptop acceptance run (STATUS.md, 1.4 table).
 
 ## Toolchain on the dev machine (installed with winget)
 
