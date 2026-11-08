@@ -73,8 +73,8 @@ import aurora_env as env  # noqa: E402
 import hwimage  # noqa: E402
 from qemu_harness import Guest, GuestError  # noqa: E402
 
-OUT = env.BUILD / "test-results"
-WORK = env.BUILD / "network2"
+OUT = env.RESULTS  # AURORA_TEST_RESULTS (side-by-side runs)
+WORK = env.RESULTS / "network2-work"
 results = []
 
 # 1.0g baseline (STATUS.md, tools/perf_test.py, 5 runs, -smp 1, virtio-net)
