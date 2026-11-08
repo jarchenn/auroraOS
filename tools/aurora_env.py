@@ -13,6 +13,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 BUILD = ROOT / "build"
+# 1.4: AURORA_RESULTS moves the test artefacts (JSON, serial logs,
+# screenshots), so two runs (e.g. -smp 1 and -smp 4) can share a tree.
+RESULTS = Path(os.environ["AURORA_RESULTS"]) if os.environ.get("AURORA_RESULTS") else BUILD / "test-results"
 IS_WINDOWS = os.name == "nt"
 EXE = ".exe" if IS_WINDOWS else ""
 

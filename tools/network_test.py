@@ -28,7 +28,7 @@ sys.stdout.reconfigure(errors="replace")  # guest output may contain any bytes
 import aurora_env as env  # noqa: E402
 from qemu_harness import Guest, GuestError  # noqa: E402
 
-OUT = env.BUILD / "test-results"
+OUT = env.RESULTS
 IMG = env.BUILD / "test" / "aurora.img"
 BODY = bytes((i * 31 + (i >> 7)) & 0xFF for i in range(60000))
 results = []

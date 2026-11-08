@@ -140,13 +140,17 @@ CR3 switch still flushes everything else (no global pages are used).
 
 ## ACPI power
 
-* **S5 power-off**: `\_S5` is found by a byte scan of the DSDT. There is
-  **no AML interpreter**, which the roadmap suggests (uACPI or LAI); see the
-  decision record. Shut Down, `poweroff` and the power button all sync
-  `/home` first.
-* **Power button**: the fixed-feature event is enabled and the SCI routed
-  (IRQ 9, level). QEMU's `system_powerdown` triggers an orderly shutdown
-  (test `power-button`).
+* **S5 power-off**: since 1.4 through the uACPI interpreter (`_PTS(5)`,
+  `\_S5`); the 0.5 byte scan of the DSDT remains the fallback. Shut Down,
+  `poweroff` and the power button all sync `/home` first.
+* **Power button**: the fixed-feature event, since 1.4 dispatched by
+  uACPI's SCI handler (IRQ 9, level) to the power task, which posts a
+  `/dev/power` event and applies the button policy (default: an orderly
+  shutdown, test `power-button`; `button=suspend` suspends).
+* **S3 and the APs** (1.4, [power.md](power.md)): APs stop in their idle
+  loops before sleep and are restarted after wake through the same
+  trampoline (`ap_resume64`), with the boot CPU's CR0/CR4/EFER/PAT and
+  MTRRs.
 * **Reset**: the FADT reset register if present (QEMU's tables do not set
   it), then the 8042 reset line, then a triple fault.
 * **Panic** sends a halt IPI to the other CPUs and prints which CPU

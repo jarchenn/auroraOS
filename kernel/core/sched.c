@@ -222,7 +222,7 @@ static struct task *volatile freezer;
 static bool can_run_here(const struct task *t, const struct cpu *c)
 {
     return t->state == TASK_RUNNABLE && !t->idle && (t->on_cpu < 0 || t == c->current) &&
-           (t->pin_cpu < 0 || t->pin_cpu == (int)c->index) && (!freezer || t == freezer);
+           (t->pin_cpu < 0 || t->pin_cpu == (int)c->index) && (!freezer || t == freezer || t->freeze_exempt);
 }
 
 /* sched_lock held. Round-robin over the global table: the first runnable
@@ -527,7 +527,7 @@ void sched_tick(void)
     if (cur && cur->idle) {
         if (woke_any || pick_next(c) != c->idle)
             c->need_resched = true;
-    } else if (cur && freezer && cur != freezer) {
+    } else if (cur && freezer && cur != freezer && !cur->freeze_exempt) {
         c->need_resched = true; /* frozen: leave the CPU at the next chance */
     } else if (cur && cur->proc) {
         if (--c->slice_left <= 0 || woke_any)

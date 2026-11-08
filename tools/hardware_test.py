@@ -35,7 +35,7 @@ import hwimage  # noqa: E402
 import sounds  # noqa: E402
 from qemu_harness import Guest, GuestError  # noqa: E402
 
-OUT = env.BUILD / "test-results"
+OUT = env.RESULTS
 WORK = env.BUILD / f"hw-work-smp{os.environ.get('AURORA_TEST_SMP', '1')}"
 results = []
 

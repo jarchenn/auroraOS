@@ -303,6 +303,8 @@ def build_initramfs(variant: str, programs: dict) -> Path:
     fetch_deps.fetch_limine()
     extra["system/boot/BOOTX64.EFI"] = (fetch_deps.LIMINE_DIR / "BOOTX64.EFI").read_bytes()
     extra["system/licenses/limine-LICENSE.txt"] = (fetch_deps.LIMINE_DIR / "LICENSE").read_bytes()
+    # 1.4: uACPI is compiled into the kernel (MIT: the notice ships with it)
+    extra["system/licenses/uacpi-LICENSE.txt"] = (fetch_deps.source_dir("uacpi") / "LICENSE").read_bytes()
     raw = make_initramfs.pack(ROOT / "initramfs", extra)
     # 0.7: compressed ("AZIP", 64-bit size, zlib stream), inflated by the
     # kernel at boot (kernel/lib/inflate.c).

@@ -84,6 +84,13 @@ formats on first boot; files are read back and compared (D-0.8-6). Only
 root can write raw disks. It refuses the boot disk, partitions, read-only
 and small disks. It was run only on QEMU disk images.
 
+## Power management (1.4)
+
+Every driver above has suspend and resume hooks (S3), INTx goes through the
+ACPI `_PRT`, and the AML interpreter (uACPI) handles batteries, the lid,
+the power button, backlight and P-states: see [power.md](power.md). As for
+the rest of 0.8: QEMU device models only.
+
 ## Diagnostics
 
 `cat /dev/hwinfo` prints one line per subsystem with interrupt modes and

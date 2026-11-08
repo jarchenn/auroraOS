@@ -45,6 +45,7 @@ struct task {
     uint32_t cpu_mask_seen; /* CPUs this task has run on (statistics) */
     int pin_cpu;         /* run only on this CPU (-1 = any) */
     bool no_bkl;         /* kernel task that never takes the BKL (tests) */
+    bool freeze_exempt;  /* 1.4: keeps running while the scheduler is frozen (the acpi task) */
     /* User threads (0.6) */
     int tid;             /* thread id (the process id for the first thread) */
     uint64_t fs_base;    /* user TLS pointer, loaded on every switch to the task */

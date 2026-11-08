@@ -399,3 +399,146 @@ the old one.
 * **Choice:** no RTL8168 driver. QEMU has no model of it, so a driver
   could not be run at all; the roadmap allows either e1000e or RTL8168.
 * **Why:** an untested driver would be a claim without evidence.
+
+## D-1.4-1: uACPI 6.1.1 as the AML interpreter
+
+* **Choice:** port uACPI (MIT) release 6.1.1, pinned to commit
+  `fd92d3f3bdd614afda47d08ff5fc373c6d1e4c27` and the SHA-256 of its
+  archive in `tools/fetch_deps.py`, compiled into the kernel from
+  `third_party/uacpi-6.1.1/source` with the project's flags (style
+  warnings off for third-party code). The kernel API is
+  `kernel/drivers/acpi_os.c`; the namespace services are
+  `kernel/drivers/acpi_aml.c`. The 0.5 table parser keeps running first
+  (APIC and SMP set-up need it before an interpreter can run).
+* **Alternatives:** LAI (smaller, less complete, little maintenance);
+  ACPICA (the reference, but a large porting layer); uACPI 7.0.0
+  (released 2026-10-16, three weeks before this work, with a rewritten
+  kernel API: semaphores and pre-allocated work items); writing an
+  interpreter.
+* **Why:** the 0.5 roadmap names uACPI or LAI; uACPI is maintained, runs
+  real firmware (it is tested against ACPICA's suite) and needs a small
+  kernel API. 6.1.1 is the newest patch release with the API this port was
+  written against; moving to 7.x is a follow-up (its release notes list
+  many GPE and object-lifetime fixes; see D-1.4-9).
+
+## D-1.4-2: S3 with a frozen scheduler and the AP trampoline as waking vector
+
+* **Choice:** the power task (task 0, pinned to CPU 0) freezes every other
+  task in the scheduler (`sched_freeze`: only it and the idle tasks run),
+  suspends the drivers, saves PCI configuration, runs `_PTS`, parks the APs
+  in their idle loops, and enters S3 with its registers saved like setjmp
+  (`wake_save`). The FACS waking vector is the AP trampoline page (real
+  mode, then long mode); the boot CPU comes back in `bsp_resume64` and
+  jumps into the saved context. APs are restarted with INIT-SIPI-SIPI into
+  their idle loops. The control state INIT loses (CR0/CR4/EFER/PAT and the
+  MTRRs) is captured on the boot CPU and restored on every CPU.
+* **Alternatives:** saving each AP's arbitrary context in an IPI handler
+  (an AP could be parked inside kernel code, holding a lock); per-process
+  freezer signals as in Linux.
+* **Why:** the kernel is non-preemptive with a BKL, so "every other CPU
+  runs its idle task" is a state that holds no lock and needs no saved
+  context on the APs. Reusing the trampoline keeps one real-mode path.
+
+## D-1.4-3: driver hooks, PCI state, and what resume means per device
+
+* **Choice:** `core/devpm.c` registers suspend/resume hooks with an order:
+  AHCI, NVMe, xHCI, e1000e, HDA, virtio-blk, virtio-net, display, PS/2
+  (resume in reverse). Resume assumes the device was reset (it is, in QEMU
+  and in real S3) and programs it from scratch with the memory allocated at
+  boot. The PCI layer saves the standard header, MSI, MSI-X control and
+  PCIe device control of every function and rewrites MSI-X tables from the
+  vectors it handed out. xHCI enumerates every known device again and gives
+  it back to its class driver if vendor and product match. Data in flight
+  is not preserved: HDA drops the up to 64 KiB buffered at suspend,
+  virtio-net/e1000e drop queued frames.
+* **Why:** a reset-and-reinitialise resume works whether or not firmware
+  preserved anything, and it reuses the tested init code.
+
+## D-1.4-4: INTx through _PRT
+
+* **Choice:** INTx routing (D-0.8-3's gap) uses the root bridge's `_PRT`;
+  link devices' `_CRS` give GSI, trigger and polarity; their settings are
+  written back with `_SRS` after S3. Devices behind bridges, and machines
+  without a usable `_PRT`, keep the 0.8 Interrupt-Line rule.
+* **Why:** that is how ACPI describes PCI interrupts; the fallback keeps
+  0.8 behaviour where `_PRT` cannot be used.
+
+## D-1.4-5: laptop devices on QEMU through a test SSDT
+
+* **Choice:** QEMU 11.1 has no battery, AC, lid or backlight model
+  (`-device help` lists none; the only ACPI device is `acpi-erst`).
+  `tools/ssdt_power.py` assembles an SSDT (a small AML assembler in Python;
+  there is no iasl on the build host) with `PNP0C0A`, `ACPI0003`,
+  `PNP0C0D`, a `_BCL`/`_BCM` device and `_PSS`/`_PCT` on `\_SB.CPUS.C000`;
+  its state lives in QEMU's `pc-testdev` latch at port 0xE0, written by the
+  host through HMP `o`. The kernel polls `_LID`, `_PSR` and `_BST` once a
+  second and immediately after a Notify; changes become `/dev/power`
+  events.
+* **Alternatives:** an embedded-controller model (QEMU has none); events
+  through a GPE (QEMU's GPE status bits are only set by its own hot-plug
+  and vmgenid code, whose handlers the DSDT owns).
+* **Why:** the methods are evaluated by the real interpreter, as firmware
+  would provide them; only the hardware behind them is a latch. GPE ->
+  method -> Notify is tested with QEMU's real PCI hot-plug GPE instead.
+
+## D-1.4-6: idle with MWAIT on bare metal, HLT under a hypervisor
+
+* **Choice:** MONITOR/MWAIT on `need_resched` with the deepest C-state
+  hint CPUID leaf 5 lists when the CPU reports it and no hypervisor bit is
+  set; HLT otherwise; `idle=mwait|hlt` overrides. ECX stays 0 (MWAIT is
+  entered right after STI).
+* **Why:** under a hypervisor HLT is the efficient exit, and QEMU TCG's
+  MWAIT returns at once when there is more than one CPU (and raises #GP for
+  a non-zero ECX), which would turn idle into a busy loop.
+
+## D-1.4-7: frequency: HWP, then CPPC, then _PSS/_PCT
+
+* **Choice:** Intel HWP (IA32_PM_ENABLE, IA32_HWP_REQUEST over the
+  capabilities' range, EPP 0 or 0x80), else the AMD CPPC MSRs, else ACPI
+  `_PSS`/`_PCT` (IA32_PERF_CTL only with EIST; I/O and memory registers as
+  `_PCT` names them, each change confirmed by the status register).
+  Policies `performance` (P0, EPP 0) and `powersave` (the lowest state,
+  EPP 0x80).
+* **Why:** hardware P-states are what current CPUs want; `_PSS` covers the
+  rest. On QEMU only the `_PSS`/`_PCT` I/O-register path can run; HWP and
+  CPPC follow the vendor manuals but are untested.
+
+## D-1.4-8: what is not claimed
+
+* **Choice:** no embedded-controller driver (`PNP0C09` operation regions,
+  `_Qxx` queries), no S4/S1/S2, no `_PRW` wake set-up, no runtime D-states,
+  no tickless idle, display resume only for Bochs DISPI. Watts were not
+  measured: QEMU has no power model, so idle is reported as residency and
+  wakeups per second (STATUS.md), and the comparison with the 1.0
+  baseline needs hardware.
+* **Why:** none of these can be exercised on QEMU; they are listed so the
+  first laptop bring-up knows where to start (an EC driver first: real
+  batteries and lids almost always sit behind one).
+
+## D-1.4-9: local fixes to the pinned uACPI, applied after verification
+
+* **Choice:** `tools/patches/uacpi-6.1.1.py` lists exact replacements that
+  `tools/fetch_deps.py` applies after the archive's SHA-256 matched (each
+  must match exactly once; the stamp records the patch file's hash). The
+  only fix (F-1.4-2, found by the AML fuzzer) rejects a PkgLength that
+  reaches past the code being executed and a block that ends outside its
+  enclosing block; without it a GPE method could make the interpreter read
+  past its code buffer.
+* **Alternatives:** moving to uACPI 7.0.0 (its release notes do not
+  mention this bug); disabling GPEs.
+* **Why:** the kernel reading past a heap buffer on firmware input is a
+  security bug under 0.9's rules; the fix is small and reviewed here until
+  upstream has one.
+
+## D-1.4-10: power events and status for user space
+
+* **Choice:** `/dev/power` (anyone may read; root writes commands) is an
+  event stream: each opener sees every event posted after it opened it,
+  one line each; before freezing, the kernel waits up to 2 s for readers to
+  read `suspend`. `/dev/powerinfo` is text; `SYS_POWER_STATUS` (220, a
+  `copy_to_user` of a fixed struct) feeds the menu bar; `SYS_POWER` gains
+  how = 3 (suspend). Policies: power button poweroff (the old default),
+  lid close suspend.
+* **Why:** a stream fits the existing device-node model and poll();
+  numbering starts at 220 as the release plan asks; the button default
+  keeps `make smp`'s power-button test meaningful.

@@ -51,7 +51,7 @@ import network_test  # noqa: E402  (host HTTP server)
 from qemu_harness import Guest, GuestError  # noqa: E402
 
 SMP = int(os.environ.get("AURORA_TEST_SMP", "1"))
-OUT = env.BUILD / "test-results"
+OUT = env.RESULTS
 WORK = env.BUILD / f"power-work-smp{SMP}"
 S3 = ["-global", "PIIX4_PM.disable_s3=0"]
 results = []

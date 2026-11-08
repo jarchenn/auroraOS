@@ -519,6 +519,11 @@ static void worker_main(void *arg)
 bool acpi_os_start_worker(void)
 {
     worker = task_create("acpi", worker_main, NULL, NULL);
+    /* GPE methods and Notify handlers must be able to finish while the
+     * other tasks are frozen for S3: uACPI waits for them when it disables
+     * GPEs before sleep (Linux keeps kacpid running for the same reason). */
+    if (worker)
+        worker->freeze_exempt = true;
     return worker != NULL;
 }
 
