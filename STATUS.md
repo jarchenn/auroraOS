@@ -45,17 +45,29 @@ suite's own baseline. **All from QEMU; none from real hardware.**
 |---|---|---|---|---|
 | `make iommu` (2.0a) | — | — | **7/7** | **7/7** |
 | `make integration` | 23/23 | 23/23 | 23/23 | 23/23 |
+| `make network` (virtio-net) | 10/10 (0.9.0) | — | **10/10** | — |
+| `make storage` (virtio-blk) | 5/5 (0.9.0) | — | **5/5** | — |
 | `make test` (host, incl. `dmar`/`iova`/`iopt`) | 20/20 suites | — | n/a | n/a |
 | `make check` (image) | 29/29 | — | n/a | n/a |
 | `make smoke` | 5/5 | — | (DMAR-less `pc`; same image) | — |
 
 The `iommu` suite's `drivers-with-iommu` (NVMe + AHCI raw I/O) and
-`usb-audio-with-iommu` (xHCI HID + HDA) cover the storage, USB and audio
-driver conversions under the IOMMU; `integration` covers virtio-blk/net and
-the desktop across all four cells. The other guest suites (`storage`,
-`network`, `posix`, `desktop`, `smp`, `hardware`) were green at 0.9.0 and
-use the same converted DMA path; they were not re-run in every cell here
-because the shared host ran out of disk — noted as a gap, not a claim.
+`usb-audio-with-iommu` (xHCI HID + HDA) cover the NVMe/AHCI/USB/audio driver
+conversions under the IOMMU; `network` (virtio-net) and `storage`
+(virtio-blk) cover the virtio conversions; `integration` covers the desktop
+and input across all four cells. The remaining guest suites (`posix`,
+`desktop`, `smp`, `hardware`) were green at 0.9.0 and use the same converted
+DMA path; they were not re-run in every cell (shared, disk-tight host) —
+noted as a gap, not a claim.
+
+**virtio under the IOMMU** (D-2.0a-10): the first run with the IOMMU on
+found that QEMU's transitional virtio devices bypass the vIOMMU (no
+`VIRTIO_F_ACCESS_PLATFORM` on the legacy 32-bit interface), so handing them
+IOVAs broke virtio-rng / blk / net (DHCP failed, rng got no answer). Fixed by
+running virtio domains in passthrough mode (physical device addresses, the
+granted pages identity-mapped), which works on QEMU and still confines the
+device on a real device-transparent IOMMU; the `network` and `storage`
+results above are after that fix.
 
 **Throughput cost** (`throughput-cost`, NVMe raw I/O, same q35 machine with
 the IOMMU on vs off): ~44 MiB write 35→36 MB/s, read 28→33 MB/s — within the
