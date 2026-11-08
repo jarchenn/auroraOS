@@ -167,8 +167,10 @@ def fork_1000():
         m = s.program("forktest 1000", "forktest",
                       r"@@TERM forktest: 1000 cycles, free pages before (\d+) after (\d+) \(baseline restored\)",
                       timeout=900)
+        h = re.search(r"@@TERM forktest: heap \+(\d+) pages, objects (\d+) -> (\d+)", s.g.serial())
         no_lockdep(s)
-    return f"1000 fork/exit cycles: free pages {m.group(1)} -> {m.group(2)}"
+    return (f"1000 fork/exit cycles: free pages {m.group(1)} -> {m.group(2)}"
+            + (f" (kernel heap high-water +{h.group(1)} pages, heap objects {h.group(2)} -> {h.group(3)})" if h else ""))
 
 
 @scenario

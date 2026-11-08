@@ -220,7 +220,11 @@ def t_stress(seconds):
                 app = rng.choice(["2", "3", "4"])
                 since = g.mark()
                 g.key("ctrl", app)
-                g.wait_for(r"@@WIN_OPEN id=\d+|@@FOCUS", timeout=20, since=since)
+                # Wait until the app itself has focus: the Terminal regaining
+                # focus (@@FOCUS ... app=Terminal) used to satisfy this wait, and
+                # the Ctrl+W below then closed the Terminal instead (seen in the
+                # 0.9.0 merge run; the next command was typed into nothing).
+                g.wait_for(r"@@FOCUS id=\d+ app=(?!Terminal)\w+", timeout=20, since=since)
                 time.sleep(0.3)
                 g.key("ctrl", "w")
                 time.sleep(0.3)
