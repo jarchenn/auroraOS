@@ -150,9 +150,18 @@ def main():
     try:
         g.start()
         g.wait_for(r"AURORA_DESKTOP_READY", timeout=180)
+        # Dismiss Welcome once it has the focus (1.5 run, -smp 4 under host
+        # load: it mapped after the Terminal, took the focus and swallowed
+        # the first typed command), then open the Terminal and wait for it
+        # to be focused, as interaction_test.py does.
+        g.wait_for(r"@@FOCUS id=\d+ app=Welcome", timeout=60, since=0)
+        since = g.mark()
         g.key("ret")
+        g.wait_for(r"@@WIN_CLOSE id=\d+", timeout=30, since=since)
+        since = g.mark()
         g.key("ctrl", "1")
-        g.wait_for(r"@@WIN_OPEN id=\d+ app=Terminal", timeout=20)
+        g.wait_for(r"@@WIN_OPEN id=\d+ app=Terminal", timeout=20, since=since)
+        g.wait_for(r"@@FOCUS id=\d+ app=Terminal", timeout=20, since=since)
         time.sleep(0.5)
         H = "10.0.2.2"
 
