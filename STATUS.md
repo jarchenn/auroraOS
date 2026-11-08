@@ -420,6 +420,44 @@ a882303 (the desktop-test fix) and pass.
 | upgrade (`tools/upgrade_test.py`) | 3/3 | 3/3 |
 | guide (`tools/guide_test.py`) | 2/2 | 2/2 |
 
+## 1.7: storage expansion (branch `roadmap-1.7`)
+
+All results are from QEMU (TCG, xHCI + usb-storage, virtio-blk) and host
+unit tests; none from real hardware or real USB sticks. Decisions:
+D-1.7-1..13. "Independent" below means pyfatfs (third party) for FAT32;
+for exFAT and ext2 the host-side implementations are Aurora's own,
+written from the specifications (no tool exists on the Windows host,
+D-1.7-8), so interop with other operating systems is **not shown** for
+those two.
+
+| Criterion | Status | Evidence |
+|---|---|---|
+| FAT32 read-write for general use: long (UTF-8) names, folders, rename/move, delete, append, times | implemented+tested (QEMU) | `storage2 fat32-interop`; host `media` (841 checks), `fat32`, `espboot` unchanged |
+| Mounted at `/media/<name>` automatically (MBR, GPT or no table) | implemented+tested (QEMU) | `@@MEDIA_MOUNT dev=usb0p1 name=HOSTFAT type=fat32` (MBR), `dev=usb0 name=PULLME` (no table); host `gpt` `mbr_tables` |
+| A FAT32 stick written on Aurora reads correctly on another OS, and back | implemented+tested (QEMU, pyfatfs as the other OS) | `fat32-interop`: 67 pyfatfs files read identically by Aurora; Aurora's result read identically by pyfatfs (ASCII names; pyfatfs cannot decode others) and by `tools/fatcheck.py` (all names), with no structural problem; a second pyfatfs round read back by Aurora. Not run against Windows/macOS/Linux |
+| exFAT read-write | implemented+tested (QEMU, own Python implementation as the other side) | `exfat-interop`: 67 files (contiguous, NoFatChain) read identically; Aurora's writes pass exfat_py's checks (bitmap exact, set checksums, name hashes); second round read back; host `media` |
+| ext2 read-only | implemented+tested (QEMU, image from own Python writer) | `ext2-read`: 43 files identical (double-indirect blocks, multi-block directory); writes refused; image unchanged. No host ext2 tool exists to make an image |
+| Parsers of untrusted volumes fuzzed | implemented+host-tested | host `media-fuzz` (ASan+UBSan): 1500 mutants per file system on every `make test`; a 100,000-mutant run per file system: no finding |
+| USB hot-plug | implemented+tested (QEMU) | `hotplug-pull`: stick added with QMP `device_add` after boot is mounted; removed and added again: mounted again, data written before the pull reads back |
+| Safe eject (shell and Files) | implemented+tested (QEMU) | `eject HOSTFAT` in `fat32-interop`/`exfat-interop` (`@@MEDIA_EJECT ... ok=1 flush=1`, `media` lists nothing after); `files-eject`: the Eject button in Files' Devices list, clicked with the mouse; host `vfs_media`: `EBUSY` while a file is open |
+| Pulling a stick mid-write never corrupts the OS's own disk | implemented+tested (QEMU) | `hotplug-pull`: QMP `device_del` during the write loop (`@@MEDIA_GONE`), the loop continues on /home; branch `roadmap-0.9`'s checker `pfscheck` reports the virtio disk clean and every file the guest reported durable present with the right CRC; host `vfs_media` `media_hot_unplug` (open dirty file -> `EIO`, nodes freed on close) |
+| Per-user quotas (per uid on PFS; 1.3 attaches to `vfs_quota_set/get`) | implemented+tested (QEMU) | `quota-limit`: uid 1000 stops at exactly 65536 bytes with `EDQUOT`, a second file refused, freeing space lets writing continue, the limit survives a reboot; host `vfs_media`, `pfs` |
+| Snapshots on PFS: create, list, mount read-only, restore a file, delete | implemented+tested (QEMU) | `snapshot-restore`: a deleted file restored, readable at `/snapshots/...`, writes there refused, survives a reboot, snapshot deleted, pfscheck clean; host `pfs` (snapshot data never reused after a delete and a full disk; a power cut after every write of create and delete) |
+| A snapshot restores a deleted file | implemented+tested (QEMU) | `snapshot-restore` (see above) |
+| PFS format bump with forward migration | implemented+tested | format 3; host `pfs` `quotas_and_v2_migration` (format 2 mounts, commits as 3; damaged aux table falls back); `upgrade_test.py pfs-v1-migration` now expects 3 |
+| fsck for PFS (0.9's interface) | implemented+host-tested | `pfs_fsck` + `tools/crashcheck/pfscheck.c` identical to `roadmap-0.9`, extended to snapshots and the aux table; 0.9's `fsck_detects_damage` passes; used by `hotplug-pull`, `snapshot-restore`, `quota-limit` |
+| Optional disk encryption, passphrase at boot (AES-XTS + Argon2id) | implemented+tested (QEMU) | `encryption`: `crypt=new`, passphrase typed at the kernel prompt; raw image has the header copies and no plaintext (marker, PFS magic, file names, catalog magic); wrong passphrase refused 3 times with the image byte-identical; the right one opens it; host `crypt` (FIPS-197, IEEE 1619, RFC 7693, RFC 9106 vectors) |
+| Encryption uses 0.9's crypto library and CSPRNG | **not done (not usable yet)** | 0.9's library has no AES or Argon2; its kernel CSPRNG is not on `integration`: key material comes from a stopgap pool (RDRAND absent on the test CPU model, HPET/TSC jitter, keystroke timing), to be replaced by `random_bytes()` after the merge (D-1.7-6) |
+| Real USB sticks, other operating systems | **not run** | no hardware; no Windows/macOS/Linux machine in the loop |
+
+Not done in 1.7: FAT12/FAT16, NTFS, ext2 writing, ext3/4 features, files
+over 16 MiB on sticks, hub-port hot-plug, passphrase change and recovery
+keys, encryption in the installer, automatic snapshots.
+
+### Final run of this branch
+
+(filled in below after the run on the last code commit)
+
 ## Later items
 
 | Item | Status | Evidence |

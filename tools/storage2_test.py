@@ -647,7 +647,8 @@ def encryption():
         serial3 = g.serial()
         no_lockdep(g)
     check(MARKER.decode() in serial3, "the secret did not read back with the right passphrase")
-    kdf = f"Argon2id t={ms.group(1)} m={ms.group(2)} KiB took {ms.group(3)} ms" if ms else "Argon2id"
+    kdf = (f"Argon2id t={ms.group(1)} m={ms.group(2)} KiB: {ms.group(3)} ms for format + open, two derivations"
+           if ms else "Argon2id")
     return (f"crypt=new + passphrase at the boot prompt; raw image has the header and no plaintext "
             f"(marker, PFS magic, names); wrong passphrase refused 3x with the disk byte-identical; "
             f"right one opens it ({kdf} under TCG)")

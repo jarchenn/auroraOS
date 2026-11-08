@@ -673,3 +673,243 @@ the old one.
 * **Why:** documented rather than changed in 1.0e; whether a live system
   should mount an installed `/home` read-only, or not at all, belongs to
   the 1.0a triage.
+
+<!-- 1.7 decisions (storage expansion, branch roadmap-1.7) -->
+
+## D-1.7-1: removable media in the VFS
+
+* **Choice:** FAT32 and exFAT read-write, ext2 read-only, behind one
+  portable interface (`fs/mediafs.h`) and mounted by the VFS at
+  `/media/<name>` (`fs/media.c`). A removable block device (USB mass
+  storage) is probed when it registers: its MBR or GPT partitions, or the
+  whole device when it has no table ("superfloppy"); the first file system
+  found on each is mounted. The name is the volume label (characters that
+  cannot appear in a path replaced by `_`), else the device name, with
+  `-2`, `-3` ... on a clash. The directory tree (names, sizes, times) is
+  read at mount time; file contents are read on open and released at the
+  last close. Writes go to RAM and are written to the stick when the file
+  is closed (or replaced whole); each write-back, mkdir, remove and rename
+  is durable on return (data and FAT/bitmap, then the entry, then a device
+  flush; FAT32 also rewrites FSInfo). Below `/media` and `/snapshots`, path
+  components follow the FAT rules (spaces, UTF-8, anything but
+  `/ \ : * ? " < > |` and control characters); elsewhere the 0.1 rules are
+  unchanged. Names compare without regard to ASCII case on FAT and exFAT,
+  so creating `A.txt` next to `a.txt` is `EEXIST`. Non-removable disks are
+  never mounted automatically; root can mount one with `media mount DEV`.
+* **Why:** the VFS keeps file data in nodes (0.1); loading whole files
+  on open keeps every existing read path (`vfs_read`, `mmap` of files,
+  `exec`) unchanged, and the tree at mount time keeps lookups and
+  `readdir` unchanged. Write-through per operation makes a stick safe to
+  pull between operations even without `eject`.
+* **Limits:** a file larger than 16 MiB cannot be opened through the VFS
+  (`EFBIG`); all mounts together cache at most 48 MiB of file contents;
+  4096 entries per mount and names of at most 63 bytes (others are
+  skipped and counted: `media` says "some entries not shown"); changes
+  made to the stick by anything else while it is mounted are not seen;
+  FAT12/FAT16 and NTFS are not supported; files are written whole (a
+  one-byte append rewrites the file); a write cut by a pull can leave the
+  stick with the old or no copy of that file and lost clusters (the
+  stick's own consistency is not guaranteed, the OS disk's is: D-1.7-9).
+
+## D-1.7-2: ext2 read-only, refuse what is not understood
+
+* **Choice:** ext2 revisions 0 and 1, any block size from 1 to 64 KiB,
+  direct/indirect/double/triple block maps, the `filetype` and `flex_bg`
+  incompatible features. Any other incompatible feature (compression,
+  "needs journal recovery", extents, 64-bit, meta_bg, inline data,
+  encryption) makes the mount fail; read-only-compatible features are
+  accepted. Regular files and directories are shown; symbolic links,
+  devices, FIFOs and sockets are not.
+* **Why:** "read-only for exchanging data" needs correct reading, not
+  coverage of ext4; a volume that would be read wrongly is better not
+  mounted. Writing ext2 would need bitmap, inode and group-descriptor
+  updates for no roadmap requirement.
+
+## D-1.7-3: quotas per uid, stored in PFS, enforced by the VFS
+
+* **Choice:** a limit per uid (bytes, counted in whole 4 KiB blocks of
+  file data on `/home`), stored in PFS's aux table (format 3, D-1.7-5) so
+  it survives restarts. The VFS checks it in the PFS backend's write,
+  truncate and replace: an operation that would take the owner past the
+  limit fails with `EDQUOT` (newlib's 132) and changes nothing; shrinking
+  is always allowed. Only uids with a limit are limited (root normally has
+  none). `quota set UID BYTES` (root) and `quota [UID]`; system call
+  `SYS_QUOTA` (202). For 1.3: account creation calls
+  `vfs_quota_set(uid, bytes)`, the accounts UI reads `vfs_quota_get`; no
+  user database is involved in the mechanism.
+* **Why:** 1.3's accounts do not exist yet, but uids and file owners do
+  (0.6). Enforcing at the VFS, where the in-memory sizes live, rejects a
+  write before any data moves; PFS only has to remember the limits.
+* **Limits:** a write call that would cross the limit fails as a whole (no
+  short write); `chown` and `snapshot restore` (root) do not check limits;
+  snapshots do not count against anyone's quota; usage is recomputed from
+  the tree on each check (fine for PFS's 512 entries).
+
+## D-1.7-4: snapshots by keeping old catalogs
+
+* **Choice:** a snapshot keeps a committed catalog of `/home`. Creating
+  one commits the live state, records that catalog (location, CRC,
+  generation, time, name) in the aux table, and commits again. Blocks of
+  snapshot catalogs and of every extent they name are added to what the
+  allocator must not touch, so the live tree shares unchanged files with
+  the snapshot and copy-on-write (dirty files always go to new blocks)
+  does the rest. Deleting a snapshot drops the record; its blocks not used
+  by the live tree or another snapshot are free from that commit on. A
+  snapshot can be mounted read-only at `/snapshots/<name>` (contents
+  read lazily, CRC-checked) and a file restored into `/home` with its mode
+  and owner (`snapshot restore NAME PATH`; missing parent directories come
+  back with default metadata). 32 snapshots, names `[A-Za-z0-9._-]{1,31}`.
+  Changes need root (`SYS_SNAPSHOT`, 201).
+* **Why:** PFS is shadow-paged already: a snapshot is a catalog that
+  stays reachable, so it costs one catalog (plus the data that later
+  changes), and a power cut during create or delete leaves either the old
+  or the new table (host test `snapshot_power_loss`).
+* **Limits:** no automatic snapshots, no snapshot of `/media`; a full
+  disk with snapshots needs a snapshot deleted before space comes back;
+  PFS's own limits apply (64 KiB per file, 512 entries).
+
+## D-1.7-5: PFS format 3 and fsck, compatible with roadmap-0.9
+
+* **Choice:** format version 3 (1.0e's mechanism, D-1.0-52): superblock
+  offsets 52/56 (zero in format 2) name the aux table (quotas, snapshots;
+  its own CRC). A format-2 disk mounts and the attach-time commit makes it
+  format 3; a newer format is refused untouched. A damaged aux table makes
+  that superblock's state unusable and mount falls back to the other slot,
+  as for a damaged catalog. fsck keeps the interface of branch
+  `roadmap-0.9` (`pfs_fsck`, `struct pfs_fsck_report`, one field
+  `snapshots` added at the end) and its host checker
+  `tools/crashcheck/pfscheck.c` byte-identical; it now also checks the aux
+  table and every snapshot catalog, and accepts a block in several
+  catalogs only as the same extent (start, size, CRC). 0.9's test
+  `fsck_detects_damage` is included unchanged. 0.9's write-log harness
+  (`fs/wlog.c`, `tools/crashcheck.py`) is not on `integration` and was
+  not duplicated: the hot-pull test checks the OS disk with pfscheck after
+  the run; after the merge it can also run under the write log.
+* **Why:** snapshots and quotas need persistent state outside the catalog
+  of the live tree; the version bump is what 1.0e's rule asks for.
+
+## D-1.7-6: disk encryption: own AES-XTS and Argon2id, 0.9's RNG later
+
+* **Choice:** XTS-AES-256 over 4 KiB blocks of the `/home` device, the raw
+  block number as the tweak; the key is a random 64-byte master key,
+  stored XOR-wrapped with 64 bytes of Argon2id output; 32 more bytes of
+  that output key a BLAKE2b check value that tells a wrong passphrase
+  (header layout in `fs/crypt.h`; two copies). Argon2id v1.3 with t=3,
+  m=32 MiB, p=1 (about 0.8 s per derivation under TCG on the test host),
+  BLAKE2b and AES are
+  Aurora's own (`kernel/lib/aes.c`, `argon2.c`), checked against FIPS-197,
+  IEEE 1619-2007 (vectors 1, 2), RFC 7693 and RFC 9106 vectors in
+  `tests/host/test_crypt.c`.
+* **Why:** `roadmap-0.9`'s crypto library has ChaCha20 and BLAKE2s (for
+  its CSPRNG) and BearSSL in user space; neither AES nor Argon2 is usable
+  from the kernel there. Its kernel CSPRNG (`core/random.c`) is: until it
+  is merged, a new volume's salt and master key come from
+  `key_material()` in `fs/crypt_boot.c`, which pools RDRAND (absent on the
+  test CPU model), 4096 HPET/TSC jitter reads and keystroke timing into
+  BLAKE2b; after the merge that function's body becomes
+  `random_wait_seeded()` + `random_bytes()`. The table AES is not
+  constant-time; the threat model is a lost or stolen disk, not an
+  attacker timing the running machine. XOR wrapping is safe here because
+  the KDF output is used once per header.
+* **Limits:** no passphrase change, no recovery key, no TRIM, no
+  integrity (XTS detects nothing; PFS's CRCs catch random damage, not a
+  crafted one); swap does not exist, so key material lives only in kernel
+  memory.
+
+## D-1.7-7: the passphrase prompt is the kernel's, and opt-in
+
+* **Choice:** when the `/home` device (virtio data disk or Aurora GPT
+  partition) carries an `AURCRYPT` header, attaching `/home` waits until
+  USB is up; then the kernel asks on the screen console and the serial
+  line, reading PS/2 or USB keyboards directly (no echo but `*`). Three
+  wrong passphrases leave `/home` in RAM and the disk unwritten. A new
+  volume is made only with `crypt=new` on the kernel command line and only
+  on a device that holds neither PFS nor a header (asked twice).
+* **Why:** the passphrase is needed before init and the desktop, whose
+  first act is reading `/home`; the display server is not running yet.
+  Formatting only on request and only blank devices means no existing
+  data can be lost to a typo in the command line.
+* **Limits:** US keyboard layout only at the prompt; the installer does
+  not offer encryption yet (boot the installed system once with
+  `crypt=new` in `limine.conf` before `/home` is created).
+
+## D-1.7-8: interop tests: one third-party implementation, two of our own
+
+* **Choice:** "another OS" in `tools/storage2_test.py` is pyfatfs 1.1.0
+  for FAT32 (third party, pinned and SHA-256-verified with its
+  dependencies fs 2.4.16, appdirs, six, setuptools; test-only, never in an
+  image) plus `tools/fatcheck.py`, a stricter checker written from the FAT
+  specification. No exFAT or ext2 tool exists on the Windows build host
+  (no mtools, mkfs/fsck.vfat, mkfs/fsck.exfat, mke2fs, genext2fs, debugfs,
+  7-Zip, WSL distribution or Python package), so `tools/exfat_py.py` and
+  `tools/mkext2.py` were written from the specifications. They share no
+  code with the kernel and use different layouts (contiguous NoFatChain
+  files and an uncompressed up-case table for exFAT; two groups and
+  256-byte inodes for ext2), but they are Aurora's own: interoperability
+  with Windows, macOS or Linux is **not shown** for exFAT and ext2.
+* **Found:** pyfatfs writes non-ASCII long names with a wrong checksum and
+  a mangled short name, truncates a label longer than 8 characters in the
+  root entry, and leaves FSInfo's free count stale; Aurora now counts free
+  clusters when mounting FAT32 instead of trusting FSInfo. The tests use
+  ASCII names in files pyfatfs writes and check Aurora's UTF-8 names with
+  fatcheck.
+
+## D-1.7-9: hot-unplug
+
+* **Choice:** a transfer to a USB device whose root port lost its
+  connection ends at once (checked while spinning, since the USB task
+  cannot run under the BKL); the class driver's `disconnect` runs from the
+  USB task, the block device is marked gone (every request fails at once)
+  and its mounts leave the namespace immediately. Handles still open on
+  such a mount get `EIO` for anything not already in memory and the nodes
+  are freed with the last close. A replugged stick reuses its driver slot
+  and name (`usb0`) and is mounted again.
+* **Why:** the OS disk is a different device with its own commit
+  protocol: nothing that happens on the stick touches PFS state, so a pull
+  can only cost the stick's last write. The hot-pull test pulls the stick
+  in the middle of a write loop and runs fsck on the OS disk.
+* **Limits:** only devices on root ports are watched (hub-port hot-plug
+  was not done in 0.8 either); a write in flight on the stick is lost.
+
+## D-1.7-10: safe eject
+
+* **Choice:** `eject NAME`, `media eject NAME` and the Eject button in
+  Files' new Devices list (`SYS_MEDIA`, 200): refused with `EBUSY` while
+  a file on the stick is open; otherwise every dirty file is written back,
+  the file system synced, the device sent SYNCHRONIZE CACHE and START STOP
+  UNIT (eject), the mount removed; the device is not mounted again until
+  it is replugged. Any user may eject (as on a desktop); mounting by hand
+  is root's.
+
+## D-1.7-11: MBR partition tables
+
+* **Choice:** primary MBR entries are read when a disk has no GPT; a
+  FAT/exFAT/NTFS boot sector, a protective MBR, bad status bytes,
+  overlapping or out-of-range entries mean "no MBR table". Extended
+  partitions are not followed. Partitions are named like GPT ones
+  (`usb0p1`).
+* **Why:** USB sticks are usually MBR-partitioned; boot code in a
+  superfloppy's sector 0 must not be read as a table.
+
+## D-1.7-12: system calls 200-202
+
+* **Choice:** three multiplexed calls at the end of the table from 200:
+  `SYS_MEDIA` (list, eject, mount), `SYS_SNAPSHOT` (create, delete, list,
+  mount, unmount, restore), `SYS_QUOTA` (get, set), with structures in
+  `aurora_abi.h` and wrappers in libc (`aurora_media_*`,
+  `aurora_snapshot`, `aurora_quota_*`); `EDQUOT` joins the errno table.
+  `docs/syscalls.md` is regenerated.
+
+## D-1.7-13: parser fuzzing in the host tests
+
+* **Choice:** `tests/host/test_media_fuzz.c` mutates valid FAT32, exFAT
+  and ext2 seed volumes (80 % of mutations in the metadata: boot sectors,
+  FATs, bitmaps, directories, inodes; the exFAT boot checksum is
+  recomputed for half of them so the deeper structures are reached), then
+  mounts each mutant, walks it, reads every file and (FAT32, exFAT) writes,
+  renames and removes. It runs under ASan + UBSan in `make test` (1500
+  mutants per file system, deterministic seeds); `FUZZ_ITERS` raises the
+  count. Every loop over on-disk structures is bounded (directory size
+  limits, chain guards, depth limits), so a mutant cannot hang it. The
+  same entry point builds as a libFuzzer target with `-DMEDIA_LIBFUZZER`
+  for `roadmap-0.9`'s `tools/fuzz_build.py` after the merge.

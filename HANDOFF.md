@@ -32,6 +32,7 @@ make stress              # 30-minute -smp 8 stress (0.5 acceptance)
 make posix               # 0.6 acceptance (10 scenarios incl. the Lua test suite)
 make desktop             # 0.7 acceptance (10 scenarios incl. golden screenshots)
 make hardware            # 0.8 drivers on QEMU models (12 scenarios; not real hardware)
+make storage2            # 1.7 sticks (FAT32/exFAT/ext2 interop, eject, hot-pull), snapshots, quotas, encryption
 AURORA_TEST_NIC=e1000e make network   # any suite on the e1000e NIC model
 python tools/desktop_test.py --update-goldens   # regenerate tests/golden (inspect them!)
 python tools/aurora_cc.py prog.c -o prog   # cross-compile a program
@@ -85,6 +86,20 @@ Test artefacts (JSON results, serial logs, screenshots) go to
     KNOWN-ISSUES.md, QEMU performance baseline (`make perf`, STATUS.md).
     Open from it: the guest clock runs slow under TCG (lost PIT ticks), and
     pipe wake-ups cost 12 context switches per round trip.
+
+12. 1.7 (branch `roadmap-1.7`, storage expansion; STATUS.md "1.7",
+    D-1.7-1..13): USB sticks mounted at `/media` (FAT32 and exFAT
+    read-write, ext2 read-only), hot-plug and hot-unplug, `eject` and an
+    Eject button in Files, MBR partitions; PFS format 3 with snapshots
+    (`snapshot`) and per-uid quotas (`quota`; 1.3 attaches to
+    `vfs_quota_set/get`); optional encryption of `/home` (XTS-AES-256,
+    Argon2id, passphrase at boot, `crypt=new`); fsck with 0.9's interface.
+    Open: after merging `roadmap-0.9`, replace `key_material()` in
+    `kernel/fs/crypt_boot.c` with 0.9's `random_bytes()`, add the media
+    fuzz entry point (`-DMEDIA_LIBFUZZER`) to `tools/fuzz_build.py`, and run
+    `hotplug-pull` under 0.9's write log; exFAT and ext2 interop is only
+    against Aurora's own Python implementations (no host tool); nothing ran
+    on real sticks.
 
 ## Toolchain on the dev machine (installed with winget)
 

@@ -32,8 +32,8 @@ extended configuration space is not reachable.
 |---|---|---|
 | AHCI (`ahci.c`) | class 01.06.01 | BIOS/OS hand-off, one command slot per port, READ/WRITE DMA EXT, FLUSH CACHE EXT, LBA48 ATA disks only (no ATAPI, no NCQ, no hot-plug) |
 | NVMe (`nvme.c`) | class 01.08.02 | admin queue, Identify, two I/O queue pairs on MSI-X vectors 1 and 2 (admin on 0), PRP lists (64 KiB per command), namespace 1 with 512-byte blocks only |
-| USB mass storage (`usb_msc.c`) | class 08/06/50 | bulk-only transport, SCSI READ/WRITE(10), 16 KiB per command, LUN 0, 512-byte blocks |
-| Block layer (`blkdev.c`) | | registry, GPT partitions (`kernel/fs/gpt.c`, backup header fallback), `/dev/disk/<name>` (root; raw sectors), `/dev/disks` (list) |
+| USB mass storage (`usb_msc.c`) | class 08/06/50 | bulk-only transport, SCSI READ/WRITE(10), 16 KiB per command, LUN 0, 512-byte blocks; 1.7: hot-unplug (requests fail at once, the slot and name are reused on replug), eject (SYNCHRONIZE CACHE + START STOP UNIT) |
+| Block layer (`blkdev.c`) | | registry, GPT partitions (`kernel/fs/gpt.c`, backup header fallback), 1.7: MBR partitions (primary entries), `/dev/disk/<name>` (root; raw sectors), `/dev/disks` (list); 1.7: removable devices are mounted at `/media` (`media_blk.c`, docs/filesystem.md) |
 
 Transfers are synchronous and spin under the BKL until the interrupt and the
 completion arrive (D-0.8-4). `/home` uses an Aurora-typed GPT partition
@@ -45,7 +45,10 @@ xHCI with BIOS hand-off, scratchpads, one interrupter; USB2 ports are
 reset, USB3 ports train themselves; Enable Slot / Address Device /
 Evaluate Context / Configure Endpoint; hubs (power, reset, route strings,
 TT for low/full-speed devices behind high-speed hubs, depth 3); root-port
-hot-plug from port-change events (hub-port hot-plug is not handled). Class
+hot-plug from port-change events (hub-port hot-plug is not handled). 1.7:
+unplugging is handled too: a transfer to a device whose root port lost its
+connection ends at once, the class driver is told (`disconnect`), and a
+mass-storage stick's mounts go away (D-1.7-9). Class
 drivers: HID keyboards (boot protocol, LEDs by SET_REPORT), HID mice
 (report protocol through the descriptor parser, boot as the fallback),
 mass storage. HID records join PS/2 in `/dev/input` (D-0.8-8), so the

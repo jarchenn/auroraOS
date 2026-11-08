@@ -46,6 +46,25 @@ user-mode networking (slirp), all part of the QEMU build listed above. The
 host-side test servers in `tools/network_test.py` use only the Python
 standard library.
 
+## 1.7: test-only Python packages (not shipped)
+
+`tools/storage2_test.py` uses pyfatfs as an independent FAT32
+implementation ("another OS"). `tools/fetch_deps.py` downloads these
+wheels, checks the SHA-256 PyPI publishes for each, and unpacks them into
+`third_party/pywheels-1.7/`; the test puts that directory on `sys.path`.
+Nothing is installed; none of it goes into an image.
+
+| Package | Version | SHA-256 of the wheel | License |
+|---|---|---|---|
+| pyfatfs | 1.1.0 | `7401fd39d9e92f531b2abea5b5d1d2c19d5461f4ba9ce8819b1ba35aea73c65d` | MIT |
+| fs (PyFilesystem2) | 2.4.16 | `660064febbccda264ae0b6bace80a8d1be9e089e0a5eb2427b7d517f9a91545c` | MIT |
+| appdirs | 1.4.4 | `a841dacd6b99318a741b166adb07e19ee71a274450e68237b4650ca1055ab128` | MIT |
+| six | 1.17.0 | `4721f391ed90541fddacab5acf947aa0d3dc7d27b2e1e8eda2be8970586c3274` | MIT |
+| setuptools (for `pkg_resources`, used by fs) | 75.8.0 | `e3982f444617239225d675215d51f6ba05f845d4eec313da4418fdbb56fb27e3` | MIT |
+
+The 1.7 kernel code (AES, XTS, BLAKE2b, Argon2id, FAT32, exFAT, ext2) is
+original; no third-party code was added to the image.
+
 ## Since 0.6: user-space libraries and ports
 
 These are compiled into the user programs in `/system/bin` (not into the

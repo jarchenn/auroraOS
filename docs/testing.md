@@ -25,6 +25,12 @@ compiler supports them (llvm-mingw on Windows does).
 | vfs_disk | 89 | the VFS on PFS: create/write/remove/rename persisted across remount, busy and non-empty errors |
 | espboot | 3628 | 1.0e: boot-menu parse/render (incl. the 0.8 menu, damaged and foreign menus), fresh install, three upgrades in a row (two generations kept, no lost clusters), upgrade from the 0.8 layout, refusal without a menu or with missing files, atomic replace with a cut after every write, and a full upgrade with a power cut after **every** sector write (230 cut points): the ESP mounts, every menu entry's files are complete and of the version it names, a re-run finishes without lost clusters |
 | syscall-reference | - | 1.0f: `tools/gen_syscall_ref.py --check`: `docs/syscalls.md` matches the ABI header, the dispatcher and the libc |
+| crypt | 67 | 1.7: AES-128/192/256 (FIPS-197), XTS-AES (IEEE 1619 vectors 1 and 2, 4 KiB round trips), BLAKE2b (RFC 7693), Argon2id (RFC 9106 5.3); the encrypted volume: wrong/empty passphrase refused, no plaintext, PFS name or magic in the raw blocks, one damaged header copy tolerated, both refused, KDF parameter bounds |
+| media | 841 | 1.7: FAT32 and exFAT through `fs/mediafs.h`: UTF-8 long names with spaces, mkdir/rmdir, rename, move across directories, case-only rename, refusal of renames into a subdirectory of itself, a directory past one cluster, replace smaller/larger, timestamps, remount, no lost clusters (FAT32), bitmap accounting (exFAT), boot-checksum refusal; UTF-8/UTF-16 conversion edge cases; ext2 from a minimal independent writer (indirect blocks, symlink hidden, read-only, extents refused) |
+| media-fuzz | 7 | 1.7: mutation fuzzing of the FAT32, exFAT and ext2 parsers under ASan+UBSan, 1500 mutants each per run (`FUZZ_ITERS`; a 100,000-mutant run per file system found nothing), plus random garbage with plausible signatures (D-1.7-13) |
+| vfs_media | 117 | 1.7: a FAT32 stick through the VFS (`/media`), `EEXIST` for case variants, `EXDEV`, eject `EBUSY`, hot-unplug with an open dirty file (`EIO`, freed on close, remount); quotas (exact limit, `EDQUOT`, refusal leaves the file unchanged, persistence, removal); snapshots (create, mount read-only, `EBUSY` delete while open, restore with mode/owner after a reboot, fsck clean) |
+| pfs (1.7 additions) | +237 | snapshots (disk filled after a delete: snapshot data never reused; remount; restore; delete frees blocks), a power cut after every write of snapshot create and delete, quota table persistence, format 2 -> 3, a damaged aux table falls back; 0.9's `fsck_detects_damage` |
+| gpt (1.7 additions) | +12 | MBR tables: entries, bounds, overlaps, boot code, superfloppy FAT32, protective MBR |
 
 Final run: **10/10 suites, 7297 checks, 0 failures** (ASan+UBSan on).
 
@@ -151,6 +157,26 @@ system are driven through the desktop.
 `AURORA_TEST_NIC=e1000e` runs any suite on the e1000e model;
 `AURORA_OVMF=qemu` uses QEMU's bundled firmware instead of the pinned one.
 Results: `build/test-results/hardware.json`.
+
+## 9b. Storage expansion (1.7): `make storage2` (`tools/storage2_test.py`)
+
+Emulator results (QEMU xHCI + usb-storage, virtio-blk). "The other OS" is
+pyfatfs 1.1.0 for FAT32 (third party, pinned) plus `tools/fatcheck.py`;
+for exFAT and ext2 no tool exists on the Windows host, so
+`tools/exfat_py.py` and `tools/mkext2.py` are Aurora's own spec-based
+implementations (D-1.7-8). The OS disk is checked with branch
+`roadmap-0.9`'s PFS checker (`tools/crashcheck/pfscheck.c`).
+
+| Scenario | What it checks |
+|---|---|
+| fat32-interop | an MBR-partitioned stick formatted and filled by pyfatfs (67 files, long names with spaces, a 60-file directory, an empty file); Aurora's CRC of every file matches; Aurora makes a folder, copies a binary, writes a UTF-8-named file, renames across folders, deletes, appends, ejects; fatcheck finds no problem (chains, cross-links, lost clusters, LFN checksums, `.`/`..`, FSInfo) and both pyfatfs and fatcheck read exactly the expected tree; the host writes a second round that Aurora reads back |
+| exfat-interop | the same with exfat_py (files contiguous with NoFatChain, an uncompressed up-case table); after Aurora's writes exfat_py's check (boot checksum, set checksums, name hashes, cluster counts, the bitmap marks exactly the used clusters) is clean |
+| ext2-read | a two-group ext2 volume from mkext2 (a 600 KB file through double-indirect blocks, a 40-entry directory, a symlink, an empty file) reads back identical; `echo >`, `mkdir`, `rm` refused with "Read-only file system"; the image is unchanged |
+| files-eject | the desktop: Files lists the stick under Devices, a click opens it, the Eject button ejects it (SYNCHRONIZE CACHE + START STOP UNIT), Files returns to /home; fatcheck clean |
+| hotplug-pull | a stick added after boot (QMP `drive_add` + `device_add`) is mounted; `storetest hotpull` alternates durable 3000-byte files on /home with 64 KiB files on the stick; the stick is removed with QMP `device_del` mid-loop; the loop keeps writing /home; the stick is added again and mounted again, a file written before the pull reads back; after power-off pfscheck reports the OS disk clean and holds every file the guest reported durable, with the right content |
+| snapshot-restore | files on /home, `snapshot create`, delete and change them, `snapshot mount` shows the old versions read-only (a write is refused), `snapshot restore` brings the deleted file back; it survives a reboot; `snapshot delete`; pfscheck clean with and without the snapshot |
+| quota-limit | `quota set 1000 64K`; `storetest quota` as uid 1000 writes exactly 65536 bytes, the next write fails with EDQUOT (132), the file holds exactly 65536 bytes, a second file is refused, deleting lets writing continue; the limit is still there after a reboot |
+| encryption | `crypt=new` on a blank data disk, the passphrase typed twice at the kernel's prompt (QMP keys through PS/2), a marker written to /home; the raw image has two AURCRYPT headers and no marker, no PFS magic, no file name, no catalog magic; three wrong passphrases are refused and the image is byte-identical afterwards; the right one opens it and the marker reads back |
 
 ## 10. Upgrade and rollback (1.0e): `python tools/upgrade_test.py`
 
