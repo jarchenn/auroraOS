@@ -16,6 +16,7 @@ driver: [hardware.md](hardware.md).
 |---|---|---|---|
 | Firmware | OVMF edk2-stable202605 (UEFI x64), SeaBIOS | Limine 12.9.3 | `make smoke`, every suite |
 | CPU | `qemu64,+nx`, 1-16 CPUs (1/2/4/8 tested) | SMP, LAPIC/IOAPIC, ACPI tables | `make smp` |
+| Memory | 256 MiB minimum for the desktop image (D-INT-3; 128 MiB until 0.9.0), 256 MiB-1 GiB tested | physical memory manager | `make smoke` (256M/512M/1G), media `lowmem-256M` |
 | Display | `-vga std` (Bochs DISPI), GOP framebuffer | framebuffer, mode setting | `make desktop` |
 | Keyboard, mouse | i8042 PS/2; `usb-kbd`, `usb-mouse` on `qemu-xhci`, behind `usb-hub` | PS/2, xHCI + HID | `make integration`, `make hardware` (usb-hid-no-ps2) |
 | Storage | `nvme`, `ahci` + `ide-hd`, `usb-storage`, `virtio-blk-pci` (legacy) | NVMe, AHCI, USB mass storage, virtio-blk | `make hardware`, `make storage` |

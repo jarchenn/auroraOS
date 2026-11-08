@@ -21,6 +21,10 @@ python tools/fetch_deps.py        # Limine, newlib, Lua, fonts, OVMF (hash-check
 python tools/build.py build       # or: make
 ```
 
+The system needs at least 256 MiB of memory (since 0.9.0; it was 128 MiB
+before the desktop gained text shaping, CJK fonts and the other 1.x
+features, see D-INT-3).
+
 The result is `build/aurora.img`, a 64 MiB disk image: an MBR with one
 FAT partition holding the Limine boot loader, the kernel and the system
 image (initramfs). It boots on UEFI and on BIOS machines. This image is

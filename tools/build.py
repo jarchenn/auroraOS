@@ -402,14 +402,25 @@ def build_gui(variant: str, cc, base_flags, udir: Path, force: bool) -> dict:
     return out
 
 
-INITRAMFS_LIMIT = 7 << 20  # bytes, compressed (see build_initramfs)
+# D-INT-3: the full desktop image needs 256 MiB (was 128 MiB). Limine
+# loaded every padded initramfs tried in a 256 MiB UEFI guest, up to 115 MB
+# (the most the 127 MiB FAT16 test image holds); the 7 MiB 128 MiB limit is
+# gone. What binds first is the installed ESP (ESP_BUDGET below).
+INITRAMFS_LIMIT = 115_000_000  # bytes, compressed: measured to load at 256 MiB
+MIN_MEMORY = "256M"            # the smallest guest the full desktop is tested in
+# install.c makes a 64 MiB ESP; during an upgrade it holds three generations
+# (current, fallback, the new one: kernel/fs/espboot.c) of kernel + initramfs,
+# plus Limine's files and the menu. 1 MiB is left for FAT metadata and slack.
+ESP_BYTES = 64 << 20
+ESP_SLACK = 1 << 20
 
 
 def stripped(variant: str, programs: dict) -> dict:
     """Copies of the programs without symbol tables, for the initramfs
     (integration of 1.6/1.8): Limine loads the compressed initramfs into one
     contiguous block, and in a 128 MiB UEFI guest the largest one OVMF
-    leaves is a little over 7 MiB. The symbols stay in build/<variant>/user
+    leaves is a little over 7 MiB (since D-INT-3 the minimum is 256 MiB;
+    stripping still keeps the image small). The symbols stay in build/<variant>/user
     for the host-side tools (tools/aurora_prof.py, LLDB)."""
     strip = env.llvm_tool("llvm-strip")
     sdir = BUILD / variant / "stripped"
@@ -440,16 +451,12 @@ def build_initramfs(variant: str, programs: dict) -> Path:
     # 0.7: compressed ("AZIP", 64-bit size, zlib stream), inflated by the
     # kernel at boot (kernel/lib/inflate.c).
     data = b"AZIP" + struct.pack("<Q", len(raw)) + zlib.compress(raw, 9)
-    # In a 128 MiB UEFI guest Limine finds 7 MiB of free memory for the
-    # module (1-8 MiB; OVMF's data starts at 8 MiB) and otherwise stops
-    # with "High memory allocator: Out of memory"; measured with padded
-    # images: 7,340,032 bytes boot, 7,444,889 do not (integration of 1.6/1.8).
+    # In a 128 MiB UEFI guest Limine found only 7 MiB for the module
+    # (D-INT-2), which the merged image outgrew; the minimum is 256 MiB now
+    # (D-INT-3), where Limine loaded 115 MB. Over that the build fails.
     if len(data) > INITRAMFS_LIMIT:
-        # Since the 0.9 merge the image is over this budget (D-INT-3, open):
-        # the 128 MiB boots (smoke, media lowmem-128M) fail, every other
-        # memory size works. Reported here on every build, not hidden.
-        print(f"warning: {rel(out)} is {len(data)} bytes; Limine cannot load more than about "
-              f"{INITRAMFS_LIMIT} in a 128 MiB guest (D-INT-3)")
+        sys.exit(f"error: {rel(out)} is {len(data)} bytes; Limine was measured to load {INITRAMFS_LIMIT} "
+                 f"in a {MIN_MEMORY} guest (D-INT-3)")
     if not out.exists() or out.read_bytes() != data:
         print(f"  FS  {rel(out)}")
         out.write_bytes(data)
@@ -482,6 +489,12 @@ def build_image(variant: str, elf: Path, initrd: Path) -> Path:
         "boot/aurora/kernel.elf": elf.read_bytes(),
         "boot/aurora/initramfs.img": initrd.read_bytes(),
     }
+    # D-INT-3: an upgrade must fit three generations into the installed ESP.
+    gen = len(files["boot/aurora/kernel.elf"]) + len(files["boot/aurora/initramfs.img"])
+    fixed = sum(len(v) for k, v in files.items() if not k.startswith("boot/aurora/"))
+    if 3 * gen + fixed + ESP_SLACK > ESP_BYTES:
+        sys.exit(f"error: kernel + initramfs are {gen} bytes; three generations of them (an upgrade) "
+                 f"do not fit the installer's {ESP_BYTES >> 20} MiB ESP (D-INT-3)")
     img = BUILD / variant / "aurora.img"
     print(f"  IMG {rel(img)}")
     mkfat.build_image(files, img)

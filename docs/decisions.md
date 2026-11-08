@@ -1730,7 +1730,7 @@ D-0.9-N so the two sets never collide.
   answers neighbor solicitations. Throughput reuses `tools/perf_test.py`'s
   servers and timing.
 
-## D-INT-3: the merged image no longer fits Limine at 128 MiB (open)
+## D-INT-3: the full desktop image needs 256 MiB (decided)
 
 * **Finding:** after merging 0.9, 1.4 and 1.5 the compressed initramfs
   of the test variant is 7.84 MB (with 0.9), 7.96 MB (1.4), 8.60 MB
@@ -1741,16 +1741,31 @@ D-0.9-N so the two sets never collide.
   2.0 MB as two modules boots; 8 MB as four modules, 9 MB as three or six
   and 10 MB as five do not. Splitting the initramfs into several Limine
   modules therefore cannot carry 8.6 MB either.
-* **State:** `build.py` warns on every build instead of failing; smoke's
-  128 MiB boot and media `lowmem-128M` fail. Every other memory size
-  works.
-* **Options (need a decision):** load the bulky data (CJK font 1.3 MB,
+* **Options considered:** load the bulky data (CJK font 1.3 MB,
   sample media, Lua and test data) from a disk partition the kernel reads
   instead of the initramfs; a smaller 128 MiB image variant; a stronger
   compressor than zlib in the kernel (the nine desktop programs each
   carry about 250 KB of HarfBuzz that a 32 KB deflate window cannot
   share); or raising the minimum memory for the full desktop above
   128 MiB.
+* **Decision (coordinator, 2026-11-08):** the minimum memory for the full
+  desktop image is 256 MiB. Smoke boots 256 MiB, 512 MiB and 1 GiB (UEFI);
+  media's `lowmem-128M` is `lowmem-256M`.
+* **Rationale:** most of the growth is HarfBuzz linked into each of the
+  nine desktop programs (about 250 KB each), which 1.2's shared libraries
+  remove. Loading data from a disk partition or a new decompressor in the
+  kernel would add risk now. **Revisit 128 MiB after 1.2**; re-measuring
+  the image size against Limine at 128 MiB is part of 1.2's acceptance.
+* **Measured at 256 MiB** (scratch images with the release kernel and the
+  initramfs padded with random bytes, as for 128 MiB): Limine loaded and
+  started the kernel with 10, 20, 30, 40, 60, 80, 100 and 115 MB modules;
+  115 MB is the most the 127 MiB FAT16 test image holds, so no Limine
+  limit was found. `build.py` fails (not warns) above 115,000,000 bytes.
+* **The binding limit is the installed ESP:** `install.c` makes it 64 MiB
+  and an upgrade holds three generations (current, fallback, new) of
+  kernel + initramfs; `build.py` fails when three of them plus Limine's
+  files and 1 MiB of slack do not fit (today, test build: 5.6 MB kernel + 9.5 MB
+  initramfs, three times 45 MB).
 
 <!-- 1.7 decisions (storage expansion, branch roadmap-1.7) -->
 

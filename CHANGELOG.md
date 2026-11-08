@@ -12,8 +12,8 @@ results come from QEMU, none from real hardware.
 The 0.8 drivers merged with the 0.9 hardening, on the local integration
 branch `integration-1.6-1.8` together with the 1.0d/e/f/g, 1.3, 1.4, 1.5,
 1.6, 1.7 and 1.8 work (each release's details and test evidence are in
-`STATUS.md`). All results come from QEMU. Known issue: the full image no
-longer boots in a 128 MiB guest (D-INT-3).
+`STATUS.md`). All results come from QEMU. The full desktop image needs
+256 MiB of memory (was 128 MiB; D-INT-3).
 
 ### Added (0.9, hardening)
 - Kernel CSPRNG (`random_bytes`, `getrandom`), static PIE user programs with

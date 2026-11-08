@@ -48,9 +48,9 @@ temp directory per run and always kills its QEMU process.
 
 | Test | Result |
 |---|---|
-| boot-uefi-128M | pass |
-| boot-uefi-256M | pass (screenshot `desktop.png`) |
+| boot-uefi-256M | pass (screenshot `desktop.png`); 256 MiB is the minimum since D-INT-3 (was 128M) |
 | boot-uefi-512M | pass |
+| boot-uefi-1G | pass |
 | boot-bios-256M | pass |
 | panic-diagnostic (panic build) | pass: vector 14, `error_code=…02`, `CR2=0`, kernel RIP, registers; guest still alive, no reset |
 
@@ -413,7 +413,7 @@ guests: two `play` streams at once, whose sum QEMU's wav capture must hold
 exactly; `record 2` from `/dev/audioin` on QEMU's `none` audio backend
 (frame count, duration, interrupts; the content is the backend's silence:
 QEMU here has no file-backed audio input); `-vga none` with a two-output
-virtio-gpu, both heads captured with `screendump head=N`; a 128 MiB guest
+virtio-gpu, both heads captured with `screendump head=N`; a 256 MiB guest (the minimum, D-INT-3)
 using the CJK font, HarfBuzz and the input method. Host-side: the PNG/JPEG
 decoder against the pixels `tools/mediagen.py` encoded (PNG exact, JPEG
 within 16 per channel and 2 on average), and a replay of the fuzz seeds.

@@ -843,10 +843,14 @@ Fixes on the merged tree (each with the failing test that found it):
   Terminal's focus before typing (interaction input-limits), the trace
   path printed as is (observability), NVMe/AHCI/virtio-blk 30 s command
   timeouts (upgrade under host load).
-* Open, D-INT-3: the compressed initramfs is 9.5 MB (test variant), over
-  what Limine can place in a 128 MiB guest; smoke `boot-uefi-128M` and
-  media `lowmem-128M` fail. Every other memory size boots. Needs a
-  decision (options in D-INT-3).
+* D-INT-3 (decided after this run): the compressed initramfs is 9.5 MB
+  (test variant), more than Limine can place in a 128 MiB guest, so the
+  full desktop image now needs **256 MiB**. Smoke boots 256 MiB, 512 MiB and
+  1 GiB; media `lowmem-128M` became `lowmem-256M`; `build.py` fails over
+  the limit measured at 256 MiB and when an upgrade's three generations no
+  longer fit the 64 MiB ESP. 128 MiB is to be revisited after 1.2 (shared
+  libraries remove the nine HarfBuzz copies). Results of the changed
+  suites: in the next section's final run.
 
 ### Final run
 

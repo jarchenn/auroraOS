@@ -21,7 +21,7 @@ Separate guests:
   audio-capture        `record 2` from /dev/audioin (QEMU "none" audio backend: silence at 48 kHz)
   multi-display        -vga none + virtio-gpu (max_outputs=2): two outputs, the desktop spans them, a window
                        moved to output 1 with Ctrl+Alt+Right shows on head 1 and leaves head 0
-  lowmem-128M          a 128 MiB guest loads the CJK font and HarfBuzz (Language page, IME in Notes)
+  lowmem-256M          a 256 MiB guest (the minimum, D-INT-3) loads the CJK font and HarfBuzz (Language page, IME in Notes)
 Host:
   image-reference      tools/host/imgref (stb_image as linked into the desktop) vs tools/mediagen.py pixels
   fuzz-replay          tools/media_fuzz.py ci (the png, jpeg and otfont fuzz targets replay their seeds)
@@ -822,7 +822,7 @@ def multi_display_test(_):
 
 
 def lowmem_test(_):
-    g = Guest(IMG, memory="128M", name="lowmem", keep_dir=OUT / "media-lowmem")
+    g = Guest(IMG, memory="256M", name="lowmem", keep_dir=OUT / "media-lowmem")
     with g:
         d = Desktop(g)
         d.boot()
@@ -839,12 +839,12 @@ def lowmem_test(_):
         g.wait_for(r"@@IME_COMMIT", timeout=20, since=since)
         g.key("ctrl", "spc")
         time.sleep(0.5)
-        shot(d, "lowmem-128M")
+        shot(d, "lowmem-256M")
         s = g.serial()
         check("AURORA_PANIC" not in s and "LOCKDEP:" not in s, "panic or lock report")
         check(not re.search(r"@@PROC_EXIT pid=\d+ name=(display|notes|settings) ", s), "a desktop process died")
         mem = re.findall(r"@@MEM why=\w+ heap_used=(\d+)", s)
-        return f"128 MiB guest: Language page (CJK font, HarfBuzz) and IME in Notes worked; heap {mem[-1] if mem else '?'} B"
+        return f"256 MiB guest: Language page (CJK font, HarfBuzz) and IME in Notes worked; heap {mem[-1] if mem else '?'} B"
 
 
 def fuzz_replay(_):
@@ -860,7 +860,7 @@ SEPARATE = [
     ("audio-mix", mix_test),
     ("audio-capture", capture_test),
     ("multi-display", multi_display_test),
-    ("lowmem-128M", lowmem_test),
+    ("lowmem-256M", lowmem_test),
     ("fuzz-replay", fuzz_replay),
 ]
 
