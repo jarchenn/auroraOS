@@ -208,6 +208,33 @@ and the static-PIE relocation cases in `elf`. Added in 0.9.0 (the merge):
 two runs at different CPU counts can go side by side without sharing logs,
 disks or JSON results.
 
+On a host running several QEMUs at once, `AURORA_TCG_TB_MB` caps each
+instance's TCG translation-block cache (default 256 MiB instead of QEMU's
+1 GiB); it changes only memory use, not behaviour.
+
+## 11. IOMMU (2.0a): `make iommu`
+
+`tools/iommu_test.py` exercises Intel VT-d DMA remapping on QEMU's model
+(`-machine q35,kernel-irqchip=split -device
+intel-iommu,intremap=on,caching-mode=on`). These are emulator results; no
+part of Aurora has run on real hardware. `AURORA_TEST_IOMMU=1` makes any
+other suite boot on that machine instead of `pc` (the harness's
+`machine_args()`), so the whole suite set runs with the IOMMU on as well as
+off.
+
+| Scenario | What it checks |
+|---|---|
+| dmar-parse | the DMAR table parses; unit stats, domains and a clean (0-fault) boot in `/dev/iommu` |
+| iommu-off-baseline | plain q35, no IOMMU: no DMAR, physical addressing, NVMe raw I/O byte-identical (behaviour unchanged) |
+| boot-option-off | `iommu=off`: the VT-d model is present but remapping stays off |
+| **malicious-driver** | **the 2.0a acceptance test.** The `edu` device, given one grant, is driven to DMA outside it four ways (write/read an ungranted physical page, overrun into the guard page, reuse an unmapped grant). With the IOMMU on, every case leaves memory unchanged and logs a fault with the device's source id; a control run (`iommu=off`) reaches the memory with the same programming, proving the IOMMU is the cause |
+| drivers-with-iommu | NVMe + AHCI raw I/O byte-identical with the IOMMU on; per-device domains and grants in `/dev/iommu`; 0 faults during legitimate I/O |
+
+The malicious driver is `kernel/drivers/iommu_attack.c` (test build only),
+triggered by `echo attack > /dev/iommu`. Host unit tests added in 2.0a:
+`iova`, `iopt`, `dmar` (the portable allocator, page-table builder and DMAR
+parser); the DMAR parser also has the `dmar` libFuzzer target.
+
 ## Manual checks
 
 | Check | Procedure | Observed |

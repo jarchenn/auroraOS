@@ -660,3 +660,104 @@ D-0.9-N so the two sets never collide.
   its 8 KiB backend buffer when the audio backend falls behind. The second
   is outside Aurora; the test now proves the guest's part frame by frame
   instead of failing on, or ignoring, the emulator's.
+
+## D-2.0a-1: a per-device DMA mapping API, drivers converted to it
+
+* **Choice:** all device DMA goes through `drivers/dma.h`
+  (`dma_alloc`/`dma_free`, `dma_map`/`dma_unmap`, per-device domains). Every
+  kernel driver (NVMe, AHCI, xHCI + USB class drivers, e1000e, HDA,
+  virtio-blk/net/rng) was converted; the old `dma_alloc(pages)` in
+  `virtio.c` is gone. A driver now programs the device with the
+  `dma_addr_t` the API returns, never a physical address.
+* **Why:** 2.0a's acceptance needs every device confined to granted buffers,
+  and 2.0c (user-space drivers) needs one allocation path that can be given
+  to an unprivileged driver. One API, one code path with or without an
+  IOMMU, keeps the drivers simple and the security property in one place.
+
+## D-2.0a-2: Intel VT-d, legacy translation mode
+
+* **Choice:** `drivers/vtd.c` uses legacy (non-scalable) remapping:
+  root/context tables and second-level page tables, second-level translation
+  only (context TT = 0). No scalable mode, PASID, SVM, nested translation or
+  device-TLB (ATS). ATSR structures are noted and ignored. AMD-Vi is not
+  implemented (QEMU's reference machine is Intel; an `amd-iommu` back end can
+  be added behind the same `drivers/dma.h` later).
+* **Why:** legacy mode is what the acceptance test needs and what QEMU 11.1's
+  `intel-iommu` fully models under TCG; scalable mode and PASID belong with
+  2.0c's user-space drivers if they are needed at all.
+
+## D-2.0a-3: per-device domains, blocked by default
+
+* **Choice:** every PCI requester gets its own domain (its own page table and
+  VT-d domain ID), created and attached on first `dma_domain_of`. Translation
+  is enabled with an empty root table before any driver runs, so a device
+  with no context entry has all of its DMA blocked and faulted. There is no
+  shared "all devices" domain and no identity pass-through for real devices.
+* **Why:** the strongest isolation the hardware offers, and the model 2.0c
+  needs (one domain per user-space driver). The cost is one set of page
+  tables per device, which is small (a handful of pages each).
+
+## D-2.0a-4: a guard page after every grant
+
+* **Choice:** `dma_map` allocates the buffer's IOVA range followed by one
+  unmapped guard page (`drivers/iova.c`). A device that runs past the end of
+  a buffer hits the guard and faults instead of reaching the next buffer.
+* **Why:** cheap defence in depth; the acceptance test's overrun case relies
+  on it. IOVA space is ample (below 4 GiB), so a page per grant is free.
+
+## D-2.0a-5: queued invalidation with a register-based fallback; caching mode
+
+* **Choice:** queued invalidation when the unit has it (`ECAP.QI`), the
+  register interface otherwise or under `iommu=noqi`. With caching mode
+  (`CAP.CM`) a *map* is invalidated as well as an unmap. `dma_unmap`
+  invalidates the IOTLB before it returns, so the pages are unreachable once
+  it does.
+* **Why:** QEMU's model sets caching mode (`caching-mode=on`), under which
+  not-present entries may be cached, so maps must be invalidated too; real
+  hardware without caching mode skips that. The register fallback keeps the
+  driver working on a unit without a queue.
+
+## D-2.0a-6: non-coherent remapping hardware (ECAP.C = 0) handled with clflush
+
+* **Choice:** when the unit reports `ECAP.C = 0` (its page-table walks and
+  queued-invalidation status writes do not snoop the CPU caches, as QEMU's
+  model does), the driver `clflush`es every page-table entry and queue slot
+  it writes and invalidates the wait-descriptor status line before each poll.
+  On coherent hardware this is all skipped.
+* **Why:** without it the queued-invalidation wait never completes (the
+  device's status write is invisible to a cached read) — the first symptom
+  found on QEMU, which hangs the boot. `clflush` is the portable fix and
+  matches what the spec requires for `C = 0`.
+
+## D-2.0a-7: interrupt remapping with source-id verification
+
+* **Choice:** when the DMAR table reports interrupt remapping and queued
+  invalidation is available, MSI/MSI-X and IOAPIC interrupts use
+  remappable-format messages whose IRTE verifies the source id (SVT = 1), and
+  compatibility-format interrupts are blocked once the IOAPIC's RTEs are
+  converted. `iommu=nointremap` leaves it off (DMA remapping still on). On
+  QEMU, `GSTS.CFIS` is not reliably reflected, so the compatibility-format
+  enable/disable writes are best-effort (not gated on a status read).
+* **Why:** completes the isolation — a device cannot raise another device's
+  interrupt or an arbitrary vector — and the QEMU model supports it
+  (`intremap=on`), so it is practical here rather than deferred.
+
+## D-2.0a-8: no new syscalls; `/dev/iommu` is the interface
+
+* **Choice:** 2.0a adds no system calls (the 300-319 range stays free for
+  2.0b's capability handles). Introspection and the test hook are a root-only
+  device node, `/dev/iommu`: read for state/domains/faults, write `poll` to
+  drain faults, write `attack` (test build) to run the malicious driver.
+* **Why:** the DMA API is kernel-internal in 2.0a; user-visible handles are
+  2.0b's job. A device node needs no ABI change and fits the 0.8 `/dev/*`
+  pattern.
+
+## D-2.0a-9: IOMMU state across S3 is a merge task, not done here
+
+* **Choice:** 2.0a does not save/restore IOMMU state across ACPI S3 (1.4
+  power, which lands on the integration branch). Recorded as a merge task:
+  on resume the root-table pointer, context tables and IRT must be
+  re-established and translation (and interrupt remapping) re-enabled before
+  any device resumes, or a resumed device would DMA unprotected.
+* **Why:** 2.0a was built from v0.9.0, which has no S3; wiring the two
+  together is an integration step. Flagged loudly so it is not forgotten.

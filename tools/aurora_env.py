@@ -137,7 +137,12 @@ def qemu_command(image, vars_copy, memory="256M", firmware="uefi", serial=None,
                  qmp=None, display=None, extra=None, no_reboot=True, gdb=False,
                  data_disk=None, network=None, smp=1):
     """Build the reference QEMU command line as a list of arguments."""
+    # TCG's default translation-block cache is 1 GiB per instance, which the
+    # CI host cannot back when several QEMUs run at once (AURORA_TCG_TB_MB
+    # overrides; the cache size does not affect behaviour).
+    tb_mb = os.environ.get("AURORA_TCG_TB_MB", "256")
     cmd = [require("qemu-system-x86_64", qemu())] + machine_args() + [
+           "-accel", f"tcg,tb-size={tb_mb}",
            # 0.9: SMEP/SMAP/UMIP and RDRAND/RDSEED (all emulated by TCG).
            "-cpu", "qemu64,+nx,+smep,+smap,+umip,+rdrand,+rdseed",
            "-smp", str(smp),

@@ -49,6 +49,7 @@ runs every 0.8 driver under those protections.
 | `kernel/memory/` | bitmap physical allocator, virtual layout, heap core + kernel heap |
 | `kernel/drivers/` | serial, framebuffer, PIC, LAPIC + IOAPIC, PIT, PS/2 controller (+ Caps Lock LED), keyboard & mouse decoders, ACPI tables (portable parser) + power, PCI, VirtIO core, virtio-blk, virtio-net |
 | `kernel/drivers/` (0.8) | PCI MSI/MSI-X, block layer, AHCI, NVMe, xHCI + USB HID/mass storage (descriptors parsed in the portable `usb_desc.c`), e1000e, HDA, HPET; see [hardware.md](hardware.md) |
+| `kernel/drivers/` (2.0a) | Intel VT-d IOMMU (`vtd.c`) and the per-device DMA mapping API (`dma.c`) with its portable parts (`dmar.c`, `iova.c`, `iopt.c`); see [iommu.md](iommu.md) |
 | `kernel/arch/x86_64/uaccess.S` (0.9) | the only code that runs `stac`/`clac`: every kernel access to user memory (`copy_to_user`, `copy_from_user`, string copies) goes through it; `make check` enforces it |
 | `kernel/core/` (0.9) | hardening status and self-tests, CSPRNG, clocks, rlimits/OOM killer, kcov, UBSan runtime; `fs/wlog.c` is the test-build block write log |
 | `kernel/fs/` | path rules, VFS core + open-file table, ramfs and read-only backends, initramfs parser, PFS (persistent, copy-on-write) |
@@ -60,7 +61,8 @@ runs every 0.8 driver under those protections.
 Modules marked portable (decoders, event queues, rect math, VFS, initramfs,
 cmdline, textbuf, heap core, pmm core, formatter, ELF validator,
 PFS, network protocol parsing, GPT, FAT32, HID and USB descriptor parsing,
-the font check, crypto) contain no hardware access and are compiled
+the font check, crypto, and (2.0a) the DMAR table parser, the IOVA allocator
+and the VT-d page-table builder) contain no hardware access and are compiled
 unchanged into the host tests; the parsers of untrusted input also have
 libFuzzer targets (`tools/fuzz/`).
 
@@ -123,6 +125,13 @@ app ─► redraw into a free shared buffer ─► C_COMMIT ─► damage ─►
   never executable; the pstore region is ordinary RAM claimed at boot.
   Drivers never touch user memory: device-node reads, writes and ioctls go
   through kernel bounce buffers and `copy_to_user`/`copy_from_user`.
+* DMA confinement (2.0a, [iommu.md](iommu.md)): every DMA buffer is obtained
+  through the per-device DMA API (`drivers/dma.h`), which with an Intel VT-d
+  IOMMU grants it to that device's domain only — each device reaches just its
+  own buffers, and a transfer elsewhere is blocked and faulted. Drivers
+  program the device with the `dma_addr_t` the API returns, not a physical
+  address. With no DMAR table that address is the physical address and
+  behaviour is unchanged.
 
 See [memory.md](memory.md) for the address-space layout.
 

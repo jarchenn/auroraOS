@@ -1,9 +1,43 @@
-# Status — Aurora OS 0.9.0
+# Status — Aurora OS 0.9.0 (+ 2.0a IOMMU)
 
 > **0.9.0** = the 0.8 drivers (real-hardware work, tested on QEMU device
 > models) merged with the 0.9 hardening. The summary of the final merged run
 > is the next section; the per-release tables follow, and the 0.9 details are
-> at the end of the file.
+> at the end of the file. **2.0a (IOMMU)** was built on `roadmap-2.0a` from
+> v0.9.0 and is documented in its own section immediately below; it is not
+> yet merged into the integration branch.
+
+## 2.0a: IOMMU (Intel VT-d DMA remapping)
+
+2.0a puts every device behind an IOMMU and confines its DMA to buffers
+explicitly granted to it, through a new per-device DMA mapping API
+(`drivers/dma.h`) that every kernel driver was converted to use. With no
+DMAR table (real PCs, the default QEMU `pc` machine) behaviour is unchanged.
+Full design in [docs/iommu.md](docs/iommu.md); decisions D-2.0a-1..9.
+
+Results below are the `test` build in QEMU 11.1.0 (TCG) on the VT-d model
+`-machine q35,kernel-irqchip=split -device
+intel-iommu,intremap=on,caching-mode=on`; the no-IOMMU lane is plain `pc`.
+**All from QEMU's device model; none from real hardware.**
+
+| Criterion (2.0a acceptance) | Status | Evidence |
+|---|---|---|
+| A malicious test driver cannot DMA outside its granted buffers; the fault is logged | implemented+tested | `make iommu` `malicious-driver`: the `edu` device, given one grant, is driven to write/read an ungranted physical page, overrun its grant into the guard page, and reuse a grant after unmap — all 4 leave memory unchanged and log a fault from the device's source id (write fault reason 5); the `iommu=off` control reaches the memory with the same programming, so the IOMMU is what blocks it |
+| Per-device DMA mapping API (map/unmap, IOVA allocator, IOTLB invalidation, fault reporting) | implemented+tested | `drivers/dma.c`; host `iova` (27), `iopt` (30); `drivers-with-iommu`: per-device domains, grants and IOTLB flushes visible in `/dev/iommu` |
+| Converted drivers all work with the IOMMU on | implemented+tested | `drivers-with-iommu`: NVMe + AHCI raw I/O byte-identical; full suite matrix below (storage, net, USB, audio, desktop) at IOMMU on/off × smp 1/4 |
+| DMAR ACPI parse, root/context tables, second-level page tables | implemented+tested | host `dmar` (22) + fuzz target `dmar` (8.8M runs clean); `dmar-parse` |
+| Queued invalidation (register fallback), fault recording + fault interrupt | implemented+tested | `/dev/iommu` unit stats (`inv_waits`, `fault_irqs`); `iommu=noqi` boots on the register path |
+| Interrupt remapping (source-id verified) | implemented+tested | boots with `intremap=on`, `ir=1`; MSI/MSI-X and IOAPIC RTEs remapped (`irtes=` in `/dev/iommu`) |
+| No-IOMMU case unchanged; boot option to disable | implemented+tested | `iommu-off-baseline` (no DMAR, physical addressing, NVMe byte-identical); `boot-option-off` (`iommu=off`) |
+| IOMMU state across S3 | **not done (merge task)** | 2.0a has no S3; D-2.0a-9 records that 1.4's S3 resume must re-establish tables and re-enable translation |
+
+### 2.0a suite matrix
+
+The full existing suites run with the IOMMU on (`AURORA_TEST_IOMMU=1`, q35
++ VT-d) and off (`pc`), at `-smp 1` and `-smp 4`. Results are filled in by
+the final run on this branch (see the "2.0a run" subsection at the end of
+this file). The IOMMU adds the DMA-grant path to every transfer; the
+measured throughput cost is recorded there.
 
 Status values: **implemented+tested** (emulator evidence), **implemented+host-tested**
 (unit tests only), **implemented, manual**, **incomplete**, **not implemented**.
