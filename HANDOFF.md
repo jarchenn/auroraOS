@@ -1,5 +1,47 @@
 # Handoff
 
+## 2.0a (IOMMU) — branch `roadmap-2.0a`, built on v0.9.0
+
+Intel VT-d DMA remapping plus a per-device DMA mapping API
+(`kernel/drivers/dma.h`) that every kernel driver was converted to use: with
+the IOMMU on, each device reaches only buffers granted to it, and the
+acceptance test (a malicious driver trying to DMA elsewhere) is blocked and
+faulted. Full design in `docs/iommu.md`; decisions D-2.0a-1..9; the 2.0a
+section of `STATUS.md` has the evidence and suite matrix. `make iommu` runs
+the acceptance suite (`tools/iommu_test.py`); `make test` now includes host
+suites `dmar`, `iova`, `iopt`; `make fuzz` includes the `dmar` target. No
+new syscalls (300-319 stay free for 2.0b). Behaviour is unchanged with no
+DMAR table (real PCs, the default QEMU `pc` machine) and with `iommu=off`.
+
+The DMA API is what 2.0b (capability handles), 2.0c (user-space drivers) and
+2.0d (async rings) build on: a domain per device already, plus
+`dma_domain_create`/`dma_domain_attach`/`dma_domain_set_fault_handler` so a
+user-space driver can be handed a domain to which only its device is
+attached.
+
+**Merge notes for the integration branch** (which will also hold 1.3
+sandbox, 1.4 power with S3, 1.5 net, 1.6 display, 1.7 storage, 1.8
+profiling):
+
+- **IOMMU state across S3 (1.4): must be saved/restored (D-2.0a-9).** 2.0a
+  has no S3; on resume the VT-d root-table pointer, context tables, second-
+  level page tables and the interrupt-remap table must be re-established and
+  translation + interrupt remapping re-enabled *before any device resumes*,
+  or a resumed device would DMA unprotected. `drivers/vtd.c` keeps all of
+  that in memory (it is not torn down), so resume is re-programming the
+  registers (RTADDR, SRTP, QI, IRTA, TE/IRE) and a global invalidation; add
+  a `vtd_resume()` and call it from the S3 path.
+- **1.5 net / 1.7 storage**: any new driver must use `drivers/dma.h`
+  (`dma_alloc`/`dma_map`), not raw physical addresses, or it will be blocked
+  under the IOMMU. The old `dma_alloc(pages)` from `virtio.c` is gone.
+- **1.6 display**: the framebuffer is CPU-mapped, not a DMA master, so it is
+  unaffected; a future DMA-capable GPU would need a domain like any device.
+- **1.8 profiling**: `/dev/iommu` and `/dev/hwinfo` expose per-domain and
+  per-unit counters (grants, invalidations, QI waits, faults) to profile.
+- Interrupt remapping changed `apic.c` (an IOAPIC RTE remap hook) and
+  `pci.c` (MSI/MSI-X messages routed through the remapper); 1.5/1.6/1.7
+  interrupt changes should go through the same `pci_irq_setup` path.
+
 ## State
 
 Releases 0.1–0.7 are implemented, plus these roadmap "Later" items: window
