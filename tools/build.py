@@ -297,8 +297,30 @@ def build_gui(variant: str, cc, base_flags, udir: Path, force: bool) -> dict:
     return out
 
 
+INITRAMFS_LIMIT = 7 << 20  # bytes, compressed (see build_initramfs)
+
+
+def stripped(variant: str, programs: dict) -> dict:
+    """Copies of the programs without symbol tables, for the initramfs
+    (integration of 1.6/1.8): Limine loads the compressed initramfs into one
+    contiguous block, and in a 128 MiB UEFI guest the largest one OVMF
+    leaves is a little over 7 MiB. The symbols stay in build/<variant>/user
+    for the host-side tools (tools/aurora_prof.py, LLDB)."""
+    strip = env.llvm_tool("llvm-strip")
+    sdir = BUILD / variant / "stripped"
+    sdir.mkdir(parents=True, exist_ok=True)
+    out = {}
+    for name, path in programs.items():
+        dst = sdir / name
+        if not dst.exists() or dst.stat().st_mtime < path.stat().st_mtime:
+            run([strip, "--strip-all", "-o", str(dst), str(path)])
+        out[name] = dst
+    return out
+
+
 def build_initramfs(variant: str, programs: dict) -> Path:
     out = BUILD / variant / "initramfs.img"
+    programs = stripped(variant, programs)
     extra = {f"system/bin/{name}": path.read_bytes() for name, path in programs.items()}
     extra.update(userland.port_data(with_tests=(variant == "test")))
     extra["system/share/sounds/test.wav"] = sounds.test_wav()  # 0.8h
@@ -311,6 +333,13 @@ def build_initramfs(variant: str, programs: dict) -> Path:
     # 0.7: compressed ("AZIP", 64-bit size, zlib stream), inflated by the
     # kernel at boot (kernel/lib/inflate.c).
     data = b"AZIP" + struct.pack("<Q", len(raw)) + zlib.compress(raw, 9)
+    # In a 128 MiB UEFI guest Limine finds 7 MiB of free memory for the
+    # module (1-8 MiB; OVMF's data starts at 8 MiB) and otherwise stops
+    # with "High memory allocator: Out of memory"; measured with padded
+    # images: 7,340,032 bytes boot, 7,444,889 do not (integration of 1.6/1.8).
+    if len(data) > INITRAMFS_LIMIT:
+        sys.exit(f"error: {rel(out)} would be {len(data)} bytes; Limine cannot load more than "
+                 f"{INITRAMFS_LIMIT} at 128 MiB")
     if not out.exists() or out.read_bytes() != data:
         print(f"  FS  {rel(out)}")
         out.write_bytes(data)

@@ -75,6 +75,10 @@ TEST(shipped_fonts)
     every_glyph("third_party/dejavu-2.37/ttf/DejaVuSans-Bold.ttf");
     every_glyph("third_party/dejavu-2.37/ttf/DejaVuSansMono.ttf");
     every_glyph("build/cjk/NotoSansCJKjp-Aurora.otf");
+    /* the copies in the image: hints dropped, same glyphs (tools/cjkfont.py) */
+    every_glyph("build/fonts/DejaVuSans.ttf");
+    every_glyph("build/fonts/DejaVuSans-Bold.ttf");
+    every_glyph("build/fonts/DejaVuSansMono.ttf");
 }
 
 TEST(damaged)

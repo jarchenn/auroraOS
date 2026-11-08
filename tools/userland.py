@@ -376,8 +376,9 @@ def port_data(with_tests=True) -> dict:
         line.lstrip("*").strip() for line in notice.splitlines()) + "\n").encode()
     # 0.7: TrueType fonts and the rasterizer's licence text.
     dejavu = fetch_deps.source_dir("dejavu")
+    import cjkfont  # integration of 1.6/1.8: hints dropped, every glyph kept
     for font in ("DejaVuSans.ttf", "DejaVuSans-Bold.ttf", "DejaVuSansMono.ttf"):
-        out["system/fonts/" + font] = (dejavu / "ttf" / font).read_bytes()
+        out["system/fonts/" + font] = cjkfont.unhinted(dejavu / "ttf" / font).read_bytes()
     out["system/licenses/dejavu-LICENSE.txt"] = (dejavu / "LICENSE").read_bytes()
     stb = (fetch_deps.file_dir("stb_truetype") / "stb_truetype.h").read_text(errors="replace")
     out["system/licenses/stb_truetype-LICENSE.txt"] = (

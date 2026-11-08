@@ -87,5 +87,28 @@ def build() -> Path:
     return out
 
 
+def unhinted(src: Path) -> Path:
+    """`src` with its TrueType hints dropped and every glyph kept (the
+    subsetter with --all), for the initramfs. The desktop rasterizes
+    unhinted (stb_truetype ignores the instructions), so the pixels do not
+    change; the three DejaVu fonts shrink from 931 to 726 KB compressed.
+    Integration of 1.6/1.8: Limine has to load the compressed initramfs
+    into the 7 MiB below OVMF's data at 8 MiB in a 128 MiB guest."""
+    digest = hashlib.sha256(src.read_bytes() + (ROOT / "tools/host/cjksubset.c").read_bytes()).hexdigest()
+    outdir = env.BUILD / "fonts"
+    out = outdir / src.name
+    stamp = outdir / (src.name + ".stamp")
+    if out.exists() and stamp.exists() and stamp.read_text() == digest:
+        return out
+    tool = host_tool()
+    outdir.mkdir(parents=True, exist_ok=True)
+    r = subprocess.run([str(tool), str(src), "--all", str(out)], capture_output=True, text=True)
+    if r.returncode != 0:
+        sys.exit(f"error: dropping the hints of {src.name} failed: {r.stdout}{r.stderr}")
+    print(f"  {src.name}: {r.stdout.strip()}")
+    stamp.write_text(digest)
+    return out
+
+
 if __name__ == "__main__":
     print(build())
