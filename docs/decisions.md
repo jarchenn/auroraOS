@@ -806,3 +806,19 @@ Decisions for release 1.1 (D-1.1-N).
   (`struct (unnamed at C:/.../pci.c:270)`). The release variant was
   already identical.
 * **Cost:** none at run time; UBSan reports show `kernel/dir/file.c`.
+
+## D-1.1-13: a second kernel heap for large blocks
+
+* **Choice:** `kmalloc` serves blocks of 32 KiB and more from a second heap
+  (upper half of the heap region, its own limit, the same allocator core);
+  `kfree` picks the heap by address; statistics are the sum of both.
+* **Why:** the full clang rebuild on Aurora stopped after ~4.3 hours with
+  every exec failing with ENOMEM. The allocator's free list is LIFO
+  first-fit, so the 128 KiB argument buffers each exec frees were split by
+  the next small long-lived allocation (a node for a file the build just
+  wrote); the heap kept mapping new space with ~3 MiB in use until it
+  reached its 96 MiB limit. Measured on Aurora (`free -w`) compiling
+  clang's Sema library at `-j4`: mapped heap +2.2 MiB in ~150 compiles
+  before, +0.6 MiB after (the growth of the live data).
+* **Rejected:** only raising the limit (postpones the failure); a new
+  allocator (larger change than the bug needs).

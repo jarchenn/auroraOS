@@ -109,6 +109,7 @@ tar -x -f /dev/disk/nvme0 -C /work
 mkdir -p /work/tmp /work/llvm/build/aurora-rsp /work/llvm/build/aurora-out
 export TMPDIR=/work/tmp
 cd /work/llvm/build
+free -w 1800 &
 echo @@COMPILER phase=unpacked
 make -f /work/llvm/tblgen.mk -j{jobs}
 echo @@COMPILER phase=tblgen status=$?
@@ -264,6 +265,7 @@ def compiler_mode(args, st):
                    libraries=len(libs), libraries_identical=sum(r["identical"] for r in libs))
     t_tblgen = phases.get("tblgen", 0) - phases.get("unpacked", 0)
     t_sample = phases.get("sample", 0) - phases.get("tablegen", 0)
+    res["memory"] = [l for l in serial.splitlines() if l.startswith("free:")]  # free -w 1800 beside make (longer than the stall watchdog)
     res.update(phases=phases, files=rows, objects=len(objs), objects_identical=sum(r["identical"] for r in objs),
                tblgen_identical=bool(tbl and tbl[0]["identical"]), tablegen_output_identical=bool(inc and inc[0]["identical"]),
                tblgen_seconds=round(t_tblgen, 1), sample_seconds=round(t_sample, 1))
