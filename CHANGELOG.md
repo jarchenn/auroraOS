@@ -7,6 +7,33 @@ results come from QEMU, none from real hardware.
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-11-08
+
+The 0.8 drivers merged with the 0.9 hardening, on the local integration
+branch `integration-1.6-1.8` together with the 1.0d/e/f/g, 1.3, 1.4, 1.5,
+1.6, 1.7 and 1.8 work (each release's details and test evidence are in
+`STATUS.md`). All results come from QEMU. Known issue: the full image no
+longer boots in a 128 MiB guest (D-INT-3).
+
+### Added (0.9, hardening)
+- Kernel CSPRNG (`random_bytes`, `getrandom`), static PIE user programs with
+  ASLR, W^X, SMEP/SMAP/UMIP, stack protector, heap redzones and quarantine,
+  kernel UBSan in test builds, resource limits, parser fuzzers, write log
+  and crash-consistency checker, TLS client.
+
+### Added (1.3-1.8)
+- Accounts, login, su/sudo, sandbox, audit log (1.3); power management with
+  uACPI, S3, battery/AC/lid and idle states (1.4); IPv6, TCP options, packet
+  filter, listen/accept, Dropbear (1.5); text shaping, CJK, images, IME,
+  accessibility, multi-display, audio capture and mixing (1.6); removable
+  media, PFS 3 snapshots and quotas, encrypted /home (1.7); tracing and
+  profiling (1.8).
+
+### Fixed (integration)
+- Kernel-stack page tables are created at boot (fork-1000 page leak); DHCP
+  renewal after S3 used a wrong UDP checksum; the test harness no longer
+  lets QEMU block on an undrained output pipe.
+
 ### Added (1.0d, release engineering)
 - Reproducible builds: `-ffile-prefix-map` / `-fdebug-compilation-dir` on every
   compile, forward-slash source paths (so assembly debug info is mapped too),
