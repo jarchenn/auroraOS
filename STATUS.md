@@ -336,7 +336,9 @@ suite's "baseline restored" line never came. **It also happens on 0.8**:
 the same probe (`forktest 300` x3, then `forktest 1000` x2 through autorun)
 on a `roadmap-0.8` build printed "1000 cycles, free pages before 55197
 after 55196 (LEAK)" for the first 1000-cycle run and a clean second run.
-The suite passed 10/10 in the 0.8 final run, so whether the first
+The unmodified `roadmap-0.8` posix suite, re-run on the same host the same
+day (`-smp 1`), also ended 9/10 with the same `fork-1000` timeout (the other
+nine passed). It passed 10/10 in the 0.8 final run, so whether the first
 1000-cycle run comes back exactly to its baseline varies between runs on
 0.8 too; the cause was not found and is not fixed on this branch.
 
