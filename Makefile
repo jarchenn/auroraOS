@@ -11,7 +11,7 @@ B := $(PYTHON) tools/build.py
 MEM ?= 256M
 SMP ?= 1
 
-.PHONY: all help deps run run-bios debug test smoke integration storage network smp stress posix desktop hardware soak check clean dist iommu hardening fuzz fuzz-run crashcheck tls syscall-fuzz aio bt
+.PHONY: all help deps run run-bios debug test smoke integration storage network smp stress posix desktop hardware soak check clean dist iommu hardening fuzz fuzz-run crashcheck tls syscall-fuzz aio bt btaudio btaudio-long
 
 all:
 	$(B) build --variant release
@@ -80,6 +80,17 @@ iommu:
 bt:
 	$(B) build --variant test
 	$(PYTHON) tools/bt_test.py
+
+# 2.2 Bluetooth audio: A2DP source + AVRCP against the simulator's A2DP sink
+# (bit-exact SBC, routing, volume, media keys, link drops). btaudio-long adds
+# the 30-minute playback (SECONDS overrides 1800).
+btaudio:
+	$(B) build --variant test
+	$(PYTHON) tools/btaudio_test.py
+
+btaudio-long:
+	$(B) build --variant test
+	$(PYTHON) tools/btaudio_test.py --long $(or $(SECONDS),1800)
 
 # 2.0d asynchronous I/O rings: acceptance, stress, leak checks, benchmarks
 aio:

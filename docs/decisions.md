@@ -1037,3 +1037,173 @@ D-0.9-N so the two sets never collide.
   to the keyboard and mouse reports; the 0.8e limit refused the whole
   descriptor. The USB HID driver benefits as well; the `hid` host suite and
   fuzz target still pass.
+
+## D-2.2-1: one sound output at a time; a headset takes over and the speakers come back
+
+* **Choice:** the mixer owns routing. While a Bluetooth headset's A2DP
+  stream is open, all mixed audio goes to it; when the stream or the link
+  goes away, the mixer falls back to `/dev/audio` (HDA, "the speakers"),
+  or to a null output (consumed at the real-time rate) on a machine
+  without one. Switching happens at the next 1024-frame period, in both
+  directions, with no user action. One A2DP stream at a time: the first
+  headset whose stream opens is the output.
+* **Why:** the roadmap asks for automatic switching; one output keeps the
+  mixer's bit-exact path (one client at 100 % = the input) and needs no
+  per-output volume model. A second headset would need a choice the UI
+  does not offer yet. The mixer now always runs (it used to start only
+  with `/dev/audio`), since a headset can be the only output.
+
+## D-2.2-2: the mixer feeds btd over its own socket, as an "output sink"; btd stays the controller's only owner
+
+* **Choice:** btd connects to the mixer's local socket `system.audio` and
+  announces itself as the output (`'O'`, `user/bin/audioproto.h`). The
+  mixer sends mixed PCM (`'p'`, at most 1024 frames = 21.3 ms a message)
+  and keeps at most 8192 frames (170.7 ms) unacknowledged; btd
+  acknowledges with a cumulative frame count (`'a'`), so a lost or late
+  acknowledgement cannot stall the window. Volume (`'m'`/`'v'`), absolute
+  volume support (`'F'`), buttons (`'K'`) and "gone" (`'X'` or closing)
+  use the same connection. No shared memory, no new system call.
+* **Buffering and latency:** mixer to btd at most 170.7 ms; btd starts a
+  stream after 100 ms are buffered (or after 60 ms without new audio, for
+  short sounds), then sends every SBC frame (128 samples, 2.67 ms) at most
+  20 ms before it is due, 7 frames (18.7 ms) per media packet with an
+  895-byte MTU; the controller's buffers and the headset's own jitter
+  buffer (its AVDTP delay report, shown by `bt audio` when sent) come on
+  top. Worst case from a player's write to the radio: about 290 ms plus
+  the headset.
+* **Why:** btd must stay the single user-space owner of `/dev/usbraw0`
+  (2.1); the mixer already speaks message sockets to its clients, and
+  local sockets keep message boundaries, so the sink is "just another
+  client" with a few extra messages. A shared-memory ring would save one
+  copy per 4 KiB message, which is not where the time goes (SBC encoding
+  is).
+
+## D-2.2-3: our own SBC encoder in exactly defined fixed point, mirrored by a Python reference
+
+* **Choice:** `user/bt/sbc.c` implements the A2DP 1.3 appendix B encoder:
+  the specification's 80-tap analysis window and cosine matrix rounded to
+  Q30, 64-bit products, subband samples in Q8, floor-rounded shifts,
+  scale factors, the joint-stereo decision per subband, the normative bit
+  allocation, quantization and the CRC-8. `tools/sbc_ref.py` is an
+  independent Python implementation of the same definition plus a
+  decoder written from the specification (double-precision synthesis
+  with the specification's window). No third-party codec code.
+* **Bit-exact criterion (CI):** for every stream the simulated sink
+  receives, its SBC frames are byte-identical to
+  `sbc_ref.Encoder(source PCM, zero-padded to the frames received)`, and
+  the PCM the reference decoder produces from them equals, sample for
+  sample, the PCM it produces from the reference frames; in addition the
+  decoded audio must be within 30 dB SNR of the source (measured 64 dB),
+  so a wrong but self-consistent encoder fails. The window values were
+  checked by perfect reconstruction: analysis + synthesis with them
+  reproduces random input at 66 dB SNR and gain 1.000 after 73 samples.
+* **Why:** the specification leaves encoder arithmetic open, so
+  "bit-exact" needs a fixed definition; integer arithmetic makes the C and
+  Python results identical on every machine (no libm differences).
+
+## D-2.2-4: SBC only, 48 kHz only, joint stereo, bitpool up to 53
+
+* **Choice:** we offer and choose SBC, 48 kHz, joint stereo (stereo if the
+  sink lacks it), 16 blocks, 8 subbands, loudness allocation, bitpool
+  min(sink maximum, 53): 119-byte frames, 357 kbit/s. No AAC. A sink that
+  cannot take 48 kHz is refused, since there is no resampler (D-0.8-7);
+  mono-only and dual-channel-only sinks are refused.
+* **Why:** A2DP makes SBC, 48 kHz, joint stereo and 8 subbands mandatory
+  for sinks, and both target devices (Soundcore Motion+, Pros3) support
+  SBC, so AAC (and its patent and code-size questions) is not needed.
+  53 is the A2DP "high quality" bitpool for 48 kHz joint stereo.
+
+## D-2.2-5: volume: AVRCP absolute volume when the device has it, otherwise the mixer scales
+
+* **Choice:** one system volume (the mixer's master, 0-100). With a sink
+  that accepts RegisterNotification(EVENT_VOLUME_CHANGED) (AVRCP 1.4+,
+  category 2), the PCM is not scaled: system changes are sent as
+  SetAbsoluteVolume (v*127/100 rounded), and the device's own volume
+  changes (CHANGED notifications, re-registered each time) become the
+  system volume (v*100/127 rounded; the round trip from 0-100 is exact).
+  Without absolute volume the mixer scales the PCM. Volume up/down/mute
+  buttons sent as PASS THROUGH change the system volume by 5 (and are sent
+  on to the device when it does absolute volume). Only one
+  SetAbsoluteVolume is outstanding; the latest value is sent after it.
+* **Why:** the device's knob and Aurora's volume must be the same number,
+  and scaling twice (in the mixer and in the headset) wastes resolution;
+  with absolute volume the stream also stays bit-exact at any volume.
+
+## D-2.2-6: bonded headsets are reconnected by paging them
+
+* **Choice:** btd pages (Create Connection) a bonded audio device shortly
+  after the adapter comes up and after its link is lost for any reason
+  other than our own disconnect: every 5 s for a minute, then every 30 s,
+  one page at a time, not while pairing or scanning. `bt disconnect` (or
+  Forget) stops this until `bt connect` or the next boot. A headset that
+  connects to us is accepted (bonded only) and authenticated by us; if it
+  does not set up AVDTP itself within 1.5 s, we do (both AVDTP roles are
+  implemented).
+* **Why:** headsets mostly expect the source to reconnect (unlike HID
+  devices, which page the host, D-2.1-8); a link drop when walking out of
+  range must come back without the user.
+
+## D-2.2-7: headphones pair with Just Works; keyboards still need MITM protection
+
+* **Choice:** for audio devices (class of device audio/video) our IO
+  capability reply asks for general bonding without MITM, and an
+  unauthenticated link key (types 0x04, 0x07) is stored, marked `auth=0`.
+  Keyboards keep the 2.1 rule (MITM required, unauthenticated keys
+  refused). Audio bonds go into the system store like input devices
+  until 1.3 adds per-user stores (`bt_store_scope_for`).
+* **Why:** headphones have no display and no keyboard, so Secure Simple
+  Pairing can only be Just Works; refusing it would refuse every headset.
+  What an attacker in radio range gains is audio output, not keystrokes.
+
+## D-2.2-8: headset buttons go to the mixer, not to /dev/input
+
+* **Choice:** AVRCP PASS THROUGH presses become mixer messages (`'K'`):
+  play/pause/stop pause and resume the mixer, next/previous are forwarded
+  to players (`'k'`; `play` skips to the next file or restarts the current
+  one), volume keys change the system volume. They are not injected
+  through `/dev/inputinject`.
+* **Why:** a headset is not a keyboard: injecting its buttons as key
+  events would make the 1.6 on-screen keyboard believe a keyboard is
+  present ("keyboard seen") and would hand media keys to whichever window
+  has the focus. Bluetooth keyboards still inject through
+  `/dev/inputinject` exactly as in 2.1.
+
+## D-2.2-9: the stream is paced by the clock, keeps time with silence, and suspends when idle
+
+* **Choice:** btd encodes and sends each SBC frame when the hardware clock
+  (D-2.2-11) says it is due (20 ms lead), polling every 5 ms while streaming. If the
+  mixer has no audio, silence keeps the stream's clock for 3 s, then the
+  stream is suspended (AVDTP SUSPEND) and the next audio starts it again
+  with a fresh encoder state. If btd was not scheduled for more than
+  500 ms it continues from "now" instead of bursting the backlog (counted
+  as `late`). Packets that do not fit the ACL queue are dropped and
+  counted, never queued without bound.
+* **Why:** sinks play at their own rate from a jitter buffer; a source that
+  bursts or drifts overflows or starves it. Suspending idle streams is
+  what phones do and lets the headset save power.
+
+## D-2.2-10: Bluetooth audio input is deferred
+
+* **Choice:** no HFP/HSP, no SCO/eSCO links, no microphone path; the A2DP
+  sink role (Aurora receiving audio) is not implemented either.
+* **Why:** the roadmap defers audio input; the mixer has no capture side
+  yet (0.8 plays only).
+
+## D-2.2-11: a hardware clock for user space (clock id 5, no new system call)
+
+* **Choice:** `clock_gettime(CLOCK_MONOTONIC_RAW)` (Aurora clock id 5,
+  `AURORA_CLOCK_MONOTONIC_RAW`, newlib's value) returns `time_ns_fine()`:
+  the HPET main counter, or the TSC when it is invariant, in nanoseconds;
+  without an HPET it equals CLOCK_MONOTONIC. btd paces the A2DP stream by
+  it, and the mixer's null output too. CLOCK_MONOTONIC itself is unchanged
+  (PIT ticks, D-0.8-9). This extends the existing `SYS_CLOCK_GETTIME`; no
+  system call number is used (360-379 stay free).
+* **Why:** found by `make btaudio`: CLOCK_MONOTONIC counts PIT interrupts,
+  and in QEMU (TCG) on the loaded test host it ran 3-4 times slower than
+  real time (the menu bar's uptime showed 36 s after 145 s); a stream paced
+  by it delivered 4 s of audio in 13 s, starving the sink. With the HPET
+  clock the same test delivers 4.05 s of audio in 4.03 s. Real headsets
+  play at their own crystal's rate, so the source must follow real time.
+  Making CLOCK_MONOTONIC itself use the HPET would change every program's
+  timing at once; that belongs to a timekeeping change of its own (merge
+  note in HANDOFF.md).

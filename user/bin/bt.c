@@ -7,6 +7,8 @@
  *   bt pair ADDR | NAME        pair (shows the passkey to type on a keyboard)
  *   bt forget ADDR             remove a bond (and its keys)
  *   bt disconnect ADDR
+ *   bt connect ADDR            connect a paired headset (2.2; it also reconnects by itself)
+ *   bt audio                   the headset stream: codec settings, volume, packets, underruns (2.2)
  *   bt agent                   print pairing requests; answer passkey requests
  *   bt l2test ADDR [PSM LEN N] LE credit-based channel echo test
  *   bt wait PREFIX [SECONDS]   wait for an event line starting with PREFIX
@@ -146,6 +148,10 @@ static int pair_events(const char *l, void *ctx)
         printf("Pairing failed: %s\n", l + 12);
         p->result = 1;
         return 1;
+    } else if (!strcmp(kw, "audio-failed")) { /* 2.2: paired, but no stream could be set up */
+        printf("Paired, but the audio stream failed: %s\n", l + 13 + 18);
+        p->result = 1;
+        return 1;
     }
     return 0;
 }
@@ -282,7 +288,19 @@ int main(int argc, char **argv)
         return scan(argc > 2 ? atoi(argv[2]) : 10);
     if (!strcmp(cmd, "pair") && argc >= 3)
         return pair(argv[2], argc > 3 ? atoi(argv[3]) : 90);
-    if ((!strcmp(cmd, "forget") || !strcmp(cmd, "disconnect")) && argc == 3) {
+    if (!strcmp(cmd, "audio")) { /* 2.2 */
+        char out[2048];
+        if (bt_request("audio", out, sizeof out, 5000)) {
+            fprintf(stderr, "bt: the Bluetooth service (btd) is not running\n");
+            return 1;
+        }
+        fputs(out, stdout);
+        for (char *l = strtok(out, "\n"); l; l = strtok(NULL, "\n"))
+            if (strcmp(l, "end"))
+                aurora_test_event("BT_AUDIO %s", l); /* whole lines for the tests (the Terminal wraps them) */
+        return 0;
+    }
+    if ((!strcmp(cmd, "forget") || !strcmp(cmd, "disconnect") || !strcmp(cmd, "connect")) && argc == 3) {
         snprintf(req, sizeof req, "%s %s", cmd, argv[2]);
         return simple(req);
     }
@@ -319,7 +337,7 @@ int main(int argc, char **argv)
     }
     if (!strcmp(cmd, "checkperm"))
         return checkperm();
-    fprintf(stderr, "usage: bt status|power on|off|scan [s]|pair ADDR|NAME|forget ADDR|disconnect ADDR|agent|"
+    fprintf(stderr, "usage: bt status|power on|off|scan [s]|pair ADDR|NAME|forget ADDR|disconnect ADDR|connect ADDR|audio|agent|"
                     "l2test ADDR|wait PREFIX [s]|checkperm\n");
     return 2;
 }

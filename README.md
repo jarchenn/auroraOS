@@ -105,6 +105,23 @@ In QEMU's default GTK window, click inside it to give the guest the mouse.
 * **Settings**: theme, screen resolution, keyboard layout (US or
   US-International with dead keys: `'` then `e` gives é) and key repeat;
   About shows the running system.
+* **Bluetooth** (a USB Bluetooth adapter; Settings > Bluetooth or the `bt`
+  command): keyboards and mice (2.1) and **headphones and speakers** (2.2).
+  To pair headphones, put them in pairing mode (usually: hold the power or
+  Bluetooth button until a light blinks), then Settings > Bluetooth >
+  Scan, select them, Pair; or in the Terminal `bt pair "Name of the
+  headphones"`. No code is needed. From then on all sound goes to the
+  headphones while they are connected and back to the computer's speakers
+  when they are switched off or out of range; they reconnect by themselves
+  when they come back (`bt disconnect ADDR` keeps them off, `bt connect
+  ADDR` brings them back).
+* **Volume**: the headphones' own volume buttons change the system
+  volume, and the system volume changes theirs. Settings > Bluetooth shows
+  the sound output and has Quieter / Louder; in the Terminal `play -m 40`
+  sets the volume and `play -q` shows the output and volume. Play/pause
+  and next/previous on the headphones pause the sound and skip in `play`.
+  Only sound output works over Bluetooth: headset microphones are not
+  supported yet. (Tested only with a simulated adapter and headset.)
 * **Clipboard**: kept by the display server, so text copied in one app can
   be pasted after that app has quit.
 

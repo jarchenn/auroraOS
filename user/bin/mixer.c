@@ -1,20 +1,23 @@
-/* mixer: the user-space audio service (0.8h). Started by init when
- * /dev/audio exists; it is the device's only opener. Clients connect to
- * the local socket "system.audio" and send messages:
- *
- *   'P' + PCM      signed 16-bit LE stereo frames at 48 kHz (<= 16 KiB);
- *                  answered with 'A' once consumed (clients keep at most
- *                  MIX_WINDOW messages outstanding)
- *   'V' + uint8    this client's volume, 0-100 (default 100)
- *   'M' + uint8    master volume, 0-100 (default 100)
- *   'D'            answered with 'd' when everything this client sent has
- *                  been mixed and has played
- *   'S'            answered with 's' + struct aurora_audioinfo + mixer stats
+/* mixer: the user-space audio service (0.8h; outputs and routing 2.2).
+ * Started by init. Clients connect to the local socket "system.audio";
+ * the protocol is in audioproto.h.
  *
  * Mixing: per period of 1024 frames, each client's samples are scaled by
- * its volume and the master volume, summed in 32 bits and saturated to
- * 16 bits. With one client at 100/100 the output equals the input. When
- * no client has data, nothing is written and the device plays silence. */
+ * its volume and (without absolute volume) the system volume, summed in 32
+ * bits and saturated to 16 bits. With one client at 100 % the output equals
+ * the input. When no client has data, nothing is written.
+ *
+ * Outputs (2.2, D-2.2-1/2): a Bluetooth sink (btd, while a headset's A2DP
+ * stream is open) has priority; otherwise /dev/audio (the speakers, HDA)
+ * when present; otherwise nothing (audio is consumed at the real-time rate
+ * and dropped, so players still finish). When the headset connects the
+ * output switches to it at the next period; when it goes away the output
+ * falls back to the speakers. Frames in flight to a sink that disappears
+ * are lost (at most AUDIO_SINK_WINDOW, 171 ms).
+ *
+ * Volume: one system volume (master). With a sink that does AVRCP absolute
+ * volume the PCM is not scaled; the volume goes to the device instead
+ * ('m'), and the device's own volume changes come back ('v'). */
 #include <aurora.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -23,12 +26,15 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <time.h>
 #include <unistd.h>
+#include "audioproto.h"
 
-#define SOCKET_NAME "system.audio"
 #define MAX_CLIENTS 8
 #define PERIOD 1024 /* frames */
 #define QBYTES (64 * 1024)
+#define NULL_AHEAD 8192 /* frames the null output runs ahead of the clock */
+#define VOL_STEP 5
 
 struct client {
     int fd;
@@ -39,20 +45,36 @@ struct client {
     int nmsg;
     bool want_drain;
     bool mark_set;
-    uint64_t drain_mark; /* the device's `written` count when its data ended */
+    uint64_t drain_mark; /* the output's `written` count when this client's data ended */
+    bool sink;           /* 2.2: this is the output sink (btd) */
 };
 
+enum { OUT_NONE = 0, OUT_SPEAKERS, OUT_SINK };
+static const char *const out_names[] = { "none", "speakers", "bluetooth" };
+
 static struct client *clients[MAX_CLIENTS];
-static int master = 100;
+static int master = 100, muted_master = -1;
+static bool paused;
 static int dev = -1;
 static uint64_t written_total, periods, mixed_clients_max;
+/* 2.2: the sink */
+static int sink = -1; /* client slot */
+static struct audio_sink_hello sink_info;
+static uint64_t sink_sent, sink_acked; /* frames */
+static uint32_t sink_switches;
+/* the null output */
+static uint64_t null_t0_ms, null_written;
 
-static void drop(int i)
+static uint64_t now_ms(void) /* the null output's clock: the hardware counter (D-2.2-11) */
 {
-    close(clients[i]->fd);
-    free(clients[i]);
-    clients[i] = NULL;
+    struct timespec ts;
+    if (clock_gettime((clockid_t)AURORA_CLOCK_MONOTONIC_RAW, &ts) != 0)
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
 }
+
+static int output(void) { return sink >= 0 ? OUT_SINK : dev >= 0 ? OUT_SPEAKERS : OUT_NONE; }
+static bool sink_absvol(void) { return sink >= 0 && sink_info.absvol; }
 
 static void send_byte(struct client *c, char b, const void *extra, size_t n)
 {
@@ -63,6 +85,180 @@ static void send_byte(struct client *c, char b, const void *extra, size_t n)
     if (n)
         memcpy(msg + 1, extra, n);
     write(c->fd, msg, 1 + n);
+}
+
+/* The output's progress in bytes: written and played (for drains). */
+static void out_counters(uint64_t *written, uint64_t *played)
+{
+    int o = output();
+    if (o == OUT_SINK) {
+        *written = sink_sent * 4;
+        *played = sink_acked * 4;
+    } else if (o == OUT_SPEAKERS) {
+        struct aurora_audioinfo ai;
+        if (ioctl(dev, AURORA_AUDIO_GETINFO, &ai) == 0) {
+            *written = ai.written;
+            *played = ai.played;
+        } else {
+            *written = *played = 0;
+        }
+    } else {
+        uint64_t due = (now_ms() - null_t0_ms) * (AUDIO_RATE / 1000);
+        *written = null_written * 4;
+        *played = (due < null_written ? due : null_written) * 4;
+    }
+}
+
+static void reset_drain_marks(void)
+{
+    for (int i = 0; i < MAX_CLIENTS; i++)
+        if (clients[i])
+            clients[i]->mark_set = false;
+}
+
+static void set_output_event(const char *why)
+{
+    int o = output();
+    printf("mixer: output %s%s%s (%s)\n", out_names[o], o == OUT_SINK ? ": " : "", o == OUT_SINK ? sink_info.name : "",
+           why);
+    aurora_test_event("MIXER_OUTPUT out=%s why=%s name=%s", out_names[o], why, o == OUT_SINK ? sink_info.name : "-");
+    reset_drain_marks();
+}
+
+static void tell_sink_volume(void)
+{
+    if (sink >= 0) {
+        uint8_t v = (uint8_t)master;
+        send_byte(clients[sink], 'm', &v, 1);
+    }
+}
+
+static void set_master(int v, const char *from)
+{
+    v = v < 0 ? 0 : v > 100 ? 100 : v;
+    bool changed = v != master;
+    master = v;
+    if (changed || strcmp(from, "device"))
+        aurora_test_event("MIXER_VOLUME master=%d from=%s", master, from);
+    if (strcmp(from, "device")) /* the device already has it */
+        tell_sink_volume();
+}
+
+static void drop(int i)
+{
+    if (i == sink) {
+        sink = -1;
+        set_output_event("the Bluetooth sink went away");
+    }
+    close(clients[i]->fd);
+    free(clients[i]);
+    clients[i] = NULL;
+}
+
+static void media_key(int op, const char *from)
+{
+    aurora_test_event("MIXER_KEY op=%#x from=%s", op, from);
+    switch (op) {
+    case AUDIO_KEY_PLAY:
+        paused = false;
+        break;
+    case AUDIO_KEY_PAUSE:
+    case AUDIO_KEY_STOP:
+        paused = true;
+        break;
+    case AUDIO_KEY_PLAYPAUSE:
+        paused = !paused;
+        break;
+    case AUDIO_KEY_VOLUP:
+        set_master(master + VOL_STEP, "key");
+        return;
+    case AUDIO_KEY_VOLDOWN:
+        set_master(master - VOL_STEP, "key");
+        return;
+    case AUDIO_KEY_MUTE:
+        if (muted_master >= 0) {
+            set_master(muted_master, "key");
+            muted_master = -1;
+        } else {
+            muted_master = master;
+            set_master(0, "key");
+        }
+        return;
+    default:
+        break;
+    }
+    if (op == AUDIO_KEY_PLAY || op == AUDIO_KEY_PAUSE || op == AUDIO_KEY_STOP || op == AUDIO_KEY_PLAYPAUSE)
+        aurora_test_event("MIXER_PAUSED paused=%d", paused);
+    uint8_t b = (uint8_t)op;
+    for (int i = 0; i < MAX_CLIENTS; i++) /* players act on next/previous (and may show play/pause) */
+        if (clients[i] && !clients[i]->sink)
+            send_byte(clients[i], 'k', &b, 1);
+}
+
+static void query(struct client *c)
+{
+    char line[200];
+    int o = output();
+    snprintf(line, sizeof line,
+             "output=%s name=%s master=%d absvol=%d paused=%d sink_sent=%llu sink_acked=%llu switches=%u",
+             out_names[o], o == OUT_SINK ? sink_info.name : o == OUT_SPEAKERS ? "Speakers" : "-", master,
+             sink_absvol(), paused, (unsigned long long)sink_sent, (unsigned long long)sink_acked,
+             (unsigned)sink_switches);
+    for (char *p = line; *p; p++)
+        if (*p == '\n')
+            *p = ' ';
+    send_byte(c, 'q', line, strlen(line));
+}
+
+static void sink_message(int i, const uint8_t *buf, ssize_t n)
+{
+    struct client *c = clients[i];
+    switch (buf[0]) {
+    case 'O': {
+        if (n < 1 + (ssize_t)sizeof sink_info)
+            return;
+        if (sink >= 0 && sink != i)
+            clients[sink]->sink = false; /* a new sink replaces the old one */
+        memcpy(&sink_info, buf + 1, sizeof sink_info);
+        sink_info.name[sizeof sink_info.name - 1] = 0;
+        sink_info.addr[sizeof sink_info.addr - 1] = 0;
+        c->sink = true;
+        sink = i;
+        sink_sent = sink_acked = 0;
+        sink_switches++;
+        uint8_t v = (uint8_t)master;
+        send_byte(c, 'o', &v, 1);
+        set_output_event("a Bluetooth sink connected");
+        return;
+    }
+    case 'a':
+        if (n >= 9 && i == sink) {
+            uint64_t a;
+            memcpy(&a, buf + 1, 8);
+            if (a > sink_acked && a <= sink_sent)
+                sink_acked = a;
+        }
+        return;
+    case 'F':
+        if (n >= 2 && i == sink) {
+            sink_info.absvol = buf[1] != 0;
+            aurora_test_event("MIXER_ABSVOL absvol=%d", sink_info.absvol);
+        }
+        return;
+    case 'v':
+        if (n >= 2 && i == sink)
+            set_master(buf[1], "device");
+        return;
+    case 'X':
+        if (i == sink) {
+            sink = -1;
+            c->sink = false;
+            set_output_event("the Bluetooth sink closed its stream");
+        }
+        return;
+    default:
+        return;
+    }
 }
 
 static void handle(int i)
@@ -99,15 +295,23 @@ static void handle(int i)
         break;
     case 'M':
         if (n >= 2)
-            master = buf[1] > 100 ? 100 : buf[1];
+            set_master(buf[1], "client");
         break;
     case 'D':
         c->want_drain = true;
         break;
+    case 'K':
+        if (n >= 2)
+            media_key(buf[1], c->sink ? "device" : "client");
+        break;
+    case 'Q':
+        query(c);
+        break;
     case 'S': {
         struct aurora_audioinfo ai;
         memset(&ai, 0, sizeof ai);
-        ioctl(dev, AURORA_AUDIO_GETINFO, &ai);
+        if (dev >= 0)
+            ioctl(dev, AURORA_AUDIO_GETINFO, &ai);
         uint8_t out[sizeof ai + 24];
         memcpy(out, &ai, sizeof ai);
         memcpy(out + sizeof ai, &written_total, 8);
@@ -117,6 +321,7 @@ static void handle(int i)
         break;
     }
     default:
+        sink_message(i, buf, n);
         break;
     }
 }
@@ -138,23 +343,51 @@ static void consume(struct client *c, size_t bytes)
     }
 }
 
-static void mix_period(void)
+/* Frames the current output can take now without blocking. */
+static size_t out_room(void)
+{
+    int o = output();
+    if (o == OUT_SINK) {
+        uint64_t inflight = sink_sent - sink_acked;
+        return inflight >= AUDIO_SINK_WINDOW ? 0 : (size_t)(AUDIO_SINK_WINDOW - inflight);
+    }
+    if (o == OUT_NONE) {
+        uint64_t due = (now_ms() - null_t0_ms) * (AUDIO_RATE / 1000) + NULL_AHEAD;
+        return null_written >= due ? 0 : (size_t)(due - null_written);
+    }
+    return PERIOD; /* /dev/audio: the write blocks while the device buffer is full (poll says when) */
+}
+
+static bool any_data(void)
+{
+    for (int i = 0; i < MAX_CLIENTS; i++)
+        if (clients[i] && !clients[i]->sink && clients[i]->len > 0)
+            return true;
+    return false;
+}
+
+static bool mix_period(void)
 {
     static int32_t acc[PERIOD * 2];
     static int16_t out[PERIOD * 2];
+    if (paused)
+        return false;
     size_t frames = 0;
     for (int i = 0; i < MAX_CLIENTS; i++)
-        if (clients[i] && clients[i]->len / 4 > frames)
+        if (clients[i] && !clients[i]->sink && clients[i]->len / 4 > frames)
             frames = clients[i]->len / 4;
     if (frames > PERIOD)
         frames = PERIOD;
+    size_t room = out_room();
+    if (frames > room)
+        frames = room;
     if (!frames)
-        return;
+        return false;
     memset(acc, 0, frames * 8);
     uint64_t users = 0;
     for (int i = 0; i < MAX_CLIENTS; i++) {
         struct client *c = clients[i];
-        if (!c || !c->len)
+        if (!c || c->sink || !c->len)
             continue;
         users++;
         size_t have = c->len / 4 < frames ? c->len / 4 : frames;
@@ -167,38 +400,52 @@ static void mix_period(void)
     }
     if (users > mixed_clients_max)
         mixed_clients_max = users;
+    int m = sink_absvol() ? 100 : master; /* absolute volume: the device scales */
     for (size_t f = 0; f < frames * 2; f++) {
-        int32_t v = master == 100 ? acc[f] : acc[f] * master / 100;
+        int32_t v = m == 100 ? acc[f] : acc[f] * m / 100;
         out[f] = (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
     }
-    ssize_t w = write(dev, out, frames * 4);
-    if (w > 0)
-        written_total += (uint64_t)w;
+    int o = output();
+    if (o == OUT_SINK) {
+        static uint8_t msg[1 + PERIOD * 4];
+        msg[0] = 'p';
+        memcpy(msg + 1, out, frames * 4);
+        if (write(clients[sink]->fd, msg, 1 + frames * 4) == (ssize_t)(1 + frames * 4)) {
+            sink_sent += frames;
+            written_total += frames * 4;
+        }
+    } else if (o == OUT_SPEAKERS) {
+        ssize_t w = write(dev, out, frames * 4);
+        if (w > 0)
+            written_total += (uint64_t)w;
+    } else {
+        null_written += frames;
+        written_total += frames * 4;
+    }
     periods++;
+    uint64_t wr, pl;
+    out_counters(&wr, &pl);
     for (int i = 0; i < MAX_CLIENTS; i++)
         if (clients[i] && clients[i]->want_drain && !clients[i]->len && !clients[i]->mark_set) {
-            struct aurora_audioinfo ai;
-            if (ioctl(dev, AURORA_AUDIO_GETINFO, &ai) == 0) {
-                clients[i]->drain_mark = ai.written;
-                clients[i]->mark_set = true;
-            }
+            clients[i]->drain_mark = wr;
+            clients[i]->mark_set = true;
         }
+    return true;
 }
 
 static void check_drains(void)
 {
-    struct aurora_audioinfo ai;
-    if (ioctl(dev, AURORA_AUDIO_GETINFO, &ai) < 0)
-        return;
+    uint64_t wr, pl;
+    out_counters(&wr, &pl);
     for (int i = 0; i < MAX_CLIENTS; i++) {
         struct client *c = clients[i];
         if (!c || !c->want_drain || c->len)
             continue;
         if (!c->mark_set) {
-            c->drain_mark = ai.written;
+            c->drain_mark = wr;
             c->mark_set = true;
         }
-        if (ai.played >= c->drain_mark) {
+        if (pl >= c->drain_mark) {
             send_byte(c, 'd', NULL, 0);
             c->want_drain = false;
             c->mark_set = false;
@@ -208,43 +455,55 @@ static void check_drains(void)
 
 int main(void)
 {
+    setvbuf(stdout, NULL, _IOLBF, 0);
     dev = open("/dev/audio", O_WRONLY);
-    if (dev < 0) {
-        printf("mixer: /dev/audio: %s\n", strerror(errno));
-        return 1;
-    }
     struct aurora_audioinfo ai;
-    ioctl(dev, AURORA_AUDIO_GETINFO, &ai);
-    int lfd = aurora_local_listen(SOCKET_NAME, 8, O_CLOEXEC | O_NONBLOCK);
+    memset(&ai, 0, sizeof ai);
+    if (dev >= 0)
+        ioctl(dev, AURORA_AUDIO_GETINFO, &ai);
+    int lfd = aurora_local_listen(AUDIO_SOCKET, 8, O_CLOEXEC | O_NONBLOCK);
     if (lfd < 0) {
-        printf("mixer: cannot listen on %s: %s\n", SOCKET_NAME, strerror(errno));
+        printf("mixer: cannot listen on %s: %s\n", AUDIO_SOCKET, strerror(errno));
         return 1;
     }
-    printf("mixer: %u Hz %u-bit %u channels on codec %s, %u-byte device buffer; listening on %s\n", ai.rate, ai.bits,
-           ai.channels, ai.codec, ai.buffer_bytes, SOCKET_NAME);
-    aurora_test_event("MIXER_READY rate=%u codec=%s", ai.rate, ai.codec);
+    null_t0_ms = now_ms();
+    if (dev >= 0)
+        printf("mixer: %u Hz %u-bit %u channels on codec %s, %u-byte device buffer; listening on %s\n", ai.rate,
+               ai.bits, ai.channels, ai.codec, ai.buffer_bytes, AUDIO_SOCKET);
+    else
+        printf("mixer: no /dev/audio (%s); waiting for a Bluetooth output; listening on %s\n", strerror(errno),
+               AUDIO_SOCKET);
+    aurora_test_event("MIXER_READY rate=%u codec=%s", dev >= 0 ? ai.rate : AUDIO_RATE, dev >= 0 ? ai.codec : "none");
+    int last_out = -1;
     for (;;) {
         struct pollfd pf[MAX_CLIENTS + 2];
         int map[MAX_CLIENTS + 2], n = 0;
-        bool have_data = false, draining = false;
+        bool have_data = any_data() && !paused, draining = false;
         pf[n].fd = lfd;
         pf[n].events = POLLIN;
         map[n++] = -1;
         for (int i = 0; i < MAX_CLIENTS; i++) {
             if (!clients[i])
                 continue;
-            have_data |= clients[i]->len > 0;
             draining |= clients[i]->want_drain;
             pf[n].fd = clients[i]->fd;
             pf[n].events = POLLIN;
             map[n++] = i;
         }
-        if (have_data) {
+        int o = output();
+        if (o != last_out && o == OUT_NONE && last_out >= 0) {
+            null_t0_ms = now_ms(); /* the null clock restarts from here */
+            null_written = 0;
+        }
+        last_out = o;
+        if (have_data && o == OUT_SPEAKERS) {
             pf[n].fd = dev;
             pf[n].events = POLLOUT;
             map[n++] = -2;
         }
-        poll(pf, (nfds_t)n, draining ? 20 : (have_data ? 50 : 1000));
+        /* the sink and the null output have no descriptor to wait on for room: poll briefly */
+        int timeout = draining ? 20 : have_data ? (o == OUT_SPEAKERS ? 50 : 10) : 1000;
+        poll(pf, (nfds_t)n, timeout);
         for (int k = 0; k < n; k++) {
             if (!pf[k].revents)
                 continue;
@@ -274,15 +533,10 @@ int main(void)
                     handle(map[k]);
             }
         }
-        /* Mix while the device has room (writes block when it is full). */
-        for (int rounds = 0; rounds < 4; rounds++) {
-            bool any = false;
-            for (int i = 0; i < MAX_CLIENTS; i++)
-                any |= clients[i] && clients[i]->len > 0;
-            if (!any)
+        /* Mix while the output has room (writes to /dev/audio block when it is full). */
+        for (int rounds = 0; rounds < 4; rounds++)
+            if (!any_data() || !mix_period())
                 break;
-            mix_period();
-        }
         check_drains();
     }
 }

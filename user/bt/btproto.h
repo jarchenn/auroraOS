@@ -6,6 +6,12 @@
  *   pair ADDR, forget ADDR, disconnect ADDR
  *   passkey ADDR NNNNNN, confirm ADDR yes|no      (agent replies)
  *   l2test ADDR PSM LEN COUNT                     (LE credit-based channel test)
+ *   connect ADDR                -> page a paired headset (2.2)
+ *   audio                       -> "audio ..." and "audio-out ..." lines, then "end" (2.2)
+ * 2.2 events: "connected ADDR audio br", "audio-started|audio-suspended|
+ * audio-gone ADDR", "audio-failed ADDR WHY", "volume ADDR N" (0-100, from
+ * the device), "absvol ADDR 0|1", "key ADDR play|pause|stop|next|previous|
+ * volume-up|volume-down|mute|other". "status" ends with one "audio ..." line.
  * Replies: "ok", "pending" or "error <reason>". Events: "state on ADDR",
  * "state off", "discovery on|off", "device ADDR le|br KIND RSSI NAME",
  * "pairing ADDR", "passkey ADDR NNNNNN", "passkey-request ADDR",

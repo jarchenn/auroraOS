@@ -34,6 +34,7 @@ struct fx {
     int saves;
     uint32_t rnd;
     int resets;
+    int audio_ev[64], audio_arg[64], naudio; /* 2.2 */
     bool quiet;
     /* vendor control replies (MediaTek tests) */
     int (*vendor)(struct fx *f, uint8_t reqtype, uint8_t req, uint16_t value, uint16_t index, uint8_t *data,
@@ -108,6 +109,18 @@ static bool fx_save(void *ctx, const struct bt_bond *b, int n)
     f->saves++;
     return true;
 }
+/* 2.2: audio events from the host */
+static void fx_audio(void *ctx, int ev, int arg, const char *addr, const char *name)
+{
+    struct fx *f = ctx;
+    (void)addr;
+    (void)name;
+    if (f->naudio < 64) {
+        f->audio_ev[f->naudio] = ev;
+        f->audio_arg[f->naudio++] = arg;
+    }
+}
+
 static int fx_reset(void *ctx)
 {
     ((struct fx *)ctx)->resets++;
@@ -121,7 +134,7 @@ static void fx_init(struct fx *f, uint16_t vid, uint16_t pid)
     f->rnd = 12345;
     f->now = 1000;
     struct bt_platform pf = { f, fx_control, fx_bulk, fx_now, fx_sleep, fx_random, fx_input, fx_log,
-                              fx_notify, fx_save, NULL, fx_reset };
+                              fx_notify, fx_save, NULL, fx_reset, fx_audio };
     bt_host_init(&f->h, &pf, vid, pid);
 }
 

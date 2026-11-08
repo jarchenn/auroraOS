@@ -23,6 +23,7 @@ compiler supports them (llvm-mingw on Windows does).
 | net | 122 | IPv4/UDP/TCP/ICMP checksums and parsing, truncated and bad-length packets, DNS query building and answer parsing (compression, loops, CNAME, NXDOMAIN), DHCP options |
 | pfs | 61 | format/mount/commit, a simulated power loss after every block write of a commit, torn superblocks, corrupt catalogs, refusing foreign disks, space limits |
 | vfs_disk | 89 | the VFS on PFS: create/write/remove/rename persisted across remount, busy and non-empty errors |
+| btaudio (2.2) | 34552 | SBC encoder against the Python reference (4 configurations, byte for byte), frame lengths, CRC, 2000 random bit allocations, volume mapping; AVDTP as initiator and acceptor; AVRCP volume and buttons; SDP server and sink records (section 14) |
 
 Final run: **10/10 suites, 7297 checks, 0 failures** (ASan+UBSan on).
 
@@ -309,6 +310,54 @@ written by `tools/fuzz/bt_seeds.py`). Results: `build/test-results/bt.json`,
 the guests' serial logs and the simulator logs under
 `build/test-results/bt*/`.
 
+## 14. Bluetooth audio (2.2): `make btaudio`, `make btaudio-long`
+
+`tools/btaudio_test.py` boots the test image with the simulated adapter
+(`tools/btsim.py`, as in section 13) and QEMU's `intel-hda` + `hda-duplex`
+recorded to a wav file (the "speakers"); PS/2 stays on and the Terminal is
+driven with QMP key events. Behind the simulated controller sits
+`ClassicAudioSink` ("Aurora Sim Speaker"): a classic A2DP sink (AVDTP
+acceptor, one SBC endpoint: 44.1/48 kHz, every mode, bitpool 2..53, media
+MTU 895), an AVRCP target with absolute volume and controller for its
+buttons, NoInputNoOutput (Just Works). It checks every AVDTP command
+against its state and every media packet (RTP version/type, consecutive
+sequence numbers, timestamps advancing by the frames sent, SBC sync and
+header of every frame, whole frames, size within the MTU) and records each
+packet's arrival time; it also queries Aurora's SDP server for the AVRCP
+controller record, as real sinks do. **Simulator results, not radio
+hardware.**
+
+**Bit-exact criterion.** For every stream the sink receives (START to
+SUSPEND), the SBC frames are byte-identical to the reference encode of the
+source (`tools/sbc_ref.py`, D-2.2-3, the source zero-padded to the number
+of frames received), and the PCM the reference decoder (written from the
+specification, independent of both encoders) produces from the received
+frames equals, sample for sample, the PCM it produces from the reference
+frames. A decoded-versus-source SNR above 30 dB is required as well (a
+consistent but wrong encoder would fail it).
+
+| Scenario | What it checks |
+|---|---|
+| sbc-reference | the reference itself: encode + decode of the 0.8 test sound at 64 dB SNR; a flipped scale-factor bit fails the CRC |
+| pair-and-switch | `play -q` says `output=speakers`; `bt pair "Aurora Sim Speaker"` in the Terminal: inquiry (class audio/video), SSP Just Works, SDP (A2DP sink, AVRCP target), AVDTP discover/get-capabilities/set-configuration/open, media channel, AVRCP registration; the mixer switches to the headset by itself; the sink found Aurora's AVRCP controller record |
+| wav-bit-exact | `play test.wav` (48000 frames): the received stream passes the bit-exact criterion; silence for 3 s, then SUSPEND |
+| volume-both-ways | the device's knob (CHANGED 32/127) sets the system volume to 25 %; `play -m 70` sends SetAbsoluteVolume 89/127; a second knob turn works (re-registration); the device's volume-down button (PASS THROUGH) lowers the system volume by 5 and the device is told |
+| media-keys | during `play -t 14 long.wav test.wav`: next skips to the second file, previous restarts it, pause holds the player (2.5 s), play resumes; each key seen by the mixer and the player |
+| settings-shows-output | Settings > Bluetooth lists the speaker as connected headphones and shows "Sound output: Aurora Sim Speaker (Bluetooth)"; screenshot |
+| fallback-on-drop | the speaker leaves radio range mid-playback (supervision timeout): the mixer falls back to the HDA speakers and the playback continues there (non-silent samples in QEMU's capture) |
+| reconnect-after-drop | the speaker returns: btd pages it, link key, encryption, AVDTP, AVRCP again; the mixer switches back; audio reaches the sink |
+| user-disconnect | `bt disconnect`: no reconnection for 12 s; `bt connect` reconnects and the output switches back |
+| long-playback | (`make btaudio-long`, `--long SECONDS`) one continuous `play -t SECONDS long.wav`: one stream, no gap over 100 ms between consecutive media packets as the simulator received them (host clock), every frame's CRC valid |
+
+Host suite (part of `make test`): `btaudio` (SBC frame lengths and CRC,
+the encoder against fnv1a-64 hashes and frame bytes from `sbc_ref.py` for
+four configurations, 2000 random bit allocations, the volume mapping,
+AVDTP as initiator and as acceptor with rejections and timeouts, AVRCP
+absolute volume and buttons, the SDP server with continuation, the sink
+record walk). Fuzz targets: `btavdtp`, `btavrcp`, `btsdpsrv`. Results:
+`build/test-results/btaudio.json` (`btaudio-long.json`), serial log and
+simulator log under `build/test-results/btaudio*/`.
+
 ## Manual checks
 
 | Check | Procedure | Observed |
@@ -320,7 +369,7 @@ the guests' serial logs and the simulator logs under
 ## Not covered
 
 Linux/Docker builds (not executed), real hardware (0.8: every driver ran
-only on QEMU models; 2.1: Bluetooth only against the simulator), an actual overflow of an IST stack (its guard page is
+only on QEMU models; 2.1 and 2.2: Bluetooth only against the simulator, no real headphones), an actual overflow of an IST stack (its guard page is
 checked structurally and by a probing read; a task-stack overflow into its
 guard page is a 0.9 self-test), and the right mouse button (not used by any
 app).

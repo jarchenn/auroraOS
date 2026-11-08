@@ -117,11 +117,12 @@ int main(void)
     sigprocmask(SIG_BLOCK, &block, &none);
     sigdelset(&none, SIGCHLD);
 
-    /* 0.8: optional services. The audio mixer runs when there is an audio
-     * device; a boot script given to the bootloader as the module
-     * "autorun" (/dev/boot/autorun, test images) runs under sh. */
-    if (access("/dev/audio", F_OK) == 0)
-        start_program("/system/bin/mixer", NULL);
+    /* 0.8: optional services. The audio mixer (2.2: always, since a
+     * Bluetooth headset can be the output of a machine without an audio
+     * device; adapters are hot-plugged); a boot script given to the
+     * bootloader as the module "autorun" (/dev/boot/autorun, test images)
+     * runs under sh. */
+    start_program("/system/bin/mixer", NULL);
     if (access("/dev/boot/autorun", F_OK) == 0)
         start_program("/system/bin/sh", "/dev/boot/autorun");
 

@@ -1,6 +1,6 @@
 /* 2.1: fuzz targets for every Bluetooth parser of over-the-air (or
  * controller) data, in the real host stack (user/bt) on the fake controller
- * of the host tests (tests/host/bt_fixture.h). One file, six targets,
+ * of the host tests (tests/host/bt_fixture.h). One file, nine targets,
  * selected by BT_TARGET:
  *   1 bthci   - transport records: events and ACL, any split, any order
  *   2 btl2cap - L2CAP frames on an LE and a BR/EDR link (signalling, CoC, data)
@@ -8,6 +8,9 @@
  *   4 btsmp   - SMP PDUs at every stage of an LE pairing we started
  *   5 btsdp   - SDP responses (data elements, continuation) and the HID record walk
  *   6 bthid   - HID report descriptors and reports through hidmap (0.8e parser)
+ *   7 btavdtp  - (2.2) AVDTP signalling in both roles, capability parsing, the media path
+ *   8 btavrcp  - (2.2) AVCTP/AVRCP commands and responses, absolute volume
+ *   9 btsdpsrv - (2.2) SDP server requests and the A2DP/AVRCP record walk
  * Each input starts from a fresh, powered-on host (no state leaks between
  * runs). */
 #include <stdint.h>
@@ -56,6 +59,51 @@ static struct bt_conn *br_link(void)
     uint8_t enc[6] = { 0x08, 4, 0, 0x41, 0x00, 1 };
     fx_event(&F, enc, 6);
     return host_conn(&F.h, 0x41);
+}
+
+/* 2.2: a bonded classic audio device on an encrypted link */
+static struct bt_conn *audio_link(void)
+{
+    bt_addr_t a = { { 0x01, 0xBB, 0xAA, 0x20, 0x1F, 0x00 } };
+    struct bt_bond b;
+    memset(&b, 0, sizeof b);
+    b.valid = b.br = true;
+    b.addr = a;
+    b.addr_type = BT_ADDR_BREDR;
+    b.kind = BT_KIND_AUDIO;
+    memset(b.linkkey, 0x33, 16);
+    bt_host_set_bonds(&F.h, &b, 1);
+    F.h.autoc[0].want = false;
+    uint8_t req[12] = { 0x04, 10 };
+    memcpy(req + 2, a.b, 6);
+    req[9] = 0x04;
+    req[11] = 1;
+    fx_event(&F, req, 12);
+    fx_answer_all(&F, &fx_cmd_from);
+    uint8_t cc[13] = { 0x03, 11, 0, 0x42, 0x00 };
+    memcpy(cc + 5, a.b, 6);
+    cc[11] = 1;
+    fx_event(&F, cc, 13);
+    fx_answer_all(&F, &fx_cmd_from);
+    uint8_t ac[5] = { 0x06, 3, 0, 0x42, 0 };
+    fx_event(&F, ac, 5);
+    fx_answer_all(&F, &fx_cmd_from);
+    uint8_t enc[6] = { 0x08, 4, 0, 0x42, 0x00, 1 };
+    fx_event(&F, enc, 6);
+    return host_conn(&F.h, 0x42);
+}
+
+/* An open L2CAP channel made by hand (the fuzzers skip the signalling). */
+static struct bt_chan *fake_chan(struct bt_conn *c, int slot, uint16_t psm, uint16_t cid, uint16_t mtu)
+{
+    struct bt_chan *ch = &c->chans[slot];
+    memset(ch, 0, sizeof *ch);
+    ch->used = true;
+    ch->psm = psm;
+    ch->lcid = ch->rcid = cid;
+    ch->rmtu = ch->lmtu = mtu;
+    ch->state = 3;
+    return ch;
 }
 
 static void drain(void)
@@ -188,6 +236,85 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         (void)hidmap_release_all(hd, ev, 24);
     }
     free(hd);
+#elif BT_TARGET == 7
+    /* AVDTP signalling (both roles), the capability parsers, the media path */
+    uint8_t ie[4];
+    struct sbc_cfg cfg;
+    if (a2dp_find_sbc(data, size, ie) == 0)
+        (void)a2dp_choose(ie, &cfg, ie);
+    struct bt_conn *c = audio_link();
+    if (c) {
+        c->audio = true;
+        drain();
+        struct bt_chan *sig = fake_chan(c, 0, PSM_AVDTP, 0x50, 672);
+        a2dp_chan_open(&F.h, c, sig); /* the sink opened signalling */
+        size_t off = 0;
+        while (off + 2 <= size && c->used) { /* [selector][len] then the signalling packet */
+            uint8_t sel = data[off], n = data[off + 1] % 64;
+            off += 2;
+            if (n > size - off)
+                n = (uint8_t)(size - off);
+            uint8_t pdu[64];
+            memcpy(pdu, data + off, n);
+            off += n;
+            if ((sel & 3) == 1)
+                a2dp_connect(&F.h, c); /* we take the lead (DISCOVER) */
+            if ((sel & 4) && n && c->a2dp.wait_sig) { /* answer what we are waiting for */
+                pdu[0] = (uint8_t)(c->a2dp.wait_label << 4 | (pdu[0] & 0x0F));
+                if (n >= 2)
+                    pdu[1] = c->a2dp.wait_sig;
+            }
+            if ((sel & 8) && !c->a2dp.media_lcid && !l2cap_chan_lcid(c, 0x51) && c->a2dp.sig_lcid)
+                a2dp_chan_open(&F.h, c, fake_chan(c, 1, PSM_AVDTP, 0x51, (uint16_t)(100 + sel * 3)));
+            if (sel & 0x10)
+                bt_host_audio_start(&F.h);
+            if (sel & 0x20)
+                bt_host_audio_suspend(&F.h);
+            if (sel & 0x40) {
+                static uint8_t frames[15 * 119];
+                int fpp = bt_host_audio_frames_per_packet(&F.h);
+                (void)bt_host_audio_send(&F.h, frames, fpp ? fpp : 1, 119, 128);
+            }
+            if (c->a2dp.sig_lcid)
+                a2dp_sig(&F.h, c, pdu, n);
+            drain();
+            F.now += (sel & 0x80) ? 3000 : 50;
+            bt_host_tick(&F.h);
+        }
+    }
+#elif BT_TARGET == 8
+    /* AVRCP: commands and responses from the device, our volume changes */
+    struct bt_conn *c = audio_link();
+    if (c) {
+        c->audio = true;
+        drain();
+        struct bt_chan *ch = fake_chan(c, 0, PSM_AVCTP, 0x52, 672);
+        avrcp_chan_open(&F.h, c, ch);
+        size_t off = 0;
+        while (off + 2 <= size && c->used) {
+            uint8_t sel = data[off], n = data[off + 1] % 64;
+            off += 2;
+            if (n > size - off)
+                n = (uint8_t)(size - off);
+            uint8_t pdu[64];
+            memcpy(pdu, data + off, n);
+            off += n;
+            if ((sel & 1) && n) /* a response to our registration or volume command */
+                pdu[0] = (uint8_t)(((sel & 2) ? c->avrcp.set_label : c->avrcp.reg_label) << 4 | (pdu[0] & 0x0F));
+            if (sel & 4)
+                (void)avrcp_set_volume(&F.h, c, sel >> 1);
+            avrcp_data(&F.h, c, ch, pdu, n);
+            drain();
+            F.now += 20;
+        }
+    }
+#elif BT_TARGET == 9
+    /* the SDP server's request parser and the sink-record walker */
+    uint8_t out[700];
+    uint16_t max = size >= 2 ? (uint16_t)(data[0] | data[1] << 8) : 48;
+    (void)sdp_server_respond(data, size, max, out, sizeof out);
+    struct bt_sdp_audio info;
+    (void)sdp_audio_info(data, size, &info);
 #endif
     return 0;
 }

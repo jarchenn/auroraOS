@@ -146,7 +146,7 @@ bool bt_bond_parse_line(const char *line, struct bt_bond *b)
     if (!num(line, "type", 0x10, &x) || (x > 1 && x != BT_ADDR_BREDR))
         return false;
     b->addr_type = (uint8_t)x;
-    if (!num(line, "kind", 3, &x))
+    if (!num(line, "kind", 4, &x)) /* 4 = audio (2.2) */
         return false;
     b->kind = (uint8_t)x;
     if (field(line, "name", v, sizeof v) && strcmp(v, "-")) {
