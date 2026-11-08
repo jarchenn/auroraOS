@@ -14,7 +14,7 @@ first-run failure), `HANDOFF.md` ("Known gaps and next steps" 1-20),
 * **post-1.0**: a missing feature or an improvement; it does not affect what
   1.0 claims. Listed in `docs/roadmap-next.md` / HANDOFF next steps.
 
-Counts: **13 must-fix** (12 fixed, 1 decided: T-3), **27 known issues**,
+Counts: **14 must-fix** (13 fixed, 1 decided: T-3), **27 known issues**,
 **29 post-1.0**. "Not run (no hardware)" items are known issues by
 definition: nothing in 1.0 is claimed for real hardware.
 
@@ -35,6 +35,7 @@ definition: nothing in 1.0 is claimed for real hardware.
 | T-11 | The 30-minute stress and the soak had not been run since 0.7 | STATUS summary | soak rebuilt (`tools/soak_test.py`, `make soak-long`), run for the hours reported in STATUS "1.0" | STATUS "1.0" |
 | T-12 | The test harness re-read the whole serial log on every poll (quadratic in a long run; a multi-hour soak could not run) | 1.0h | incremental reads (`qemu_harness.Guest.serial`) | the soak runs |
 | T-13 | Release version and notes: the tree still called itself 0.9.0 | 1.0h | `1.0.0-rc1`, CHANGELOG section | `make release`, `make release-test` |
+| T-14 | `make power` at -smp 4 fails 5/7 or 6/7 on the integrated tree: in an S3 cycle "aps=3 parked=2" (an AP not parked when S3 began). The 1.4 S3 x100 test passed at -smp 4 before the merges | 1.0-rc1 matrix (power `s3-100-cycles-devices` at -smp 4, cycle 77); reported independently on d1b4b0b | **Fixed after rc1** (da8372c, D-1.0-29): `smp_park_aps` waited for each AP to clear `park_request`, which the AP does *before* its `WBINVD`; it sets `parked` after. The race is in the 1.4 code since d9e7040; the merged tree's timing (slower WBINVD and boot work under the 0.9 test build) made it visible. The BSP now waits for `parked` itself | power at -smp 4 on the fixed kernel, STATUS "1.0" |
 
 ## Known issues (in KNOWN-ISSUES.md)
 

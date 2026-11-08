@@ -718,6 +718,23 @@ the old one.
 * **Why:** the release notes, `uname` and the installer's boot menu name
   the candidate, so a report can be matched to a build.
 
+## D-1.0-29: S3 waits until every AP has parked
+
+* **Finding:** power `s3-100-cycles-devices` at -smp 4 failed on the
+  integrated tree (cycle 77 of the 1.0-rc1 matrix: `entering S3 (2 AP(s)
+  parked)` with three APs, `@@SUSPEND_RESUMED aps=3 parked=2`).
+  `smp_park_self` clears `park_request`, flushes the caches with `WBINVD`
+  and only then sets `parked`; `smp_park_aps` returned as soon as every
+  request was cleared, so the BSP could program the sleep registers while
+  an AP was still flushing. QEMU restarted all three APs at resume, so the
+  only symptom was the count; on a real machine the AP's dirty cache lines
+  could have been lost. The race exists since 1.4 (d9e7040); the merged
+  tree's timing exposed it.
+* **Choice:** `smp_park_aps` remembers which APs it asked and waits (same
+  2 s limit) until each has set `parked` (acquire load).
+* **Why:** `parked` is the AP's last store before halting with interrupts
+  off, so it is the only signal that the AP is done.
+
 <!-- 1.0e/1.0f decisions (D-1.0-50 and up; D-1.0-1 and up belong to the
      1.0d/1.0g work on another branch). -->
 
