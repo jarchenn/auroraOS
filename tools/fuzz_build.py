@@ -39,7 +39,9 @@ TARGETS = {
                            "kernel/lib/string.c", "kernel/lib/crc32.c", "kernel/lib/format.c",
                            "tools/fuzz/harness/net_stubs.c"], ["-DAURORA_FUZZ=1"]),
     "font": ("fuzz_font.c", ["kernel/graphics/font_check.c"], []),
-    "usbhid": ("fuzz_usbhid.c", ["kernel/lib/usbhid.c", "kernel/lib/string.c"], []),
+    # 0.8 parsers, added when 0.8 and 0.9 were merged (every parser of
+    # untrusted input has a fuzz target from 0.9 on).
+    "hid": ("fuzz_hid.c", ["kernel/drivers/hid_parse.c", "kernel/lib/string.c"], []),
 }
 
 BASE = ["-g", "-O1", "-std=c11", "-DAURORA_HOST=1", "-DAURORA_FUZZ=1",

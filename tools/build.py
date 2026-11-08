@@ -119,7 +119,6 @@ HOST_TEST_SOURCES = [
     "kernel/fs/fat32.c",
     "kernel/drivers/hid_parse.c",
     "kernel/graphics/font_check.c", # 0.9d
-    "kernel/lib/usbhid.c",          # 0.9d
 ]
 
 
