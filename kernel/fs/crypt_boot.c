@@ -128,6 +128,14 @@ static void say(const char *s)
     serial_write(s, strlen(s));
 }
 
+/* Test builds: one @@KEY event per key press, as the display server logs
+ * them, so the harness's typing flow control (0.9) also works at this
+ * prompt. Which key it was is not logged: this is a passphrase. */
+static void key_pressed(void)
+{
+    TEST_EVENT("KEY key=* src=crypt-prompt");
+}
+
 /* Next character from the PS/2 or a USB keyboard: printable ASCII, '\n'
  * (Enter), '\b' (Backspace); 0 while none. */
 static char next_char(struct kbd_decoder *kd)
@@ -136,6 +144,7 @@ static char next_char(struct kbd_decoder *kd)
     struct key_event ev;
     while (byte_ring_pop(ps2_kbd_ring(), &b))
         if (kbd_decode(kd, b, &ev) && ev.pressed) {
+            key_pressed();
             if (ev.key == KEY_ENTER)
                 return '\n';
             if (ev.key == KEY_BACKSPACE)
@@ -152,6 +161,7 @@ static char next_char(struct kbd_decoder *kd)
         if (ue.code & 0x100)
             kbd_decode(kd, 0xE0, &ev);
         if (kbd_decode(kd, (uint8_t)(code | ((ue.flags & AURORA_INPUT_PRESSED) ? 0 : 0x80)), &ev) && ev.pressed) {
+            key_pressed();
             if (ev.key == KEY_ENTER)
                 return '\n';
             if (ev.key == KEY_BACKSPACE)
