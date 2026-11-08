@@ -5,8 +5,9 @@
  *   record SECONDS FILE.wav
  *
  * Output: "record: N frames in M ms (R Hz), peak P, nonzero Z, crc C,
- * overruns O, interrupts I". The capture runs from open to close; the
- * reported rate is frames over the elapsed wall-clock time. */
+ * overruns O, interrupts I", after "record: capturing S s". The capture
+ * runs from open to close; the reported rate is frames over the elapsed
+ * guest-clock time, which runs slow when QEMU's host is busy. */
 #include <aurora.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -59,6 +60,10 @@ int main(int argc, char **argv)
     hdr[34] = 16;
     memcpy(hdr + 36, "data", 4);
     fwrite(hdr, 1, sizeof hdr, out);
+    /* the test times the capture on the host from this line to the result
+     * (the guest clock loses PIT ticks when the host is busy) */
+    printf("record: capturing %d s\n", secs);
+    fflush(stdout);
     uint64_t t0 = now_ms(), want = (uint64_t)secs * 48000 * 4, got = 0, nonzero = 0;
     int peak = 0;
     uint32_t crc = 0;

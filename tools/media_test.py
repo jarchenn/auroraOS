@@ -691,6 +691,12 @@ def capture_test(_):
     g = autorun_guest("capture", script, extra=[
         "-audiodev", "none,id=snd0", "-device", "intel-hda", "-device", "hda-duplex,audiodev=snd0"])
     with g:
+        # Timed on the host: the guest clock loses PIT ticks when the host
+        # is busy (a 2 s capture once measured 556 guest ms).
+        g.wait_for(r"record: capturing 2 s", timeout=240)
+        t0 = time.time()
+        g.wait_for(r"record: \d+ frames in", timeout=120)
+        host_ms = int((time.time() - t0) * 1000)
         g.wait_for(r"autorun-done", timeout=240)
         s = g.serial()
     check("LOCKDEP:" not in s, "lock validator report")
@@ -701,12 +707,15 @@ def capture_test(_):
     check(m, "record printed no result:\n" + s[-1500:])
     frames, ms, hz, peak, nonzero, c, over, irqs = m.groups()
     check(int(frames) == 96000, f"{frames} frames, want 96000")
-    check(1600 <= int(ms) <= 4000, f"2 s of audio took {ms} ms")
+    # The device paces the capture: 2 s of frames cannot arrive in much less
+    # than 2 s of host time (serial polling adds up to 50 ms either way).
+    check(host_ms >= 1800, f"2 s of audio arrived in {host_ms} host ms (guest clock {ms} ms)")
     check(int(irqs) > 0, "no capture interrupts")
     check(int(peak) == 0 and int(nonzero) == 0, f"QEMU's none backend gives silence; got peak {peak}")
     hd = re.findall(r"^hda (.*capture=1.*)$", s, re.M)
     check(hd, "hwinfo does not report capture")
-    return (f"input path {path.group(1)} (pin {path.group(2)}); {frames} frames in {ms} ms ({hz} Hz), "
+    return (f"input path {path.group(1)} (pin {path.group(2)}); {frames} frames in {host_ms} host ms "
+            f"(guest clock {ms} ms, {hz} Hz), "
             f"{irqs} interrupts, {over} overruns; content silence as QEMU's none backend supplies")
 
 
