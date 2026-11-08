@@ -46,6 +46,8 @@ TARGETS = {
     "fat32": ("fuzz_fat32.c", ["kernel/fs/fat32.c", "kernel/lib/string.c"], []),
     "usbdesc": ("fuzz_usbdesc.c", ["kernel/drivers/usb_desc.c", "kernel/lib/string.c"], []),
     "wav": ("fuzz_wav.c", [], []),
+    # 2.0a: the DMAR (VT-d remapping reporting) ACPI table parser.
+    "dmar": ("fuzz_dmar.c", ["kernel/drivers/dmar.c", "kernel/lib/string.c"], []),
 }
 
 BASE = ["-g", "-O1", "-std=c11", "-DAURORA_HOST=1", "-DAURORA_FUZZ=1",

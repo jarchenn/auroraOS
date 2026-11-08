@@ -121,6 +121,9 @@ HOST_TEST_SOURCES = [
     "kernel/drivers/hid_parse.c",
     "kernel/drivers/usb_desc.c",    # merge 0.8+0.9
     "kernel/graphics/font_check.c", # 0.9d
+    "kernel/drivers/dmar.c",        # 2.0a
+    "kernel/drivers/iova.c",        # 2.0a
+    "kernel/drivers/iopt.c",        # 2.0a
 ]
 
 

@@ -11,7 +11,7 @@ B := $(PYTHON) tools/build.py
 MEM ?= 256M
 SMP ?= 1
 
-.PHONY: all help deps run run-bios debug test smoke integration storage network smp stress posix desktop hardware soak check clean dist hardening fuzz fuzz-run crashcheck tls syscall-fuzz
+.PHONY: all help deps run run-bios debug test smoke integration storage network smp stress posix desktop hardware soak check clean dist iommu hardening fuzz fuzz-run crashcheck tls syscall-fuzz
 
 all:
 	$(B) build --variant release
@@ -69,6 +69,11 @@ desktop:
 hardware:
 	$(PYTHON) tools/build.py build --variant test
 	$(PYTHON) tools/hardware_test.py
+
+# 2.0a IOMMU (Intel VT-d): DMA remapping acceptance
+iommu:
+	$(B) build --variant test
+	$(PYTHON) tools/iommu_test.py
 
 soak:
 	$(B) build --variant test
