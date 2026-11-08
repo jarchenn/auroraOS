@@ -121,7 +121,7 @@ def user_guide_walkthrough():
         m = term(g, "install --list", r"@@TERM (nvme0) (\d+) ")
         check(m.group(2) == "2097152", f"nvme0 has {m.group(2)} sectors, the guide says 2097152")
         g.wait_for(r"@@TERM usb0 ", timeout=10, since=0)
-        term(g, "install --yes nvme0", r"@@TERM install: done; nvme0 now boots Aurora 0\.8\.0 \(files verified",
+        term(g, "install --yes nvme0", rf"@@TERM install: done; nvme0 now boots Aurora {re.escape(VERSION)} \(files verified",
              timeout=600)
         g.type_text("poweroff\n")
         wait_exit(g)
@@ -158,7 +158,7 @@ def user_guide_walkthrough():
         want = sum("Aurora" in line for line in (env.ROOT / "initramfs/system/about.txt").read_text().splitlines())
         term(g, "cat /home/count.txt", rf"@@TERM {want}\s*$")
         term(g, "ls /home/notes", r"@@TERM .*guide\.txt")
-        term(g, "uname -a", r"@@TERM Aurora 0\.8\.0 x86_64")
+        term(g, "uname -a", rf"@@TERM Aurora {re.escape(VERSION)} x86_64")
         term(g, "df", r"@@TERM .*")
         term(g, "sh")
         time.sleep(1.0)
