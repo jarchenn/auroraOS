@@ -72,13 +72,24 @@ KCOV_FILES = {
 }
 
 
+def ubsan_strip_flag() -> str:
+    """UBSan's source locations record the file name as given to the
+    compiler, an absolute path; -ffile-prefix-map does not reach them, so
+    test builds in two directories differed in every instrumented object
+    (repro_test after the 0.9 merge). Stripping the components of ROOT
+    leaves the tree-relative name (kernel/core/sched.c). clang counts
+    llvm::sys::path components: the root directory is one, and on Windows
+    the drive ("C:") is another one before it."""
+    return f"-fsanitize-undefined-strip-path-components={len(ROOT.parts) + (1 if ROOT.drive else 0)}"
+
+
 def instrument_flags(variant: str, src: Path) -> list:
     r = rel(src).replace("\\", "/")
     if not r.endswith(".c"):
         return []
     flags = []
     if "-DAURORA_UBSAN=1" in VARIANTS.get(variant, []) and r not in NO_INSTRUMENT:
-        flags += UBSAN_FLAGS
+        flags += UBSAN_FLAGS + [ubsan_strip_flag()]
     if "-DAURORA_KCOV=1" in VARIANTS.get(variant, []) and r in KCOV_FILES:
         flags += KCOV_FLAGS
     return flags
@@ -243,7 +254,7 @@ def build_kernel(variant: str) -> Path:
     objs = []
     stamp = vdir / "flags.txt"
     flagline = " ".join(KERNEL_CFLAGS + env.repro_flags() + defines + UACPI_DEFINES + UACPI_CFLAGS + UBSAN_FLAGS
-                        + KCOV_FLAGS + sorted(NO_INSTRUMENT) + sorted(KCOV_FILES)) + " " + env.toolchain_id()
+                        + ["ubsan-strip-root"] + KCOV_FLAGS + sorted(NO_INSTRUMENT) + sorted(KCOV_FILES)) + " " + env.toolchain_id()
     flags_changed = not stamp.exists() or stamp.read_text() != flagline
     vdir.mkdir(parents=True, exist_ok=True)
     if flags_changed:
