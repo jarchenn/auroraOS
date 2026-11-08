@@ -231,6 +231,83 @@ shows no LED state), hot-plug on hub ports (root ports only), endpoint-halt
 recovery, NVMe namespaces other than 1, AHCI ATAPI, interrupt delivery to
 CPUs other than the boot CPU.
 
+## 1.6: Desktop and media
+
+Branch `roadmap-1.6` (built on `integration`, i.e. 0.8). All evidence is
+from QEMU 11.1.0 and host tests; nothing ran on real hardware. These rows
+supersede the 0.7 limitation "one monitor, Latin text only, no input
+method" in "Known limitations" below. Decisions: D-1.6-1..14.
+
+### Suite results for 1.6 (final run on commit 4be4268)
+
+Run on 2026-11-07, Windows 11 host shared with other agents' QEMU
+workloads (6-9 other QEMU processes ran at the same time). Image built
+from commit 4be4268 (the last code change; later commits are documents).
+Each guest suite ran at `-smp 1` and `-smp 4`. Where a suite's first run
+failed, the failure and the rerun are both listed: every first-run
+failure was an input or timing failure under host load (PS/2 mouse
+packets resynchronised mid-move so the cursor went astray, keystrokes
+dropped by QEMU's i8042 while typing commands, a 900 s timeout), and the
+rerun passed, except `fork-1000` (see below).
+
+| Suite | -smp 1 | -smp 4 |
+|---|---|---|
+| Host unit tests (`make test`) | 18/18 suites, 99,691 checks, 0 failures (new: bidi 91,733, image 23, ime 50, fontcheck 45) | (host) |
+| Image checks (`make check`) | 27/27 (60 user programs) | |
+| Boot smoke (`make smoke`) | 5/5 (incl. 128 MiB) | 5/5 |
+| Guest interaction (`make integration`) | 23/23 (first run: harness crashed after 9 s, exit 139, no result) | 23/23 (first run 21/23: two Terminal commands lost keystrokes) |
+| Desktop 0.7 (`make desktop`) | 10/10 (first run 3/10: cursor desynchronised under load) | 10/10 |
+| Persistent storage (`make storage`) | 5/5 (first run 4/5: keystrokes dropped) | 5/5 (first run 3/5: keystrokes dropped) |
+| Networking (`make network`) | 9/9 | 9/9 (first run 6/9: keystrokes dropped) |
+| POSIX (`make posix`) | 9/10: `fork-1000` fails, see below | 9/10: `fork-1000` fails, see below |
+| SMP + ACPI (`make smp`) | 8/8, run twice (one earlier run 7/8: one of 36 `fsstress` runs did not finish in the 120 s stress under host load) | (the suite sets its own CPU counts: 1/2/4/8) |
+| Hardware drivers in QEMU (`make hardware`) | 12/12 | 12/12 |
+| 1.6 media (`make media`) | 14/14 | 14/14 |
+| 1.6 fuzzing (`tools/media_fuzz.py run --seconds 600`) | png 3,128,350 runs, jpeg 569,221, otfont 158,948: no crash (libFuzzer, ASan+UBSan) | |
+
+`fork-1000` (0.6) failed in all four runs on this host (two at each CPU count), each time
+reporting a 1-page difference (`free pages before 117286 after 117285
+(LEAK)`) after a ~15-minute run. It is not a leak in fork: `forktest 100`
+run four times in a row restores its baseline every time (52888 -> 52888,
+..., 52886 -> 52886), but the whole desktop's free-page count drifts by
+about one page per minute while idle (the Terminal keeping output), and
+the base commit 7647774 drifts at the same rate (55225 -> 55219 in 5
+minutes vs 52928 -> 52922 for 1.6, same procedure). On an unloaded host
+the test finishes in a few minutes, inside which no drift happens (0.8's
+run). Recorded as an open item, not fixed in 1.6.
+
+With the same 256 MiB guest, 1.6 leaves about 9 MiB fewer pages free
+after boot than 0.8 (52,928 vs 55,225 pages): the larger initramfs
+(14.5 MB inflated) and the larger desktop programs (HarfBuzz).
+
+### 1.6 acceptance matrix
+
+| Criterion | Status | Evidence |
+|---|---|---|
+| Complex text shaping (HarfBuzz port, pinned and hash-verified) | implemented+tested | HarfBuzz 15.0.0 (`HB_TINY`, header-only libc++, D-1.6-1) in every desktop program; `golden-arabic`: shaped, joined Arabic matches `tests/golden/text-arabic.png` (0 px differ) |
+| Right-to-left text with bidi | implemented+tested | own UAX #9 (D-1.6-4): host `bidi`, 91,707/91,707 lines of Unicode 17.0.0 BidiCharacterTest.txt (levels, order, paragraph level); `golden-arabic`: mixed Arabic/Latin/Arabic-Indic digits reordered, Hebrew right-to-left, RTL paragraphs right-aligned |
+| Golden screenshots of Arabic and Japanese sample text (inspected by eye) | implemented+tested | `tests/golden/text-arabic.png`, `text-japanese.png` (Settings > Language), inspected; 0 px differ in the final runs |
+| CJK fonts within the 128 MiB boot | implemented+tested | Noto Sans CJK JP 2.004 subset at build time to kana + JIS X 0208 (7,324 glyphs, 1.5 MB, D-1.6-3); `golden-japanese`; smoke `boot-uefi-128M`; `lowmem-128M` (128 MiB guest renders the Language page and runs the IME); initramfs 7.2 MB compressed (0.8: 4.4 MB) |
+| Input-method framework on the 0.7 text events, one working IME | implemented+tested | server-side framework + `kana` engine (D-1.6-5); host `ime` (50 checks: romaji, dictionary, candidates, editing); `ime-cjk`: Ctrl+Space, `nihongo` Space Enter, Space, `sekai` Space Enter typed into Notes; saved file is exactly `日本語 世界` (16 B, crc ccdc151d) |
+| Drag and drop between apps through the display server, Files to Notes | implemented+tested | C_DRAG_START/S_DROP (D-1.6-6); `dnd-files-notes`: a row dragged with the mouse from Files onto Notes; Notes opened it (19 B, crc 78cd3d03); Images also accepts dropped images (not separately tested) |
+| PNG and JPEG decoding, image viewer | implemented+tested | stb_image 2.30 behind limits (D-1.6-11), Images app; `image-reference`: PNG (RGB, RGBA, palette, every filter type) decode exactly, JPEG (4:4:4 and 4:2:0, written by `tools/mediagen.py`) within max 13 / mean 0.71; `image-decode`: guest decode CRC == host decode CRC for all 5 samples and the pixels on screen equal the reference exactly; host `image` (23 checks incl. limits, truncation, corruption) |
+| Audio input (HDA capture in QEMU) | implemented+tested, **content not verified** | `/dev/audioin`, `record` (D-1.6-7); `audio-capture`: input path ADC 4 -> pin 5, 96,000 frames in ~2.0 s, interrupts, 0 overruns. QEMU on this host has no file-backed audio input, so the captured content is the `none` backend's silence (checked to be all zero); a recorded signal was not tested |
+| Multi-stream mixing in the 0.8 mixer | implemented+tested | `audio-mix`: two `play` streams at once; 60,000 frames of QEMU's wav capture equal the saturated sum of both (35,999 with both sounding); mixer reports 2 clients mixed |
+| Multiple displays: virtio-gpu with max_outputs=2, compositor spans outputs | implemented+tested | virtio-gpu 2D, modern transport (D-1.6-8); `multi-display` (`-vga none -device virtio-gpu-pci,max_outputs=2`): outputs 1280x800 + 1024x768 spanned as 2304x800; Ctrl+Alt+Right moves Notes to head 1 (seen in `screendump head=1`), Ctrl+Alt+Left back to head 0; menu bar on head 0. The second head is reported "disconnected" by QEMU without a UI and is driven at 1024x768 |
+| Full keyboard navigation in every core app | implemented+tested | D-1.6-10; `keyboard-only`: Terminal, Files (Locations, folders, opening an image), Images, Notes (save and open dialogs), Settings (all 7 pages: theme cards, keyboard field, input method list, high-contrast button), menu bar (F10) and Welcome, window management (maximize, minimize, restore, close); fails on any pointer event (none) |
+| High-contrast theme | implemented+tested | `high-contrast`: window background, menu bar and title bar pure black, yellow 2-3 px focus ring, white text, measured on screen; also `theme contrast` in the Terminal |
+| Accessibility hooks in the toolkit (queryable role/name tree) | implemented+tested | C_A11Y_QUERY/S_A11Y_TREE, `tk_a11y`, `a11y` (D-1.6-9); `a11y-tree`: Notes (buttons, text area with its text), Files (Locations, list items), Terminal trees printed with roles and names |
+| Fuzz targets for PNG, JPEG, the font loader | implemented+tested | `tools/media_fuzz.py` (0.9's approach, D-1.6-13), libFuzzer + ASan/UBSan: 600 s each, png 3,128,350 runs, jpeg 569,221, otfont 158,948, no crash after the font gate; the font target first found four stb_truetype out-of-bounds reads, now refused by `fontcheck.c` (D-1.6-12; host `fontcheck`: every glyph of the 4 shipped fonts accepted, damaged copies refused); `fuzz-replay` in `make media` |
+| Existing suites at -smp 1 and -smp 4 | see the table above | |
+| Golden image changes | intentional | `settings-appearance.png` regenerated (Settings 640 px wide, 7 tabs, a third theme card; D-1.6-14); no other 0.7 golden changed |
+
+Not done in 1.6: a screen reader (nothing consumes the tree), Chinese and
+Korean input methods, Hangul and kanji outside JIS X 0208, sentence
+conversion in the IME (whole-composition lookup only), bidi-aware caret
+movement in Notes (its grid draws right-to-left rows shaped; the caret
+moves logically), vertical text, virtio-gpu hot-plug and per-output mode
+changes, 2D acceleration.
+
 ## Later items
 
 | Item | Status | Evidence |
