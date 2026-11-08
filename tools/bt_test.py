@@ -351,7 +351,8 @@ def _settings_pair_classic(s):
         time.sleep(0.2)
     s.wait(r"@@SETTINGS tab=Bluetooth", timeout=30, since=since)
     s.wait(r"@@SETTINGS_BT state=on", timeout=30, since=since)
-    s.w.press(s.w.kbd, 0x2B)                   # Tab: Turn Off
+    # Since the merge with 1.6 a page opens with its first control (Turn
+    # Off) focused, so one Tab reaches Scan.
     s.w.press(s.w.kbd, 0x2B)                   # Tab: Scan
     since2 = s.g.mark()
     s.w.press(s.w.kbd, 0x28)                   # Enter: scan
