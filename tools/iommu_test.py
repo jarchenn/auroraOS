@@ -234,7 +234,93 @@ def dmar_parse():
             f"ir={unit.group(3)}, {unit.group(4)} fault record(s); 0 faults on a clean boot")
 
 
-ALL = [dmar_parse, iommu_off_baseline, boot_option_off, malicious_driver, drivers_with_iommu]
+@scenario
+def usb_audio_with_iommu():
+    """USB (xHCI + HID behind a hub) and HDA audio work with the IOMMU on: a
+    USB keyboard opens a Terminal and runs a command (xHCI ring + transfer
+    DMA through the IOMMU), `play` runs (HDA ring DMA), and no IOMMU fault is
+    logged for either device."""
+    machine = ["-machine", "q35,kernel-irqchip=split,i8042=off",
+               "-device", "intel-iommu,intremap=on,caching-mode=on",
+               "-device", "qemu-xhci,id=xhci",
+               "-device", "usb-hub,id=hub,bus=xhci.0,port=1",
+               "-device", "usb-kbd,id=ukbd,bus=xhci.0,port=1.2",
+               "-audiodev", "none,id=snd0", "-device", "intel-hda", "-device", "hda-duplex,audiodev=snd0"]
+    g = guest("usb-audio", "", machine=machine)  # no autorun: driven through the USB keyboard
+    with g:
+        g.wait_for(r"AURORA_DESKTOP_READY", timeout=240, since=0)
+        g.wait_for(r"@@MIXER_READY", timeout=60, since=0)
+        time.sleep(0.5)
+        g.key("ret")  # dismiss Welcome (through the USB keyboard)
+        time.sleep(0.3)
+        s0 = g.mark()
+        g.key("ctrl", "1")  # open Terminal
+        g.wait_for(r"@@WIN_OPEN id=\d+ app=Terminal", timeout=30, since=s0)
+        time.sleep(0.3)
+        s1 = g.mark()
+        g.type_text("play /system/share/sounds/test.wav\n")
+        g.wait_for(r"@@PLAY frames=(\d+)", timeout=60, since=s1)
+        s2 = g.mark()
+        g.type_text("cat /dev/iommu\n")
+        g.wait_for(r"iommu-faults total=", timeout=30, since=s2)
+        time.sleep(0.3)
+        s = g.serial()
+    no_fault(g)
+    # The USB keyboard reached the shell (it typed the commands that the
+    # Terminal echoed) -> xHCI ring + transfer DMA works under the IOMMU.
+    check(re.search(r"@@TERM aurora:\S*\$ play ", s), "the USB keyboard did not reach the shell")
+    played = re.search(r"@@PLAY frames=(\d+)", s)
+    check(played and int(played.group(1)) > 0, "play produced no frames under the IOMMU (HDA DMA)")
+    # /dev/iommu is read through the 72-column Terminal, so its lines wrap;
+    # match only the unwrapped line starts (domain ids, the fault total).
+    ndom = len(set(re.findall(r"iommu-domain did=(\d+)", s)))
+    check(ndom >= 3, f"expected domains for xHCI, HDA and storage; found {ndom}")
+    total = re.search(r"iommu-faults total=(\d+)", s)
+    check(total and total.group(1) == "0", f"IOMMU faults during USB/audio I/O: {total and total.group(1)}")
+    hda_dom = re.search(r"@@HDA codec=\S+", s)
+    check(hda_dom, "HDA codec did not come up")
+    return (f"IOMMU on: a USB keyboard opened a Terminal and ran commands (xHCI DMA), `play` produced "
+            f"{played.group(1)} frames (HDA DMA), {ndom} per-device domains visible, 0 faults")
+
+
+@scenario
+def throughput_cost():
+    """NVMe raw throughput with the IOMMU on vs off (same q35 machine), so
+    the IOMMU's map/unmap + IOTLB-invalidation cost is the only difference.
+    Reports MB/s each way and the overhead; not a pass/fail threshold."""
+    sectors = 90000  # ~44 MiB per op (host disk is shared and tight)
+    script = (f"blktest write nvme0 0 {sectors} 7\nblktest write nvme0 0 {sectors} 7\n"
+              f"blktest verify nvme0 0 {sectors} 7\necho autorun-done\n")
+
+    def measure(iommu):
+        nv = blank(WORK / "tput.img", 64)  # one image, reused for both runs
+        try:
+            g = guest(f"tput-{'on' if iommu else 'off'}", script, extra=nvme_args(nv), iommu=iommu)
+            with g:
+                g.wait_for(r"autorun-done", timeout=300)
+                s = g.serial()
+            no_fault(g)
+        finally:
+            Path(nv).unlink(missing_ok=True)
+        ops = re.findall(r"@@BLKTEST op=(\w+) dev=nvme0 sectors=(\d+) bad=0 crc=\w+ ms=(\d+)", s)
+        check(len(ops) == 3, f"throughput run incomplete: {ops}")
+        # second write (warm) + verify, to avoid first-touch allocation noise
+        mb = sectors * 512 / 1e6
+        wr = mb / (int(ops[1][2]) / 1000.0)
+        rd = mb / (int(ops[2][2]) / 1000.0)
+        return wr, rd
+
+    on_w, on_r = measure(True)
+    off_w, off_r = measure(False)
+    dw = (off_w - on_w) / off_w * 100 if off_w else 0
+    dr = (off_r - on_r) / off_r * 100 if off_r else 0
+    return (f"NVMe {sectors * 512 // (1 << 20)} MiB: write {off_w:.0f} MB/s off -> {on_w:.0f} MB/s on "
+            f"({dw:+.0f}%), read {off_r:.0f} MB/s off -> {on_r:.0f} MB/s on ({dr:+.0f}%); "
+            f"TCG numbers, not absolute hardware rates")
+
+
+ALL = [dmar_parse, iommu_off_baseline, boot_option_off, malicious_driver, drivers_with_iommu,
+       usb_audio_with_iommu, throughput_cost]
 
 
 def main():
