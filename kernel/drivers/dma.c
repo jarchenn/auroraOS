@@ -177,6 +177,13 @@ struct dma_domain *dma_domain_of(const struct pci_dev *d)
     dom = dma_domain_create(name);
     if (!dom)
         return NULL;
+    /* QEMU's transitional virtio devices (vendor 0x1AF4, legacy interface)
+     * cannot negotiate VIRTIO_F_ACCESS_PLATFORM and so bypass the vIOMMU,
+     * addressing physical memory directly. Give such a device its physical
+     * address and identity-map the granted pages in its domain: correct on
+     * QEMU, and still confined by a real, device-transparent IOMMU. */
+    if (vtd_active() && d->vendor == 0x1AF4)
+        dom->passthrough = true;
     if (dma_domain_attach(dom, d) != DMA_OK) {
         klog("iommu: %02x:%02x.%x has no remapping unit; its DMA stays blocked", d->bus, d->dev, d->fn);
         dma_domain_destroy(dom);
@@ -236,10 +243,24 @@ int dma_map(struct dma_domain *dom, phys_addr_t pa, size_t bytes, unsigned dir, 
         return DMA_ENOMEM;
     unsigned prot = (dir & DMA_TO_DEVICE ? IOPT_READ : 0) | (dir & DMA_FROM_DEVICE ? IOPT_WRITE : 0);
     spin_lock(&dom->lock);
-    uint64_t iova = iova_alloc(&dom->iova, pages * 4096, 4096 /* guard page */, 0);
-    int r = iova ? iopt_map(&dom->pt, iova, pa - off, pages, prot) : IOPT_ENOMEM;
+    /* Passthrough domains identity-map (IOVA == physical, no allocator, no
+     * guard page): the device addresses physical memory directly, and a
+     * translating IOMMU maps it back to the same page. */
+    uint64_t iova = dom->passthrough ? pa - off : iova_alloc(&dom->iova, pages * 4096, 4096, 0);
+    int r;
+    if (!iova) {
+        r = IOPT_ENOMEM;
+    } else if (dom->passthrough) {
+        /* The same physical page may back more than one grant (e.g. a sub-
+         * page buffer): tolerate an existing identical mapping. */
+        r = iopt_map(&dom->pt, iova, pa - off, pages, prot);
+        if (r == IOPT_EEXIST)
+            r = IOPT_OK;
+    } else {
+        r = iopt_map(&dom->pt, iova, pa - off, pages, prot);
+    }
     if (r != IOPT_OK) {
-        if (iova)
+        if (iova && !dom->passthrough)
             iova_free(&dom->iova, iova, pages * 4096 + 4096);
         spin_unlock(&dom->lock);
         kfree(m);
@@ -251,7 +272,7 @@ int dma_map(struct dma_domain *dom, phys_addr_t pa, size_t bytes, unsigned dir, 
     dom->mapped_pages += pages;
     spin_unlock(&dom->lock);
     vtd_flush(dom, iova, pages, true);
-    *out = iova + off;
+    *out = iova + off; /* passthrough: iova == physical, so this is the PA */
     return DMA_OK;
 }
 
@@ -280,9 +301,11 @@ int dma_unmap(struct dma_domain *dom, dma_addr_t addr, size_t bytes)
     spin_unlock(&dom->lock);
     /* The device must not reach the pages once this returns. */
     vtd_flush(dom, iova, pages, false);
-    spin_lock(&dom->lock);
-    iova_free(&dom->iova, iova, pages * 4096 + 4096);
-    spin_unlock(&dom->lock);
+    if (!dom->passthrough) { /* passthrough identity-maps, no allocator to return to */
+        spin_lock(&dom->lock);
+        iova_free(&dom->iova, iova, pages * 4096 + 4096);
+        spin_unlock(&dom->lock);
+    }
     kfree(m);
     return DMA_OK;
 }

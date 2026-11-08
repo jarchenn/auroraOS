@@ -34,6 +34,11 @@ struct dma_domain {
     char name[24];
     uint16_t did;          /* VT-d domain ID (0 with no IOMMU) */
     bool identity;         /* no IOMMU: device address = physical */
+    bool passthrough;      /* IOMMU on, but the device addresses physical
+                            * memory (QEMU transitional virtio bypasses the
+                            * vIOMMU): the device address is the physical
+                            * address and the domain identity-maps the granted
+                            * pages, so a translating IOMMU still confines it */
     uint32_t units;        /* bit i: attached to a device behind unit i */
     int devices;           /* attached requesters */
     struct spinlock lock;  /* mappings, iova, page table */

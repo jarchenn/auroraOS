@@ -761,3 +761,29 @@ D-0.9-N so the two sets never collide.
   any device resumes, or a resumed device would DMA unprotected.
 * **Why:** 2.0a was built from v0.9.0, which has no S3; wiring the two
   together is an integration step. Flagged loudly so it is not forgotten.
+
+## D-2.0a-10: transitional virtio devices use physical addressing with an identity domain
+
+* **Choice:** virtio devices (vendor 0x1AF4) run their domain in
+  "passthrough" mode: the DMA API hands them their buffers' **physical**
+  addresses and identity-maps those physical pages in the device's VT-d
+  domain (no IOVA allocation, no guard page). Detected by vendor id in
+  `dma_domain_of`; `struct dma_domain.passthrough`.
+* **Why:** Aurora's virtio driver is the legacy (transitional) interface,
+  which negotiates features in a single 32-bit word and so cannot set
+  `VIRTIO_F_ACCESS_PLATFORM` (bit 33). QEMU's transitional virtio device,
+  without that feature, **bypasses the vIOMMU and accesses physical memory
+  directly** — handing it an IOVA makes it read/write the wrong page
+  (found as "virtio-rng: no answer" and "DHCP failed" under the IOMMU).
+  Giving it the physical address makes it work on QEMU, and identity-mapping
+  only the granted physical pages in its domain means a real,
+  device-transparent IOMMU (which translates every requester's DMA
+  regardless of the device's awareness) still confines it to those pages.
+  The non-virtio devices (NVMe, AHCI, xHCI, HDA, e1000e) are translated
+  normally and use real IOVAs with guard pages.
+* **Limit (QEMU):** on QEMU a transitional virtio device is *not* actually
+  confined, because QEMU bypasses the vIOMMU for it; the confinement is real
+  only on hardware (or with a modern virtio device negotiating
+  `ACCESS_PLATFORM`). Moving the virtio driver to the modern interface, so
+  it negotiates `ACCESS_PLATFORM` and is translated like the other devices,
+  is left to a later item.

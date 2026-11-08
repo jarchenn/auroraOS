@@ -131,6 +131,24 @@ demonstrably what blocks it. See `tools/iommu_test.py` and STATUS.md.
 
 **All results are from QEMU's VT-d model (11.1); none from real hardware.**
 
+## Transitional virtio (D-2.0a-10)
+
+Aurora's virtio driver is the **legacy** (transitional) interface, which
+negotiates features in one 32-bit word and so cannot set
+`VIRTIO_F_ACCESS_PLATFORM`. QEMU's transitional virtio device, without that
+feature, bypasses the vIOMMU and accesses physical memory directly — so
+handing it an IOVA makes it touch the wrong page (seen as "virtio-rng: no
+answer" and "DHCP failed" under the IOMMU). The DMA API therefore runs every
+virtio device's domain in **passthrough** mode: the device gets its buffers'
+physical addresses, and the domain identity-maps those physical pages (no
+IOVA allocation, no guard page). This works on QEMU and keeps the device
+confined on a real, device-transparent IOMMU (which translates its DMA by
+the identity map and blocks everything not mapped). The non-virtio devices
+(NVMe, AHCI, xHCI, HDA, e1000e) are translated normally with real IOVAs and
+guard pages. On QEMU, note, a transitional virtio device is not actually
+confined (QEMU bypasses the vIOMMU for it); moving the driver to modern
+virtio with `ACCESS_PLATFORM` is later work.
+
 ## Known limits / later work
 
 - Legacy translation mode only; no scalable mode, no PASID/SVM, no nested
