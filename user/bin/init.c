@@ -103,6 +103,13 @@ int main(void)
      * "autorun" (/dev/boot/autorun, test images) runs under sh. */
     if (access("/dev/audio", F_OK) == 0)
         start_program("/system/bin/mixer", NULL);
+    /* 1.5: a packet-filter rule set in /home is loaded and enabled. */
+    if (access("/home/pf.conf", F_OK) == 0) {
+        char *argv[] = { "pfctl", "-f", "/home/pf.conf", "-e", NULL };
+        pid_t pid;
+        if (posix_spawn(&pid, "/system/bin/pfctl", NULL, NULL, argv, environ) != 0)
+            fprintf(stderr, "init: cannot start pfctl\n");
+    }
     if (access("/dev/boot/autorun", F_OK) == 0)
         start_program("/system/bin/sh", "/dev/boot/autorun");
 

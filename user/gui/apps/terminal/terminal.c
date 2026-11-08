@@ -12,6 +12,7 @@
 #include "fs/vfs.h"
 #include "lib.h"
 #include <aurora.h>
+#include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -1111,6 +1112,14 @@ static void execute(const char *line)
                  ni.mac[3], ni.mac[4], ni.mac[5], ni.configured ? "configured (DHCP)" : "not configured");
             if (ni.configured)
                 outf(C_TEXT, "      inet %s  netmask %s  gateway %s  dns %s", ip, mask, gw, dns);
+            struct aurora_netinfo6 n6;
+            if (aurora_netinfo6(&n6) == 0)
+                for (int i = 0; i < n6.naddr; i++) {
+                    char a[48];
+                    inet_ntop(AF_INET6, n6.addr[i].addr, a, sizeof a);
+                    outf(C_TEXT, "      inet6 %s/%u%s", a, n6.addr[i].prefix_len,
+                         (n6.addr[i].flags & 8) ? " (tentative)" : (n6.addr[i].flags & 4) ? " (temporary)" : "");
+                }
             outf(C_TEXT, "      rx %llu packets  tx %llu packets", (unsigned long long)ni.rx_packets,
                  (unsigned long long)ni.tx_packets);
         }

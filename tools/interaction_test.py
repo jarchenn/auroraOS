@@ -486,8 +486,9 @@ def s_limits(d):
     since = d.g.mark()
     d.terminal("open /home/full.txt")
     d.g.wait_for(r"@@NOTES_LOAD path=/home/full.txt result=0 len=16384", timeout=10, since=since)
-    # Notes logs the load before the server moves keyboard focus to it; a key
-    # typed in between went to the Terminal (0.9.0 merge run, screenshot).
+    # Notes may report the load before its window has the focus (seen under
+    # host load in the 1.5 run: the key went to the Terminal). Type only
+    # once the window manager has focused Notes.
     d.g.wait_for(r"@@FOCUS id=\d+ app=Notes", timeout=10, since=since)
     since = d.g.mark()
     d.g.type_text("Q")

@@ -397,7 +397,11 @@ def build_ports(variant: str) -> dict:
     if not elf.exists() or any(d.stat().st_mtime > elf.stat().st_mtime for d in objs + libs + [script]):
         print("  ULD    lua")
         link_program(objs, elf, script)
-    return {"lua": elf}
+    out = {"lua": elf}
+    # 1.5: Dropbear's SSH client and key generator (tools/dropbear_port.py)
+    import dropbear_port
+    out.update(dropbear_port.build(variant, target_flags, compile_many, link_program, SYSROOT, archive))
+    return out
 
 
 def port_data(with_tests=True) -> dict:
@@ -421,6 +425,8 @@ def port_data(with_tests=True) -> dict:
     for font in ("DejaVuSans.ttf", "DejaVuSans-Bold.ttf", "DejaVuSansMono.ttf"):
         out["system/fonts/" + font] = cjkfont.unhinted(dejavu / "ttf" / font).read_bytes()
     out["system/licenses/dejavu-LICENSE.txt"] = (dejavu / "LICENSE").read_bytes()
+    import dropbear_port
+    out["system/licenses/dropbear-LICENSE.txt"] = dropbear_port.license_text()
     stb = (fetch_deps.file_dir("stb_truetype") / "stb_truetype.h").read_text(errors="replace")
     out["system/licenses/stb_truetype-LICENSE.txt"] = (
         "stb_truetype.h v1.26 (https://github.com/nothings/stb), used under the public-domain\n"

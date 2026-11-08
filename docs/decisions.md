@@ -1512,3 +1512,220 @@ D-0.9-N so the two sets never collide.
 * **Why:** a stream fits the existing device-node model and poll();
   numbering starts at 220 as the release plan asks; the button default
   keeps `make smp`'s power-button test meaningful.
+
+## D-1.5-1: IPv6 scope: SLAAC with temporary addresses, no DHCPv6 or MLD
+
+* **Choice:** the interface gets a link-local address from its MAC
+  (modified EUI-64) with duplicate address detection (one probe after a
+  random 0-1 s delay, RFC 4862), sends router solicitations, and forms two
+  addresses per autonomous /64 prefix of a router advertisement: the
+  stable EUI-64 one and an RFC 8981 temporary one. Source selection is a
+  reduced RFC 6724 (same scope, preferred before deprecated, temporary
+  before public, longest match), so outgoing connections use the
+  temporary address. Neighbor discovery: NS/NA with a 16-entry cache,
+  three probes, RA options prefix/MTU/SLLA/RDNSS (RFC 8106). ICMPv6 echo
+  both ways. Not implemented: DHCPv6, MLD reports, redirects, router
+  preferences, sending ICMPv6 errors, temporary-address regeneration
+  before expiry (a new one is made when the old is no longer preferred
+  and an RA arrives). The e1000e receives all multicast (RCTL.MPE);
+  virtio-net is promiscuous by default in QEMU.
+* **Alternatives:** stable-privacy addresses (RFC 7217) instead of
+  EUI-64; DHCPv6 for DNS.
+* **Why:** SLAAC + RDNSS is what QEMU's user networking and home routers
+  provide; MLD only matters with snooping switches, which the test setup
+  does not have; RFC 7217 needs a secret, which needs 0.9's CSPRNG.
+
+## D-1.5-2: one address type for both families (IPv4 as ::ffff:a.b.c.d)
+
+* **Choice:** inside the stack every address is a 16-byte `struct
+  netaddr`; IPv4 addresses are IPv4-mapped. Sockets, TCBs, the packet
+  filter and the reassembly keys use it; only the IP layers look at the
+  family. An `AF_INET6` socket is dual-stack unless `IPV6_V6ONLY` is set
+  (IPv4 peers appear as mapped addresses, as on Linux); an `AF_INET`
+  socket accepts only IPv4.
+* **Why:** one code path for TCP and UDP instead of two; dual-stack
+  listeners come for free.
+
+## D-1.5-3: socket system calls 240-253 and the BSD API in libc
+
+* **Choice:** fourteen new calls from 240 (SYS_SOCKET2 ... SYS_PF) that
+  take a `struct aurora_sockaddr6` (family, port, scope, 16-byte address);
+  the 0.4 calls stay for old programs. Aurora's libc layer gains
+  `<sys/socket.h>`, `<netinet/in.h>`, `<arpa/inet.h>`, `<netdb.h>`
+  (getaddrinfo with A and AAAA, numeric getnameinfo), `<sys/uio.h>`,
+  `<syslog.h>` (to stderr) and `getrandom()`. Sockets honour `O_NONBLOCK`
+  (EAGAIN, EINPROGRESS + SO_ERROR for connect) and now wake `poll()`
+  when they change (the 10 ms re-check of 0.4 remains as a fallback). `AURORA_NAMESERVER`
+  in the environment overrides the resolver's server (tests, IPv6-only
+  networks without RDNSS).
+* **Why:** ports such as Dropbear expect the BSD API; a separate address
+  structure keeps the kernel interface independent of `sockaddr` layout
+  details.
+
+## D-1.5-4: one source of randomness, a stopgap until 0.9
+
+* **Choice:** the stack takes every random value (TCP ISNs, ephemeral
+  ports [RFC 6056 algorithm 1], DNS query IDs and source ports, DHCP
+  transaction IDs, the DAD delay, RFC 8981 identifiers) from
+  `net_random_bytes()` in `kernel/net/netrand.c`. Until 0.9's ChaCha20
+  CSPRNG is merged it draws from `file_random64()`, the 0.6 xorshift/TSC
+  generator, which is **not cryptographically strong**. Dropbear seeds its
+  PRNG from `getrandom()` (SYS_GETRANDOM), the same stopgap.
+* **On the 0.9 merge:** replace the body of `net_random_bytes()` with
+  `random_bytes(buf, len)`; 0.9 already routes `file_random64()` and
+  SYS_GETRANDOM to the CSPRNG.
+* **Why:** a single function is a one-line change at the merge; until
+  then SSH keys and session keys generated on Aurora must not be trusted.
+
+## D-1.5-5: TCP: NewReno with SACK recovery, RFC 6298 timers, listen/accept
+
+* **Congestion control:** NewReno: slow start and congestion avoidance
+  of RFC 5681 with byte counting (RFC 3465, L = 2 MSS), an initial window
+  of 10 segments (RFC 6928), fast retransmit after 3 duplicate ACKs, fast
+  recovery per RFC 6582. When both ends agreed on SACK, recovery is
+  driven by the SACK scoreboard (RFC 6675, simplified: every hole below
+  the highest SACKed byte counts as lost, the pipe is outstanding minus
+  SACKed minus lost-not-retransmitted, cwnd = ssthresh during recovery).
+  CUBIC was not chosen: on the links Aurora runs on (slirp, a LAN) the
+  bandwidth-delay product is small and NewReno's behaviour is easier to
+  test exactly (host tests check each rule).
+* **Timers:** RFC 6298 SRTT/RTTVAR with Karn's rule (no samples from
+  retransmitted segments), 1 s minimum, 60 s maximum, exponential backoff;
+  SYN retries 6, data retries 8. The SACK scoreboard is discarded on a
+  timeout (RFC 2018 8). Zero windows are probed with one byte.
+* **Windows:** 128 KiB send and receive buffers (allocated per
+  connection), window scale 3 offered on every SYN, used only if both
+  sides offer it (RFC 7323). Out-of-order data is kept in the receive ring
+  and reported in SACK blocks (newest first). ACKs are sent for every
+  second segment and at the end of each receive batch.
+* **Passive open:** `listen` with a backlog of at most 16 (embryonic plus
+  completed-but-unaccepted connections); SYNs beyond it are dropped (the
+  peer retries); no SYN cookies. RST and SYN in a synchronized state get
+  RFC 5961 challenge ACKs unless the RST is exact.
+* **Not implemented:** timestamps (RFC 7323 3), PAWS, keep-alive probes
+  (SO_KEEPALIVE is accepted), urgent data, the Nagle algorithm
+  (TCP_NODELAY is accepted; sender silly-window avoidance holds back a
+  runt segment while more data follows).
+
+## D-1.5-6: fragment reassembly policy
+
+* **Choice:** one table of 8 pending datagrams (64 KiB each) for IPv4 and
+  IPv6, keyed by family, addresses, ID (and protocol for IPv4). Any
+  overlap with bytes already held discards the datagram and every later
+  fragment of it until its timer runs out (RFC 5722, applied to IPv4 as
+  well); an exact repeat of held bytes is ignored as a retransmission.
+  Non-final fragments must be a non-zero multiple of 8 bytes (only that
+  fragment is dropped); a second final fragment with another end, data
+  beyond the final end, or a datagram larger than 65535 bytes (minus the
+  headers) poisons the datagram. A ninth datagram evicts the oldest.
+  Timeouts: 30 s (IPv4) and 60 s (IPv6, RFC 8200); no ICMP "time
+  exceeded" is sent. Atomic IPv6 fragments (offset 0, M 0) are processed
+  in place (RFC 6946). The packet filter sees reassembled datagrams.
+* **Why:** overlapping fragments have no legitimate use and are the
+  classic evasion and crash vector; dropping the whole datagram is the
+  simplest rule to get right and to test.
+
+## D-1.5-7: bigger NIC rings for the TCP windows
+
+* **Choice:** virtio-net 128 receive and 128 transmit buffers (was 64/32),
+  e1000e 128/128 descriptors (was 64/32). TCP stops sending when the NIC
+  queue is full and resumes from the network task (no drops on transmit).
+* **Why:** with 1.5's windows a burst of 90 segments is normal; 32
+  transmit buffers made the sender drop its own segments.
+* **Throughput:** measured exactly like the 1.0g baseline (release build,
+  `-smp 1`, `bench tcp`/`bench tcprecv` with 4 MiB through slirp, TSC
+  timing calibrated against the host clock), see STATUS.md.
+
+## D-1.5-8: packet filter semantics
+
+* **Choice:** a pf subset: `set default pass|block`, `pass|block [in|out]
+  [quick] [inet|inet6] [proto P] [from A[/n] [port p[:q]]] [to A[/n]
+  [port p[:q]]] [keep state|no state]`. Last match wins unless `quick`;
+  `pass` keeps state by default; states (128, TCP from a SYN only, UDP,
+  ICMP echo by identifier) pass both directions without looking at the
+  rules. Neighbor discovery (ICMPv6 133-137) and DHCP client traffic
+  always pass. An outbound packet that is blocked makes the sending call
+  fail with EPERM ("blocked by the packet filter") instead of a silent
+  drop, so `connect` reports it at once. Rules are parsed in user space
+  by `pfctl` with the kernel's portable parser and loaded as binary
+  rules, which the kernel validates again (root only). `/home/pf.conf`,
+  if present, is loaded and enabled at boot; `/system/etc/pf.conf` is an
+  example. No NAT, no logging device, no tables or anchors, no
+  sequence-number tracking in TCP states.
+* **Why:** the familiar syntax and semantics, with what a single-host
+  firewall needs; the parser in user space keeps text handling out of the
+  kernel, while the kernel still checks every field it is given.
+
+## D-1.5-9: fuzz targets in 0.9's style
+
+* **Choice:** `tools/net_fuzz.py` builds six targets (ipv6, icmpv6_nd,
+  tcp_options, frag, pfconf, net6_rx) exactly as 0.9's `fuzz_build.py`
+  and 1.6's `media_fuzz.py` do: libFuzzer with ASan+UBSan when LLVM's
+  clang has it, else the deterministic driver
+  `tools/fuzz/harness/driver_main.c`, copied unchanged from 0.9 (same
+  SHA-256 as in `roadmap-0.9` and `roadmap-1.6`). `net6_rx` runs the real
+  receive path (stack.c, ipv6.c, tcp.c, frag.c, pf.c) with its own stubs
+  (`net6_stubs.c`, deterministic ISN so seeds reach established TCP
+  states). Seeds are generated by the script.
+* **Merge note:** 0.9's `fuzz_net` target links `stack.c` and `tcp.c`
+  with `net_stubs.c`; after the merge it also needs ipv6.c, frag.c,
+  pf.c, proto6.c, tcp_opt.c and netrand.c and the stubs `file_poll_wake`
+  and `file_random64` (or it can be replaced by `net6_rx`).
+
+## D-1.5-10: Dropbear 2026.94, client only, built without configure
+
+* **Choice:** `tools/dropbear_port.py` compiles Dropbear's client
+  (`dbclient`), `dropbearkey` and a crypto self-test (`dbselftest`, known
+  answers for SHA-2, HMAC, X25519, Ed25519, AES and libtommath) from the
+  pinned release (SHA-256 from its SHA256SUM), with a hand-written
+  `config.h`, `localoptions.h` and a small compatibility header
+  (`user/ports/dropbear`): no server, no agent, port forwarding, proxy
+  command, X11, security keys or post-quantum hybrids; `link()` reports
+  ENOSYS to it so it writes key files directly (Aurora has no hard
+  links); RLIMIT_CORE is accepted without effect; libtommath uses 32-bit
+  digits (`MP_32BIT`) because the libc has no 128-bit division helper.
+  `DROPBEAR_PASSWORD` supplies a password non-interactively.
+* **Server:** optional in the roadmap and **not done**: it needs `crypt()`,
+  a pty-based login and privilege separation (setresgid, multi-user
+  accounts), which Aurora does not have yet.
+* **Why:** the configure script cannot run on the Windows build host and
+  would make the build depend on the host; the object lists come from
+  Dropbear's own Makefile.in files, as newlib's and Lua's do.
+
+## D-1.5-11: the host-side SSH server for the tests
+
+* **Choice:** paramiko 3.5.1 in `build/ssh-venv`, installed with
+  `pip --require-hashes` from `tools/ssh_test_requirements.txt` (versions
+  and SHA-256 pinned, checked against PyPI), bound to 127.0.0.1 only, one
+  user, a random password per run and the public key the guest generates.
+  Windows' OpenSSH *server* is not installed on the host (only the client)
+  and installing services was not allowed. Dropbear sends its first
+  key-exchange packet before negotiation (a "guess"); paramiko 3.5.1
+  neither discards a wrong guess nor knows the RFC 8731 name
+  `curve25519-sha256`, so every handshake failed with "Bad hostkey
+  signature". The test server registers that name for paramiko's
+  curve25519 exchange and uses an Ed25519 host key, so Dropbear's guess
+  is correct (found with paramiko's debug log; OpenSSH's client was
+  unaffected).
+* **Why:** an SSH server under the test's control, on the loopback
+  interface only, exercising a real implementation other than Dropbear.
+
+## D-1.5-12: Wi-Fi stays out of 1.5
+
+* **Choice:** evaluation only (`docs/wifi-evaluation.md`): Intel
+  AX200/AX210 is the chipset to target later; firmware loading, the
+  802.11 client state machine and WPA2/WPA3 are estimated at 10-14k lines,
+  need hardware the project does not have (QEMU has no Wi-Fi model) and
+  0.9's CSPRNG. No driver in 1.5.
+
+## D-1.5-13: how the 1.5 network tests drive the guest
+
+* **Choice:** each scenario boots its own image with an `autorun` script
+  (tools/hwimage.py, D-0.8-10); output is read from the serial log. A
+  guest step that must wait for the host uses `netgate` (connects to a
+  host "gate" server and blocks until the test answers), so no fixed
+  sleeps synchronize host and guest. The crafted-fragment test replaces
+  slirp by a fake link: QEMU's `-netdev dgram` delivers raw Ethernet
+  frames between the guest and a Python peer on 127.0.0.1, which also
+  answers neighbor solicitations. Throughput reuses `tools/perf_test.py`'s
+  servers and timing.

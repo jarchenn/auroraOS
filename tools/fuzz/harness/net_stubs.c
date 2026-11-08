@@ -77,3 +77,22 @@ int e1000e_init(uint8_t mac[6], struct netdev *out)
 }
 void netlog_configure(void) {}
 void netlog_poll(void) {}
+
+/* merge 1.5 onto 0.9 (D-1.5-9): the stack's random source is the kernel
+ * CSPRNG (netrand.c -> random_bytes); here a fixed pattern keeps runs
+ * reproducible. file_poll_wake: socket readiness, nothing polls here. */
+void random_bytes(void *out, size_t len)
+{
+    for (size_t i = 0; i < len; i++)
+        ((uint8_t *)out)[i] = (uint8_t)(0x5A ^ i);
+}
+void file_poll_wake(void) {}
+
+/* 1.8 tracepoints in the stack: tracing is never enabled in the harness. */
+volatile uint32_t g_trace_mask;
+void trace_emit(uint32_t type, uint64_t a, uint64_t b)
+{
+    (void)type;
+    (void)a;
+    (void)b;
+}

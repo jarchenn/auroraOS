@@ -171,6 +171,18 @@ SOURCES = {
         "digest": "6fc2f95db32d6a188d9fed9b12450fdc574e66b709d94eafc7bded54aa81a163",
         "top": "uACPI-fd92d3f3bdd614afda47d08ff5fc373c6d1e4c27",
     },
+    # 1.5: Dropbear SSH (the dbclient client, with its bundled libtomcrypt
+    # and libtommath). SHA-256 as listed in the release directory's
+    # SHA256SUM (https://matt.ucc.asn.au/dropbear/releases/SHA256SUM),
+    # checked against the download on 2026-11-08. Only selected sources are
+    # compiled (tools/dropbear_port.py); its configure script is never run.
+    "dropbear": {
+        "version": "2026.94",
+        "url": "https://matt.ucc.asn.au/dropbear/releases/dropbear-2026.94.tar.bz2",
+        "algo": "sha256",
+        "digest": "e098034a843699200c8c977a991fff73159735bf795d5f72ef672c41a6b1ae81",
+        "top": "dropbear-2026.94",
+    },
 }
 
 # Single files pinned to a commit (0.7). stb has no releases; the commit is

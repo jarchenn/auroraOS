@@ -130,6 +130,10 @@ HOST_TEST_SOURCES = [
     "kernel/core/elf.c",
     "kernel/fs/pfs.c",
     "kernel/net/proto.c",
+    "kernel/net/proto6.c",
+    "kernel/net/frag.c",
+    "kernel/net/tcp_opt.c",
+    "kernel/net/pf.c",
     "kernel/drivers/acpi_tables.c",
     "kernel/fs/gpt.c",
     "kernel/fs/fat32.c",
@@ -308,6 +312,9 @@ def build_user(variant: str) -> dict:
 USER_SHARED = {
     "install": ["kernel/fs/gpt.c", "kernel/fs/fat32.c", "kernel/fs/espboot.c", "kernel/lib/format.c",
                 "kernel/lib/string.c"],
+    # 1.5: pfctl parses pf.conf with the kernel's portable parser.
+    "pfctl": ["kernel/net/pf.c", "kernel/net/proto.c", "kernel/net/proto6.c", "kernel/lib/format.c",
+              "kernel/lib/string.c"],
 }
 
 

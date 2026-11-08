@@ -35,8 +35,11 @@ FINDINGS = FUZZ / "findings"
 TARGETS = {
     "elf": ("fuzz_elf.c", ["kernel/core/elf.c", "kernel/lib/string.c"], []),
     "pfs": ("fuzz_pfs.c", ["kernel/fs/pfs.c", "kernel/lib/crc32.c", "kernel/lib/string.c"], []),
-    "net": ("fuzz_net.c", ["kernel/net/stack.c", "kernel/net/tcp.c", "kernel/net/proto.c",
-                           "kernel/lib/string.c", "kernel/lib/crc32.c", "kernel/lib/format.c",
+    # merge with 1.5 (D-1.5-9): the stack now also needs IPv6, fragment
+    # reassembly, pf, the TCP option parser and the stack's random source.
+    "net": ("fuzz_net.c", ["kernel/net/stack.c", "kernel/net/tcp.c", "kernel/net/proto.c", "kernel/net/proto6.c",
+                           "kernel/net/ipv6.c", "kernel/net/frag.c", "kernel/net/pf.c", "kernel/net/tcp_opt.c",
+                           "kernel/net/netrand.c", "kernel/lib/string.c", "kernel/lib/crc32.c", "kernel/lib/format.c",
                            "tools/fuzz/harness/net_stubs.c"], ["-DAURORA_FUZZ=1"]),
     "font": ("fuzz_font.c", ["kernel/graphics/font_check.c"], []),
     # 0.8 parsers, added when 0.8 and 0.9 were merged (every parser of
