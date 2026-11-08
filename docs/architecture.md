@@ -1,25 +1,32 @@
 # Architecture
 
-Aurora 0.7 is an SMP x86-64 kernel (1–16 CPUs; see [smp.md](smp.md)) with preemptively scheduled,
+Aurora 0.9.0 is an SMP x86-64 kernel (1–16 CPUs; see [smp.md](smp.md)) with preemptively scheduled,
 isolated user processes (ring 3, one address space each; see
 [processes.md](processes.md), [userland.md](userland.md)). Since 0.7 the
 desktop is user space too: a display server and one process per app,
 talking over local sockets and shared memory ([desktop.md](desktop.md)). A
 fault in any of them kills only that process; init restarts the display
-server.
+server. 0.8 added the drivers a UEFI PC needs (tested on QEMU's device
+models, [hardware.md](hardware.md)); 0.9 hardened kernel and user memory
+(NX, W^X, SMEP/SMAP/UMIP, guard pages, stack protector, static-PIE user
+programs with ASLR; [threat-model.md](threat-model.md)), and the 0.9.0 merge
+runs every 0.8 driver under those protections.
 
 ```
  Limine (UEFI or BIOS) ──► _start (entry.S) ──► kmain_early (Limine stack)
         serial ─► boot_collect (validate + copy Limine responses)
         fb_init ─► diagnostic console ─► cpu_detect ─► GDT/TSS ─► IDT
-        pmm_init (bitmap) ─► vmm_init (own page tables, CR3 switch)
+        pmm_init (bitmap) ─► pstore region claimed (0.8)
+        vmm_init (own page tables, W^X sections, CR3 switch)
+        ─► CR0.WP, SMEP, SMAP, UMIP on (0.9)
    switch_stack_and_call(guarded kernel stack) ──► kmain_stage2
         reclaim bootloader memory ─► heap ─► self-tests
         scheduler (task 0 = this stack, idle task) ─► BKL
         PIC remap + LAPIC virtual wire ─► PIT 250 Hz ─► PS/2 ─► sti
         ACPI tables ─► LAPIC + IOAPIC (PIC masked) ─► LAPIC timer
-        ─► start APs (INIT-SIPI-SIPI) ─► SCI/power button ─► HPET/TSC (0.8)
-        ─► PCI scan ─► AHCI, NVMe, GPT partitions (0.8)
+        ─► start APs (INIT-SIPI-SIPI) ─► SCI/power button
+        ─► CSPRNG seed: RDSEED/RDRAND, jitter (0.9) ─► HPET/TSC (0.8)
+        ─► PCI scan ─► virtio-rng (0.9) ─► AHCI, NVMe, GPT partitions (0.8)
         VFS: /system (initramfs, RO) + /home (ramfs, RW)
         virtio-blk found? ─► /home moves onto PFS on the data disk
         virtio-net or e1000e? ─► network task (DHCP, netlog)
@@ -41,7 +48,9 @@ server.
 | `tools/userland.py` | builds the sysroot (newlib, libc layer) and Lua (0.6) |
 | `kernel/memory/` | bitmap physical allocator, virtual layout, heap core + kernel heap |
 | `kernel/drivers/` | serial, framebuffer, PIC, LAPIC + IOAPIC, PIT, PS/2 controller (+ Caps Lock LED), keyboard & mouse decoders, ACPI tables (portable parser) + power, PCI, VirtIO core, virtio-blk, virtio-net |
-| `kernel/drivers/` (0.8) | PCI MSI/MSI-X, block layer, AHCI, NVMe, xHCI + USB HID/mass storage, e1000e, HDA, HPET; see [hardware.md](hardware.md) |
+| `kernel/drivers/` (0.8) | PCI MSI/MSI-X, block layer, AHCI, NVMe, xHCI + USB HID/mass storage (descriptors parsed in the portable `usb_desc.c`), e1000e, HDA, HPET; see [hardware.md](hardware.md) |
+| `kernel/arch/x86_64/uaccess.S` (0.9) | the only code that runs `stac`/`clac`: every kernel access to user memory (`copy_to_user`, `copy_from_user`, string copies) goes through it; `make check` enforces it |
+| `kernel/core/` (0.9) | hardening status and self-tests, CSPRNG, clocks, rlimits/OOM killer, kcov, UBSan runtime; `fs/wlog.c` is the test-build block write log |
 | `kernel/fs/` | path rules, VFS core + open-file table, ramfs and read-only backends, initramfs parser, PFS (persistent, copy-on-write) |
 | `kernel/graphics/` | rect math, surfaces + primitives (shared with user space), diagnostic console |
 | `user/gui/` | 0.7 desktop: display server, client library + toolkit + dialogs, TrueType text, apps (see [desktop.md](desktop.md)) |
@@ -50,8 +59,10 @@ server.
 
 Modules marked portable (decoders, event queues, rect math, VFS, initramfs,
 cmdline, textbuf, heap core, pmm core, formatter, ELF validator,
-PFS, network protocol parsing) contain no hardware access
-and are compiled unchanged into the host tests.
+PFS, network protocol parsing, GPT, FAT32, HID and USB descriptor parsing,
+the font check, crypto) contain no hardware access and are compiled
+unchanged into the host tests; the parsers of untrusted input also have
+libFuzzer targets (`tools/fuzz/`).
 
 ## Interrupt flow
 
@@ -103,6 +114,15 @@ app ─► redraw into a free shared buffer ─► C_COMMIT ─► damage ─►
   shared-memory pages, freed when the last mapping and descriptor go; the
   integration test checks the kernel heap returns to the same value after
   repeated app open/close cycles.
+
+* Device memory (0.8 under 0.9): DMA buffers (rings, PRP lists, xHCI
+  contexts, HDA buffers) are whole pages from the page allocator, used
+  through the HHDM (read/write, never executable); MMIO (BARs, MSI-X tables,
+  HPET, LAPIC/IOAPIC) is mapped uncached and never executable, writable only
+  when asked; the framebuffer is write-combining (if the PAT allows) and
+  never executable; the pstore region is ordinary RAM claimed at boot.
+  Drivers never touch user memory: device-node reads, writes and ioctls go
+  through kernel bounce buffers and `copy_to_user`/`copy_from_user`.
 
 See [memory.md](memory.md) for the address-space layout.
 

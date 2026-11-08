@@ -7,32 +7,45 @@
 
 Status values: **implemented+tested** (emulator evidence), **implemented+host-tested**
 (unit tests only), **implemented, manual**, **incomplete**, **not implemented**.
-"Emulator" means the real kernel running in QEMU 11.1.0 (TCG, `pc` machine);
+"Emulator" means the real kernel running in QEMU 11.1.0 (TCG, `pc` machine,
+`-cpu qemu64,+nx,+smep,+smap,+umip,+rdrand,+rdseed`, `virtio-rng-pci`);
 "host" means portable modules compiled into host unit tests with ASan+UBSan.
-The summary table is from the 0.8 run on 2026-11-07 (Windows 11 x86-64
-host, 16 cores) on commit e6dbc52 (the last code change of 0.8; later
-commits touch documentation only). Every guest suite was run at `-smp 1`
-and at `-smp 4` (`AURORA_TEST_SMP=4`) and fails on any lock-validator
-(`LOCKDEP`) report. The 30-minute SMP stress and the soak were **not**
-re-run on 0.8 (their rows are the 0.7 results). Since 0.8 all UEFI boots use
-the pinned OVMF. **All results are from QEMU; none from real hardware.**
+The summary table is the final 0.9.0 run on 2026-11-08 (Windows 11 x86-64
+host, 16 cores, shared with other agents' QEMU runs) on commit `18a4b38`,
+the last code change of the merge (later commits touch documentation only;
+host tests, `make check` and the fuzz-corpus replay ran on `dcbd176`, which
+differs only in `tools/interaction_test.py`). The `-smp 1` and `-smp 4`
+lanes ran side by side (`tools/run_suites.py` with separate
+`AURORA_TEST_RESULTS`). It was the sixth full run of the merged tree; the
+earlier ones found the bugs listed under "0.9.0" below. The test build has heap redzones,
+poison and quarantine plus the kernel UBSan runtime, and every guest wait
+fails on `AURORA_PANIC`, `LOCKDEP:` or `UBSAN:`. The 30-minute SMP stress
+and the soak were **not** re-run (their rows are the 0.7 results). Since 0.8
+all UEFI boots use the pinned OVMF. **All results are from QEMU; none from
+real hardware.**
 
 ## Summary of the final run
 
 | Suite | Command | Result |
 |---|---|---|
-| Host unit tests | `make test` | 14/14 suites, 7840 checks, 0 failures (new: gpt 37, fat32 219, hid 59) |
-| Image checks | `make check` | 27/27 (incl. 57 user programs: static, non-PIE, W^X) |
-| Boot smoke | `make smoke` | 5/5 at -smp 1 and 5/5 at -smp 4 (incl. 128 MiB) |
+| Host unit tests (ASan + UBSan) | `make test` | 17/17 suites, 8093 checks, 0 failures (new in 0.9.0: `usbdesc` 50; FAT32 regressions, `fat32` 247) |
+| Image checks | `make check` | 29/29 (64 user programs static PIE, RELATIVE relocations only, W^X, non-exec stack; STAC/CLAC only in `uaccess_*`; stack protector) |
+| Boot smoke | `make smoke` | 5/5 at -smp 1 and 5/5 at -smp 4 |
 | Guest interaction | `make integration` | 23/23 at -smp 1 and 23/23 at -smp 4 |
 | Desktop (0.7) | `make desktop` | 10/10 at -smp 1 and 10/10 at -smp 4 |
 | Persistent storage | `make storage` | 5/5 at -smp 1 and 5/5 at -smp 4 |
-| Networking | `make network` | 9/9 at -smp 1 and 9/9 at -smp 4 |
-| SMP + ACPI | `make smp` | 8/8, run twice (boot at 1/2/4/8, per-CPU work, TLB, power button, 120 s stress) |
-| Hardware drivers in QEMU (0.8) | `make hardware` | 12/12 at -smp 1 and 12/12 at -smp 4 (emulated devices only) |
-| SMP stress | `make stress` | (0.7 run, not repeated on 0.8) 1800 s at -smp 8: 552 fsstress runs, 62,983,200 bytes verified, 184 TCP transfers identical, 552 window open/close cycles, 0 panics, 0 lockdep reports |
-| POSIX userland | `make posix` | 10/10 at -smp 1 and 10/10 at -smp 4 (incl. the Lua 5.4.9 test suite) |
-| Soak | `make soak` | (0.7 run, not repeated on 0.8) 240 s at -smp 4, 1064 random actions, no panic or reset |
+| Networking | `make network` | 10/10 at -smp 1 and 10/10 at -smp 4 |
+| POSIX userland | `make posix` | 10/10 at -smp 1 and 10/10 at -smp 4 (fork-1000: free pages restored, heap +0 pages, 160 -> 160 heap objects) |
+| SMP + ACPI | `make smp` | 8/8 at -smp 1 and 8/8 at -smp 4 lanes (the suite boots 1/2/4/8 CPUs itself; 120 s stress at -smp 8) |
+| Hardware drivers in QEMU (0.8) | `make hardware` | 12/12 at -smp 1 and 12/12 at -smp 4 (emulated devices only; heap redzones + UBSan on, no report) |
+| Hardening (0.9) | `make hardening` | 9/9 at -smp 1 and 9/9 at -smp 4 |
+| TLS (0.9) | `make tls` | 5/5 at -smp 1 and 5/5 at -smp 4 |
+| Crash consistency | `make crashcheck` | virtio-blk and NVMe, each at -smp 1 and -smp 4: 1,000/1,000 cut points x 2 models (prefix; volatile write cache, 539 unflushed writes dropped); NVMe trace = write log (1,054 writes, 606 FLUSH) |
+| Parser fuzzers | `make fuzz` / `fuzz-run` | corpus replay clean for all 9 targets on the final commit; 125 s per target on the merged tree, no crash (see "0.9.0" below; one FAT32 finding fixed earlier) |
+| Syscall fuzzer | `make syscall-fuzz SECONDS=1800` | -smp 4, 4 threads, 1,822 s wall (916 guest-s; the host was loaded): 13,249,974 calls, 1,425 coverage PCs, 0 panics / 0 UBSan / 0 lockdep (commit `dcbd176`, same kernel and images as the final commit) |
+| SMP stress (30 min) | `make stress` | (0.7 run, not repeated) |
+| Soak | `make soak` | (0.7 run, not repeated) |
+
 
 ## Release 0.1 acceptance matrix
 
@@ -275,10 +288,105 @@ CPUs other than the boot CPU.
   faster than that is dropped by the emulator (the kernel's drop counters stay
   at 0).
 
+## 0.9.0: the 0.8 + 0.9 merge
+
+Branch `merge-0.8-0.9`: `roadmap-0.8` with `roadmap-0.9` merged in
+(`--no-ff`, no rebase), version `0.9.0`. Decisions D-0.9-15..21.
+
+### Conflicts and how they were resolved
+
+| File | Resolution |
+|---|---|
+| `kernel/core/log.c` | `klog_raw` keeps 0.9's serial-stall report and 0.8's pstore mirror |
+| `kernel/core/main.c` | both include sets; 0.9 `random_init`/`harden_report`/`virtio_rng_init` and 0.8 `hpet_init`/`sysnodes_init`/`hw_init_storage`, in that order |
+| `tools/aurora_env.py` | 0.9 CPU flags + virtio-rng; 0.8's optional boot image |
+| `tools/qemu_harness.py` | 0.8's `Guest(boot_disk=...)`, both `extra` users |
+| `tools/build.py` | `VERSION = "0.9.0"`; host-test sources from both |
+| `Makefile` | union of the targets |
+| Docs (`STATUS.md`, `decisions.md`, `roadmap.md`, `testing.md`, `DEPENDENCIES.md`) | both sides kept; 0.9 had rewritten `decisions.md` and `testing.md` with CRLF, merged after normalizing to LF |
+| Not a textual conflict, but did not link | 0.9's `kernel/lib/usbhid.c` stub and 0.8's `hid_parse.c` both defined `hid_parse`: the stub is removed, its fuzz target runs 0.8's parser (D-0.9-15). The `net` fuzz target needed stubs for 0.8's `e1000e_init`/`netlog_*` |
+
+### 0.8 drivers under the 0.9 protections
+
+| Item | Result |
+|---|---|
+| User memory (SMAP) | Audit of every 0.8 file for user-pointer use: all device-node I/O goes through `dev8_read`/`dev8_write` (a kernel bounce buffer, then `copy_to_user`/`copy_from_user`, which use the `uaccess_*` helpers); the ioctls (`AURORA_BLK_GETINFO`, `AURORA_AUDIO_GETINFO`) build a kernel struct and `copy_to_user` it; `/dev/pstore`, `/dev/hwinfo`, `/dev/disks` and the installer's `/dev/boot/*` reads fill kernel buffers. **No 0.8 code touched user memory directly, so no SMAP fix was needed**; `make check` finds `stac`/`clac` only in `uaccess_*` (7 instructions). Exercised under SMAP by `make hardware` (every guest logs `smep=1 smap=1 umip=1 wp=1 heap-debug=1 ubsan=on`) |
+| DMA buffers | page-allocator pages through the HHDM: RW, NX, write-back; no heap memory is used for DMA (so heap redzones cannot split a buffer) |
+| MMIO, MSI-X tables, HPET | `vmm_map_mmio`: uncached (PCD/PWT), NX, writable only on request. Fixed: the reuse lookup ran without `vmm_lock` and could hand a read-only alias to a writer |
+| Framebuffer | WC when the PAT allows, else UC; NX |
+| pstore region | ordinary RAM claimed at boot, RW/NX through the HHDM |
+| Kernel addresses | the recovered panic report and the pstore address now go to the serial port only (`klog_serial`), not the console, the pstore ring or netlog; `/dev/pstore` stays root-only (D-0.9-18) |
+| 0.8 user programs as static PIE + ASLR | `install`, `play`, `mixer`, `poweroff`, `blktest`, `stderrtest` and the rest: 64 programs ET_DYN, RELATIVE relocations only, W^X, non-exec stack (`make check`); their TLS segments are 8-aligned with sizes not a multiple of 16, i.e. the case 0.8's TLS rounding fix covers, now loaded at random bases |
+| TLS layout under PIE | 0.8's rounding fix (`round_up(memsz, p_align)`) and 0.9's `AT_BASE` bias compose; checked by `stderrtest` (8-aligned), `posixtest` (16-aligned, threads) and the new `tlsalign` (64-aligned, main thread and a second thread, run twice for two load biases) in `libc-tls-regression` |
+| Hardware entropy | RDSEED/RDRAND seed the CSPRNG as before; the HPET/TSC beat is mixed in with 0 credited bits (D-0.9-19) |
+
+### Fuzz targets for the 0.8 parsers
+
+libFuzzer + ASan + UBSan (LLVM 23.1.5), `tools/fuzz_build.py`; corpora in
+`tools/fuzz/corpus/` minimized with `-merge=1`.
+
+| Target | Code | Final run (125 s) | Finding |
+|---|---|---|---|
+| `hid` | `kernel/drivers/hid_parse.c` + `hid_get` on every field | 4,648,329 execs, no crash | none |
+| `gpt` | `kernel/fs/gpt.c` (CRC repair flags so mutation passes the checksums) | 177,761 execs, no crash | none |
+| `fat32` | `kernel/fs/fat32.c`: mount, lookup, read, mkdir, write, sync on a patched 64 MiB volume | 66,759 execs, no crash | **one, fixed**: cluster numbers from a damaged FAT/directory were followed off the volume (reads, and FAT writes, outside it); mount now validates the layout in 64 bits and every cluster number is range-checked. Regression: host `fat32` (`damaged_chain_stays_inside_volume`, `mount_checks_layout`) and `corpus/fat32/regress-fat32-cluster-off-volume` |
+| `usbdesc` | new `kernel/drivers/usb_desc.c` (config, string, hub descriptors), now used by xHCI, HID and mass storage | 13,813,063 execs, no crash | none by crash; the refactor drops endpoints with number 0 / zero packet size (would alias EP0's context) |
+| `wav` | new `user/bin/wav.h`, used by `play` | 14,642,081 execs, no crash | none by crash; 32-bit `sz + pad` wrap removed |
+| 0.9's `elf`, `pfs`, `net`, `font` (re-run on the merged tree) | | 26.0 M / 39.6 M / 12.1 M / 26.8 M execs, no crash | none |
+
+Earlier 150 s runs of the five new targets (after the FAT32 fix): hid 4.15 M,
+gpt 0.12 M, fat32 0.91 M, usbdesc 11.3 M, wav 14.7 M executions, no crash.
+
+### Bugs found by the merged runs (fixed, with the test that found them)
+
+* **Page-table page lost by fork loops** (`posix fork-1000`, both CPU
+  counts): task-stack page tables were created lazily and never freed; now
+  made at boot (D-0.9-20).
+* **HDA data loss after a long stall** (`hda-wav-playback` under load): the
+  driver lost ring laps it could not see in LPIB; it now uses elapsed time.
+  The same failures also contained QEMU's own drops (`hda_audio_overrun`,
+  8 KiB each); the test now accounts for exactly those (D-0.9-21).
+* **Typed keys repeated or lost under load** (`network` at -smp 4; one
+  character lost in the -smp 8 stress): QMP `send-key` released keys late
+  (the server's key repeat fired), and a starved guest let QEMU's small
+  PS/2 / USB HID queues overflow. The harness now sends press+release in
+  one `input-send-event` and `type_text` waits for the display server to
+  log each key press before sending the next (a lost key is an error).
+* **Focus races in tests**: the SMP stress accepted any `@@FOCUS` line after
+  Ctrl+2/3/4 and then closed the Terminal with Ctrl+W; `input-limits` typed
+  into Notes before Notes had keyboard focus. Both now wait for the right
+  app's focus.
+* **forktest and the kernel heap**: the heap never unmaps pages, so a higher
+  heap high-water mark looked like a lost page at -smp 4; forktest now
+  reports heap growth and the heap object count and accounts for them.
+* **USB interrupt endpoint never re-armed after a transfer error**: now
+  reset and re-armed (found while chasing one `usb-hid-no-ps2` failure at
+  -smp 4; that failure's cause is not proven, see the commit).
+* Minor: the mixer acknowledged an empty `P` message twice.
+
+### Open observation
+
+In the fifth run, with a 4-CPU syscall-fuzzer VM running beside both suite
+lanes, two -smp 4 boots logged `LOCKDEP: vmm held for 224 ms` / `heap held
+for 228 ms` (and 296/300 ms) right after `AURORA_BOOT_OK` (heap growth maps
+pages under `heap` -> `vmm`). It did not recur in the sixth run (two lanes,
+no fuzzer VM) or in any earlier run. The most likely cause is the vCPU being
+descheduled by the overloaded host while holding the lock (the guest cannot
+tell that apart from a long hold), as with the single `pmm` observation in
+0.9; this is not proven. The validator was left strict.
+
+### Not done
+
+* Nothing in 0.8 or 0.9 ran on real hardware.
+* The 24-hour syscall-fuzzer criterion is still not met (a 30-minute run on
+  the merged kernel is below).
+* The parser fuzzers ran for minutes, not hours.
+
 ## 0.9: Hardening
 
-Branch `roadmap-0.9`, version `0.9.0-pre` (0.8 not merged). Results below are
-from the 0.9 run on 2026-11-07 (Windows 11 x86-64, 16 cores), QEMU 11.1.0
+Built on branch `roadmap-0.9` (version `0.9.0-pre`, before the 0.8 merge).
+The results in this section are that branch's own run on 2026-11-07; the
+merged 0.9.0 results are the summary table at the top of this file (Windows 11 x86-64, 16 cores), QEMU 11.1.0
 (TCG, `pc` machine, `-cpu qemu64,+nx,+smep,+smap,+umip,+rdrand,+rdseed`,
 `virtio-rng-pci`). The test build adds the heap debug allocator and the
 minimal UBSan runtime; every guest wait fails on `AURORA_PANIC`, `LOCKDEP:`
@@ -345,7 +453,7 @@ run predates the 64 KiB heap cap (the cap only shortens heap-lock holds).
 | 2 | Two runs of one program get different stack, heap and mmap bases | implemented+tested | `make hardening` `aslr-differs` (stack, heap, mmap and code bases all differ; PIE) |
 | 3 | Syscall fuzzer: 24 hours at `-smp 4` with no panic/hang/sanitizer report, or every finding fixed with a reproducer | **partial** | 62-minute run at `-smp 4` (40.4 M calls, 0 panics, 0 UBSan, 0 lockdep, 0 stuck workers) after fixing F-0.9-1. The 24-hour criterion is **not yet met**; command: `make syscall-fuzz SECONDS=86400` (or `python tools/syscall_fuzz.py --smp 4 --seconds 86400`) |
 | 4 | Each parser fuzzer runs with no new crashes | implemented+tested | `make fuzz` replays the repo corpus clean; `make fuzz-run` fuzzes. One finding (font OOB) fixed and added as a regression seed |
-| 5 | Power-loss harness: 1,000 random cut points, all passing the three checks | implemented+tested | `make crashcheck`: 1,000/1,000 (virtio-blk; NVMe pending 0.8, D-0.9-12) |
+| 5 | Power-loss harness: 1,000 random cut points, all passing the three checks | implemented+tested | `make crashcheck`: 1,000/1,000 on virtio-blk and, since the 0.8 merge, on NVMe, each under two power-loss models (D-0.9-12, D-0.9-17) |
 | 6 | `getrandom` blocks before seeding and never after | implemented+tested | `make hardening` `getrandom-blocks-until-seeded`: after the seed is forgotten (test op, CPU/virtio sources distrusted) a non-blocking call gets EAGAIN, a blocking call waited 30.5 s (-smp 1) / 13.6 s (-smp 4) for interrupt entropy, then 1000/1000 non-blocking calls succeed; at boot the pool is seeded at ~60-240 ms (RDSEED, jitter, virtio-rng), before init starts |
 | 7 | HTTPS fetch from a public site succeeds; expired, self-signed and wrong-hostname certs are rejected each time | implemented+tested | `make tls`: example.com fetched over HTTPS with full validation against the shipped CA bundle; local servers with an expired, a self-signed and a wrong-name certificate each rejected for exactly that reason, and the valid local certificate accepted (D-0.9-14) |
 | 8 | A non-root fork bomb hits its limit; the desktop stays responsive | implemented+tested | `make hardening` `forkbomb-limited` (EAGAIN at `RLIMIT_NPROC`; Files opens afterwards) and `oom-no-panic` |
@@ -363,16 +471,33 @@ reference CPU.
 
 ### Crash-consistency claim
 
-Aurora's `/home` on PFS (virtio-blk) is crash-consistent against power loss:
-over 1,000 random cut points of the recorded block-write stream, `pfs_fsck`
-is clean, every file that was `fsync`ed before the cut is present and intact,
-and no file holds another file's data (PFS commits by writing the new
-superblock last, so a prefix shows the old or new committed state, never a
-mix). This covers the virtio-blk FLUSH path. It does **not** yet cover an
-NVMe device's FLUSH/FUA, which depends on 0.8's NVMe driver and is marked
-pending (D-0.9-12). The earlier 0.3 claim (QEMU process kills with
-`cache=writeback`, and the host model of a crash after every write) still
-holds.
+Aurora's `/home` on PFS is crash-consistent against power loss on both data
+paths that exist in 0.9.0: virtio-blk (0.3) and an NVMe GPT partition
+through the 0.8 block layer. For each, over 1,000 random cut points of the
+recorded block-write stream (`make crashcheck`, 150 `crashgen` rounds:
+1,054 writes, 606 flushes, 12 files), `pfs_fsck` is clean, every file that
+was `fsync`ed before the cut is present and intact, and no file holds
+another file's data. Each cut point is checked under two power-loss models:
+the ordered prefix of writes, and a volatile write cache in which every
+write after the last completed FLUSH survives only as a random subset in a
+random order (539 unflushed writes dropped across the run). PFS's commit
+(data and catalog, FLUSH, superblock, FLUSH) is what makes the second model
+pass.
+
+NVMe FLUSH/FUA (pending from 0.9e, D-0.9-12; done in the merge, D-0.9-17):
+the NVMe driver issues an NVM Flush (opcode 0) for every block-layer flush;
+it never uses FUA (PFS orders commits with flushes only). Every read/write
+is synchronous, so all earlier writes have completed when the Flush is
+submitted, which is what NVMe's Flush covers. Checked from the device's
+side: QEMU's own NVMe trace (`pci_nvme_write`, `pci_nvme_flush_ns`) showed
+exactly the write log's sequence, 1,054 writes and 606 FLUSH commands in
+the same order; the controller reports a volatile write cache (VWC=1), and
+`storage-irq-modes` checks that a raw `AURORA_BLK_FLUSH` reaches the device.
+Not covered: real disks (only QEMU's NVMe and virtio-blk models), AHCI and
+USB mass-storage `/home` (their flush commands exist, FLUSH CACHE and
+SYNCHRONIZE CACHE, but no replay ran through them). The earlier 0.3 claim
+(QEMU process kills with `cache=writeback`, and the host model of a crash
+after every write) still holds.
 
 ### Syscall fuzzer
 

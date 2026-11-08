@@ -542,8 +542,8 @@ D-0.9-N so the two sets never collide.
   (`kernel/fs/wlog.c`) to stream every write and flush to QEMU's ISA debug
   console (`-debugcon`). `tools/crashcheck.py` replays any prefix of the log
   onto a blank image and runs `pfs_fsck` plus a per-file check. Verifying
-  NVMe FLUSH/FUA depends on 0.8's NVMe driver and is marked pending; the
-  virtio-blk flush path is covered.
+  NVMe FLUSH/FUA depended on 0.8's NVMe driver and was marked pending; it
+  was done in the merge (D-0.9-17).
 * **Why:** replaying recorded writes models power loss at any instant without
   real power loss, and reuses PFS's own shadow-paging commit order.
 
@@ -576,3 +576,87 @@ D-0.9-N so the two sets never collide.
   reporting BearSSL's error by name instead of a raw number, and is fixed.
 * **Why:** a negative TLS test is only evidence if it fails for the intended
   reason.
+
+<!-- ============ merging 0.8 and 0.9 (version 0.9.0) ============ -->
+
+## D-0.9-15: one HID report-descriptor parser, 0.8's
+
+* **Choice:** 0.9d's stand-alone stub (`kernel/lib/usbhid.c`) is removed;
+  the fuzz target `hid` runs 0.8's parser (`kernel/drivers/hid_parse.c`, the
+  one `usb_hid.c` uses) and `hid_get` on every field it reports. The 0.9
+  corpus moved with it.
+* **Why:** both defined `hid_parse` (the merged kernel did not link), and a
+  fuzz target is only evidence for the code the driver runs.
+
+## D-0.9-16: USB descriptors parsed in one portable, fuzzed place
+
+* **Choice:** the configuration-descriptor walks in `xhci.c`, `usb_hid.c`
+  and `usb_msc.c`, plus string and hub descriptors, move into
+  `kernel/drivers/usb_desc.c` (host test `usbdesc`, fuzz target `usbdesc`).
+  A descriptor that runs past the buffer ends the walk; endpoints with number
+  0, reserved address bits or a zero packet size are dropped (number 0 would
+  have aliased the control endpoint's device-context slot); only alternate
+  setting 0 is used (Aurora never sends SET_INTERFACE); the configuration
+  buffer is cleared before each read so a short reply cannot reuse the
+  previous device's bytes.
+* **Why:** every parser of untrusted input needs a fuzz target from 0.9 on,
+  and three copies of the same walk could not have one.
+
+## D-0.9-17: crash consistency through the NVMe path
+
+* **Choice:** the write log also wraps the 0.8 block-layer `/home`
+  (`hw_attach_home`), and `tools/crashcheck.py --device nvme` boots with
+  `/home` on an NVMe GPT partition. Besides replaying the log, it records
+  QEMU's own NVMe trace events (`pci_nvme_write`, `pci_nvme_flush_ns`) and
+  requires the device's sequence of writes and FLUSH commands to equal the
+  write log's. Every cut point is checked under two power-loss models: the
+  ordered prefix (0.9e) and a volatile write cache (everything before the
+  last completed FLUSH survives; of the later writes a random subset
+  survives, in random order). The NVMe driver never sets FUA; PFS orders its
+  commit with FLUSH only (data + catalog, FLUSH, superblock, FLUSH).
+* **Why:** the 0.9e claim covered virtio-blk only; the device-side trace
+  shows that the driver issues FLUSH at every PFS barrier, and the cache
+  model checks the claim against a disk that reorders unflushed writes,
+  which the ordered-prefix model alone cannot.
+
+## D-0.9-18: kernel addresses from the 0.8 debug paths stay on the serial port
+
+* **Choice:** the next boot echoes a recovered panic report (`pstore| ...`,
+  which holds RIPs, registers, CR3 and a backtrace) and the pstore region's
+  physical address with `klog_serial`, so they reach the serial port only,
+  not the console, this boot's pstore ring or the UDP log. The full report
+  stays readable through `/dev/pstore`, which is root-only.
+* **Why:** D-0.9's "no kernel pointers in user-visible logs" rule applies to
+  0.8's new log consumers (pstore ring, netlog) as much as to the console.
+
+## D-0.9-19: HPET/TSC beat mixed into the CSPRNG, uncredited
+
+* **Choice:** `hpet_init` samples the TSC at 64 HPET counter changes and
+  mixes them into the pool with a credit of 0 bits.
+* **Why:** cheap extra input; under emulation both clocks derive from the
+  host's clock, so no entropy estimate could be argued (D-0.9-8). RDSEED,
+  boot jitter, interrupt timing and virtio-rng still do the seeding.
+
+## D-0.9-20: task-stack page tables are created at boot
+
+* **Choice:** `vmm_init` creates the page tables for every task-stack slot
+  (`MAX_TASKS`, about 4 pages) instead of on first use.
+* **Why:** `posix fork-1000` lost one page on the merged kernel at both CPU
+  counts: a dead task waiting to be reaped made the next fork take a new
+  slot, and crossing a 2 MiB boundary allocated a page table that was never
+  freed. More kernel tasks after the 0.8 merge moved that boundary into the
+  loop's range; the bound cost is fixed and small.
+
+## D-0.9-21: HDA position survives stalls; the audio test separates QEMU's drops
+
+* **Choice:** the HDA driver uses elapsed time to restore ring laps that
+  LPIB alone cannot show (a CPU that did not look for longer than one lap),
+  so a long stall becomes a counted underrun. The hardware test records
+  QEMU's `hda_audio_overrun` trace and accepts, besides silence gaps backed
+  by counted underruns, exactly one 2048-frame hole per overrun QEMU
+  reported; every other frame must be bit-exact and in order.
+* **Why:** on a loaded host both happened: the driver lost data after long
+  stalls without noticing, and QEMU 11's hda-codec (timer mode only) drops
+  its 8 KiB backend buffer when the audio backend falls behind. The second
+  is outside Aurora; the test now proves the guest's part frame by frame
+  instead of failing on, or ignoring, the emulator's.

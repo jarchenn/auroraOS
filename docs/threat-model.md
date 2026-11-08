@@ -121,7 +121,7 @@ use (`user_range_ok` + the `uaccess` helpers); all run under the BKL.
 | No sandboxing / MAC | A compromised app has all of its uid's authority | Deferred to 1.x |
 | BKL | All syscalls serialize; no fine-grained concurrency bugs, but no isolation of subsystems either | Known since 0.5 |
 | TLS 1.2 only, no client certs, no revocation (CRL/OCSP) | Weaker than a modern browser; a revoked cert is still accepted until the CA bundle is updated | BearSSL 0.6 scope (D-0.9-13) |
-| NVMe flush/FUA not verified | Crash consistency proven for virtio-blk only | Pending 0.8's NVMe driver (D-0.9-12) |
+| Crash consistency shown on QEMU models only | virtio-blk and NVMe pass the replay (NVMe FLUSH checked against QEMU's device trace); AHCI and USB `/home` and real disks are not covered | D-0.9-12, D-0.9-17 |
 | Single CA bundle, manual update | No automatic trust-store updates | Update path is "replace `/system/etc/cacert.pem`" (D-0.9-13) |
 | Fuzzing time-bounded | The 24-hour syscall-fuzzer run is not yet met in CI | Command recorded in STATUS.md |
 | No ASLR for the kernel | Kernel text is at a fixed address | Deferred (roadmap lists kernel ASLR as later) |

@@ -137,18 +137,19 @@ system are driven through the desktop.
 | panic-log-warm-reboot | `echo panic > /dev/pstore`, QMP `system_reset`; the next boot logs and serves the report (OVMF and SeaBIOS) |
 | udp-log-streaming | `netlog=10.0.2.2:PORT`: a host UDP socket receives the log from its first line, every boot milestone, and a line written later; nothing dropped |
 | time-hpet-tsc-rtc | HPET present; TSC within 2 % of HPET over 1 s of HPET time; the host's wall clock agrees within 25 %; RTC within 30 s of the host |
-| storage-irq-modes | NVMe + AHCI raw writes/reads (mixed sizes, PRP lists) with MSI-X/MSI, `pci=nomsix`, `pci=nomsi`; every completion preceded by its interrupt |
+| storage-irq-modes | NVMe + AHCI raw writes/reads (mixed sizes, PRP lists) with MSI-X/MSI, `pci=nomsix`, `pci=nomsi`; every completion preceded by its interrupt; `AURORA_BLK_FLUSH` reached the NVMe device as an NVM Flush (since 0.9.0) |
 | gpt-partitions | a GPT written by an independent Python writer; partitions and the Aurora `/home`; a damaged primary header falls back to the backup (SeaBIOS boot: OVMF repairs the table itself) |
 | e1000e-network | `network_test.py` with `AURORA_TEST_NIC=e1000e` (DHCP, ICMP, DNS, UDP, TCP, HTTP), then MSI-X counters |
 | hda-wav-playback | `play` at 100 % and 50 % volume through the mixer; QEMU's wav capture holds every frame bit-exact |
 | usb-hid-no-ps2 | `-machine i8042=off`; USB keyboard behind a hub opens the Terminal and types a command; USB mouse moves the cursor and scrolls |
 | usb-mass-storage | raw I/O on a usb-storage stick; the host image file holds the written bytes |
 | install-and-boot | OVMF boots the live image from usb-storage; `install --yes nvme0`; NVMe boots alone; a file saved to `/home` survives a power cycle |
-| libc-tls-regression | stderr as the first stdio use (the 0.6 TLS layout bug) |
+| libc-tls-regression | stderr as the first stdio use (the 0.6 TLS layout bug); since 0.9.0 also `tlsalign`: a 64-aligned TLS segment in the main thread and a second thread, run twice (two PIE load biases) |
 
 `AURORA_TEST_NIC=e1000e` runs any suite on the e1000e model;
 `AURORA_OVMF=qemu` uses QEMU's bundled firmware instead of the pinned one.
 Results: `build/test-results/hardware.json`.
+
 ## 10. Hardening (0.9): `make hardening`, `make crashcheck`, `make tls`, `make fuzz`, `make syscall-fuzz`
 
 0.9 adds these suites. Every guest wait also fails on a `UBSAN:` report, in
@@ -168,9 +169,15 @@ addition to `AURORA_PANIC` and `LOCKDEP:`.
   responsive, and the OOM killer killing a hog without a panic.
 * **`make crashcheck`** (`tools/crashcheck.py`): boots the test build with
   the block-layer write log on QEMU's debug console, runs `crashgen` (writes
-  + fsync + marks), then replays 1,000 random cut points onto a blank image
-  and checks that `pfs_fsck` is clean, every fsynced file is intact, and no
-  file holds another's data.
+  + fsync + marks), then rebuilds the disk at 1,000 random cut points and
+  checks that `pfs_fsck` is clean, every fsynced file is intact, and no
+  file holds another's data. It runs twice: `--device virtio` (virtio-blk
+  data disk) and `--device nvme` (0.9.0: `/home` on an NVMe GPT partition
+  through the 0.8 block layer; QEMU's NVMe trace must show the same sequence
+  of writes and FLUSH commands as the write log). Every cut point is checked
+  under two power-loss models: the ordered prefix of writes, and a volatile
+  write cache (writes after the last completed FLUSH survive only as a
+  random subset in random order).
 * **`make tls`** (`tools/tls_test.py`): a local server with an expired, a
   self-signed and a wrong-hostname certificate is rejected each time; a
   public HTTPS fetch (example.com) succeeds with full chain + hostname
@@ -178,8 +185,12 @@ addition to `AURORA_PANIC` and `LOCKDEP:`.
 * **`make fuzz`** / **`make fuzz-run`** (`tools/fuzz_build.py`): the
   host-side parser fuzzers (libFuzzer, or a deterministic mutation driver if
   libFuzzer is absent) for the ELF loader, PFS image mount,
-  IPv4/UDP/TCP/DNS/DHCP, fonts and USB HID report descriptors. `ci` replays
-  the repo corpus (regression); `run` fuzzes for a while.
+  IPv4/UDP/TCP/DNS/DHCP and fonts, and (0.9.0, the 0.8 parsers) USB HID
+  report descriptors (`hid`, 0.8's parser plus field extraction), GPT
+  (`gpt`), FAT32 (`fat32`: mount, lookup, read, mkdir, write, sync on a
+  damaged volume), USB configuration/string/hub descriptors (`usbdesc`) and
+  WAV headers (`wav`). `ci` replays the repo corpus (regression); `run`
+  fuzzes for a while.
 * **`make syscall-fuzz`** (`tools/syscall_fuzz.py`): the coverage-guided
   syscall fuzzer in QEMU at `-smp 4`. The fuzz kernel adds
   `-fsanitize-coverage=trace-pc`; `init` runs `sysfuzz` (4 worker threads,
@@ -189,7 +200,13 @@ addition to `AURORA_PANIC` and `LOCKDEP:`.
 
 Host unit tests added in 0.9: `random` (ChaCha20/BLAKE2s vs. the RFC
 vectors), `font` (the TrueType sanity check), heap-debug cases in `memory`,
-and the static-PIE relocation cases in `elf`.
+and the static-PIE relocation cases in `elf`. Added in 0.9.0 (the merge):
+`usbdesc`, and the FAT32 fuzz-finding regressions in `fat32`.
+
+`tools/run_suites.py --smp N suite...` runs guest suites in a row (including
+`crashcheck-virtio` and `crashcheck-nvme`); with `AURORA_TEST_RESULTS=DIR`
+two runs at different CPU counts can go side by side without sharing logs,
+disks or JSON results.
 
 ## Manual checks
 

@@ -181,8 +181,8 @@ Evidence and the acceptance matrix are in `STATUS.md`; decisions D-0.9-* in
   finding becomes a regression test; the corpus lives in the repo.
 * 0.9e crash consistency: a block-layer write log that replays any prefix of
   writes, and a PFS fsck. 1,000 random cut points each pass fsck, fsynced
-  files intact, and no file holding another's data (virtio-blk; NVMe pending
-  0.8).
+  files intact, and no file holding another's data (virtio-blk, and NVMe since the
+  0.8 merge).
 * 0.9f entropy and time: a ChaCha20/BLAKE2s CSPRNG seeded from
   RDSEED/RDRAND, jitter, interrupt timing and virtio-rng; a blocking
   `getrandom`; separate monotonic and wall clocks with `clock_settime`.
