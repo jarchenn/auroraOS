@@ -14,8 +14,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 BUILD = ROOT / "build"
 # Where guest suites put logs, screenshots and JSON results. Two runs at
-# different -smp counts can go side by side with AURORA_TEST_RESULTS set.
-RESULTS = Path(os.environ["AURORA_TEST_RESULTS"]) if os.environ.get("AURORA_TEST_RESULTS") else BUILD / "test-results"
+# different -smp counts can go side by side with AURORA_TEST_RESULTS set
+# (relative to the repository; always absolute, QEMU runs in a temp dir).
+RESULTS = (ROOT / os.environ["AURORA_TEST_RESULTS"]).resolve() if os.environ.get("AURORA_TEST_RESULTS") else BUILD / "test-results"
 IS_WINDOWS = os.name == "nt"
 EXE = ".exe" if IS_WINDOWS else ""
 
