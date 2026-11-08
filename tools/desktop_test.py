@@ -36,7 +36,7 @@ import imgdiff  # noqa: E402
 from qemu_harness import Guest, GuestError  # noqa: E402
 from interaction_test import Desktop, TITLE_H  # noqa: E402
 
-OUT = env.BUILD / "test-results"
+OUT = env.RESULTS
 SHOTS = OUT / "desktop"
 IMG = env.BUILD / "test" / "aurora.img"
 GOLDEN = env.ROOT / "tests" / "golden"

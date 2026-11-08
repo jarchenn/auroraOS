@@ -29,7 +29,7 @@ import aurora_env as env  # noqa: E402
 from qemu_harness import Guest, GuestError  # noqa: E402
 
 IMG = env.BUILD / "test" / "aurora.img"
-OUT = env.BUILD / "test-results"
+OUT = env.RESULTS
 HOST_IP = "10.0.2.2"
 TEST_NAME = "aurora-tls.test"
 

@@ -28,7 +28,7 @@ from qemu_harness import Guest, GuestError  # noqa: E402
 from interaction_test import Desktop, term_focus  # noqa: E402
 
 IMG = env.BUILD / "test" / "aurora.img"
-OUT = env.BUILD / "test-results"
+OUT = env.RESULTS
 
 # Self-test ids (abi/aurora_abi.h enum aurora_harden_test).
 HT = {"NX_DATA": 1, "NX_STACK": 2, "NX_HEAP": 3, "TEXT_WRITE": 4, "RODATA_WRITE": 5, "SMAP_READ": 6,

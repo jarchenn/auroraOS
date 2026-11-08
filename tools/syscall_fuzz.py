@@ -24,7 +24,7 @@ import aurora_env as env  # noqa: E402
 from qemu_harness import Guest, GuestError  # noqa: E402
 
 IMG = env.BUILD / "fuzz" / "aurora.img"
-OUT = env.BUILD / "test-results"
+OUT = env.RESULTS
 
 
 def main():
