@@ -232,8 +232,32 @@ class Guest:
         time.sleep(0.03 + 0.012 * len(keys) * 2)
 
     def type_text(self, text):
+        # Flow control: the next character is sent only after the display
+        # server has logged every key press of this one (@@KEY, test
+        # builds). Without it a guest starved by a loaded host fell behind,
+        # QEMU's small PS/2 / USB HID queues overflowed and a character was
+        # silently lost ("tcpecho 10.0.2.2 3827" for port 53827 in the -smp 8
+        # stress of the 0.9.0 merge run). A lost key is now an error here.
         for ch in text:
-            self.key(*char_keys(ch))
+            keys = char_keys(ch)
+            start = len(self.serial_path.read_bytes()) if self.serial_path.exists() else 0
+            self.key(*keys)
+            deadline = time.time() + 15
+            while True:
+                try:
+                    with open(self.serial_path, "rb") as f:
+                        f.seek(start)
+                        seen = f.read().count(b"@@KEY key=")
+                except FileNotFoundError:
+                    seen = 0
+                if seen >= len(keys):
+                    break
+                if not self.alive():
+                    raise GuestError(f"QEMU exited while typing {text!r}")
+                if time.time() > deadline:
+                    raise GuestError(f"keystroke {ch!r} of {text!r} never reached the display server "
+                                     f"({seen} of {len(keys)} key presses logged)")
+                time.sleep(0.01)
         # Let the last key be fully delivered before the caller does
         # something else (e.g. a mouse drag), so no final keystroke is lost.
         time.sleep(0.15)
