@@ -216,6 +216,19 @@ static void release_range(struct mm *m, uint64_t start, uint64_t end)
             bstart = va;
         }
     }
+    /* 1.1 fix: a range that ends in a hole (absent page tables) left the
+     * loop above through `continue` with cleared PTEs neither flushed nor
+     * released. The pages leaked, and worse, this CPU's TLB still mapped
+     * them: after brk grew again the process kept using the old page until
+     * the entry was evicted or the process moved to another CPU, which then
+     * faulted in a fresh zero page - the writes in between were lost
+     * (heap corruption in clang during the self-hosted build, newlib's
+     * free() unlinking a chunk whose links had become zero). */
+    if (n) {
+        flush_range(m, bstart, (end - bstart) / PAGE_SIZE);
+        for (int i = 0; i < n; i++)
+            pmm_page_release(batch[i]);
+    }
 }
 
 static int vma_insert(struct mm *m, struct vma v)
