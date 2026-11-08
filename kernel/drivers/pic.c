@@ -110,3 +110,12 @@ void pic_mask_all(void)
     mask = 0xFFFF;
     write_masks();
 }
+
+/* 1.4 S3: the PICs come back from firmware in an unknown state. */
+void pic_resume(void)
+{
+    uint16_t saved = mask;
+    pic_init();
+    mask = saved;
+    write_masks();
+}

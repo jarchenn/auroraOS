@@ -144,6 +144,7 @@ long errno_from(long kernel_err);
 /* Boot: starts /system/bin/init (pid 1), which reaps orphans. */
 void process_start_init(void);
 void process_init_clock(void);   /* reads the RTC; file times use it */
+void process_resync_clock(void); /* 1.4: re-reads the RTC after S3 */
 uint64_t process_boot_epoch(void); /* seconds since 1970 at boot (RTC) */
 
 #endif

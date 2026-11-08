@@ -16,12 +16,16 @@
 #include "arch/x86_64/io.h"
 #include "arch/cpu.h"
 #include "core/sched.h"
+#include "drivers/acpi_aml.h"
 #include "lib.h"
 
 static struct acpi_info info;
 static bool parsed, s5_ready;
 static char desc[128] = "ACPI not found";
 static const char *rsdp_source = "none";
+static uint64_t rsdp_phys;
+
+uint64_t acpi_rsdp_phys(void) { return parsed ? rsdp_phys : 0; }
 
 bool acpi_available(void) { return s5_ready; }
 const char *acpi_describe(void) { return desc; }
@@ -53,6 +57,7 @@ static const uint8_t *find_rsdp(void)
         const uint8_t *r = map_phys(NULL, g_boot.rsdp_phys, 36);
         if (r && !memcmp(r, "RSD PTR ", 8) && acpi_checksum_ok(r, 20)) {
             rsdp_source = "bootloader";
+            rsdp_phys = g_boot.rsdp_phys;
             return r;
         }
     }
@@ -66,14 +71,17 @@ static const uint8_t *find_rsdp(void)
             const uint8_t *r = e ? acpi_scan_rsdp(e, 1024) : NULL;
             if (r) {
                 rsdp_source = "EBDA scan";
+                rsdp_phys = ebda + (uint64_t)(r - e);
                 return r;
             }
         }
     }
     const uint8_t *rom = map_phys(NULL, 0xE0000, 0x20000);
     const uint8_t *r = rom ? acpi_scan_rsdp(rom, 0x20000) : NULL;
-    if (r)
+    if (r) {
         rsdp_source = "BIOS area scan";
+        rsdp_phys = 0xE0000 + (uint64_t)(r - rom);
+    }
     return r;
 }
 
@@ -114,6 +122,7 @@ bool acpi_init(void)
 
 void acpi_poweroff(void)
 {
+    acpi_poweroff_aml(); /* 1.4: _PTS(5) and \_S5 through uACPI; returns on failure */
     if (!s5_ready)
         return;
     klog("acpi: entering S5 (power off)");

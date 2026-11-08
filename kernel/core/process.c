@@ -1006,6 +1006,16 @@ static void init_exited(void *ctx, int pid, const char *name, int status, const 
 
 static int64_t epoch_now(void) { return (int64_t)(boot_epoch + time_ms() / 1000); }
 
+/* 1.4: after S3 the wall clock moved on while uptime did not. */
+void process_resync_clock(void)
+{
+    extern int64_t rtc_read_epoch(void);
+    int64_t now = rtc_read_epoch();
+    uint64_t up = time_ms() / 1000;
+    if (now > 0 && (uint64_t)now >= up)
+        boot_epoch = (uint64_t)now - up;
+}
+
 void process_init_clock(void)
 {
     extern int64_t rtc_read_epoch(void);

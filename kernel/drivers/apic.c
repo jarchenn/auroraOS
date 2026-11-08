@@ -236,3 +236,49 @@ bool lapic_send_sipi(uint32_t dest, uint8_t page) { return send_icr(dest, (6u <<
 void lapic_broadcast_ipi(uint8_t vector) { send_icr(0, vector | (3u << 18)); } /* all excluding self */
 
 void apic_timer_tick(void) { sched_tick(); }
+
+/* ---- 1.4: S3 ------------------------------------------------------------------ */
+#define IOAPIC_MAX_PINS 120
+static uint32_t saved_redir[ACPI_MAX_IOAPICS][IOAPIC_MAX_PINS][2];
+
+void apic_suspend(void)
+{
+    if (!active)
+        return;
+    for (int i = 0; i < nioapic; i++)
+        for (uint32_t p = 0; p < ioapics[i].count && p < IOAPIC_MAX_PINS; p++) {
+            saved_redir[i][p][0] = ioapic_read(&ioapics[i], 0x10 + 2 * p);
+            saved_redir[i][p][1] = ioapic_read(&ioapics[i], 0x10 + 2 * p + 1);
+        }
+}
+
+/* Periodic LAPIC timer with the count calibrated at boot (no recalibration:
+ * the PIT is not running yet on an AP that restarts). */
+static void timer_restart(void)
+{
+    if (!timer_count)
+        return;
+    lapic_write(LAPIC_TIMER_DIV, 0x3);
+    lapic_write(LAPIC_LVT_TIMER, APIC_TIMER_VECTOR | LVT_PERIODIC);
+    lapic_write(LAPIC_TIMER_INIT, timer_count);
+}
+
+void apic_resume_bsp(void)
+{
+    if (!active)
+        return;
+    lapic_setup_local();
+    for (int i = 0; i < nioapic; i++)
+        for (uint32_t p = 0; p < ioapics[i].count && p < IOAPIC_MAX_PINS; p++) {
+            ioapic_write(&ioapics[i], 0x10 + 2 * p, LVT_MASKED); /* masked while rewriting */
+            ioapic_write(&ioapics[i], 0x10 + 2 * p + 1, saved_redir[i][p][1]);
+            ioapic_write(&ioapics[i], 0x10 + 2 * p, saved_redir[i][p][0]);
+        }
+    timer_restart();
+}
+
+void apic_resume_ap(void)
+{
+    lapic_setup_local();
+    timer_restart();
+}

@@ -135,6 +135,19 @@ SOURCES = {
         "digest": "8ae4d2d73161cc2335f5675d3b8b6edfa0642301679764a246940488ea3ce20d",
         "top": "edk2-stable202605-r1-bin",
     },
+    # 1.4: uACPI, the AML interpreter (D-1.4-1). Release 6.1.1 is tag 6.1.1
+    # = commit fd92d3f3bdd614afda47d08ff5fc373c6d1e4c27; the archive is
+    # GitHub's tarball of that commit. uACPI publishes no digest, so the
+    # SHA-256 is the one of the archive downloaded twice (identical) and
+    # inspected on 2026-11-07 (see DEPENDENCIES.md). Only source/ and
+    # include/ are compiled, by tools/build.py; nothing in it is run.
+    "uacpi": {
+        "version": "6.1.1",
+        "url": "https://codeload.github.com/uACPI/uACPI/tar.gz/fd92d3f3bdd614afda47d08ff5fc373c6d1e4c27",
+        "algo": "sha256",
+        "digest": "6fc2f95db32d6a188d9fed9b12450fdc574e66b709d94eafc7bded54aa81a163",
+        "top": "uACPI-fd92d3f3bdd614afda47d08ff5fc373c6d1e4c27",
+    },
 }
 
 # Single files pinned to a commit (0.7). stb has no releases; the commit is

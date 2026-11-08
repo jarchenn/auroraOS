@@ -108,12 +108,16 @@ enum aurora_syscall {
     SYS_SENDMSG = 104,      /* (fd, const struct aurora_msg *) -> bytes */
     SYS_RECVMSG = 105,      /* (fd, struct aurora_msg *) -> bytes (0 = peer closed) */
     SYS_TEST_EVENT = 106,   /* (const char *text, len): "@@text" on the serial log, test builds */
-    SYS_POWER = 107,        /* (how): 1 restart, 2 power off; root only; syncs /home first */
+    SYS_POWER = 107,        /* (how): 1 restart, 2 power off, 3 suspend (S3, 1.4); root only; syncs /home first */
     SYS_KLOG = 108,         /* (struct aurora_klog *): kernel log statistics and heap use */
     SYS_CPUINFO = 109,      /* (struct aurora_cpus *) */
     SYS_PROCLIST = 110,     /* (struct aurora_procs *) */
     SYS_TESTOP = 111,       /* (op, arg, void *out): test builds only (TLB shootdown test) */
     SYS_COUNT = 112,
+    /* 1.4 (power management); numbers from 220 so they follow every other
+     * release's additions */
+    SYS_POWER_STATUS = 220, /* (struct aurora_power_status *): battery, AC, lid, backlight, sleep */
+    SYS_COUNT_14 = 221,
 };
 
 /* errno values (negated in system call results). Identical to newlib. */
@@ -596,6 +600,35 @@ struct aurora_audioinfo {
     uint64_t written, played;   /* bytes */
     uint64_t underruns, interrupts;
     char codec[48];
+};
+
+/* 1.4: power status (SYS_POWER_STATUS). Values a machine does not have
+ * are reported with the matching have_* flag clear. */
+#define AURORA_POWER_RESTART 1
+#define AURORA_POWER_OFF 2
+#define AURORA_POWER_SUSPEND 3
+#define AURORA_BAT_CHARGING 2u
+#define AURORA_BAT_DISCHARGING 1u
+#define AURORA_BAT_CRITICAL 4u
+struct aurora_power_status {
+    uint32_t version;          /* 1 */
+    uint32_t have_battery;     /* batteries found in the ACPI namespace */
+    int32_t battery_percent;   /* first present battery, -1 unknown */
+    uint32_t battery_state;    /* AURORA_BAT_* */
+    uint32_t battery_present;
+    uint32_t battery_rate, battery_remaining, battery_full, battery_design, battery_voltage;
+    uint32_t battery_unit;     /* 0 mWh, 1 mAh */
+    uint32_t have_ac, ac_online;
+    uint32_t have_lid, lid_open;
+    uint32_t have_backlight;
+    int32_t brightness;        /* 0-100, -1 unknown */
+    uint32_t s3_supported;     /* \_S3 present and the kernel can suspend */
+    uint32_t suspend_count;    /* completed suspend/resume cycles since boot */
+    uint32_t suspend_failures;
+    uint32_t idle_method;      /* 0 hlt, 1 mwait */
+    uint32_t pstates;          /* frequency-scaling states known (0 = none) */
+    uint64_t event_seq;        /* sequence number of the last /dev/power event */
+    char battery_model[24];
 };
 
 /* User address space layout */

@@ -85,6 +85,15 @@ void sched_sleep_ms(uint64_t ms);
 void sched_wake(struct task *t);
 /* Wait queues identified by any stable pointer. */
 bool sched_wait_on(const void *obj, uint64_t timeout_ms);
+/* Registers obj as what the current task waits for (NULL clears it). Set
+ * it before checking a condition, then sched_block(): a sched_wake_all(obj)
+ * in between makes the block return at once. */
+void sched_set_wait(const void *obj);
+/* 1.4 (S3): only `keep` and the idle tasks are scheduled until sched_thaw.
+ * sched_frozen() is true once every other CPU runs its idle task. */
+void sched_freeze(struct task *keep);
+void sched_thaw(void);
+bool sched_frozen(void);
 void sched_wake_all(const void *obj);
 /* Wakes at most n tasks waiting on obj; returns how many (futex). */
 int sched_wake_n(const void *obj, int n);

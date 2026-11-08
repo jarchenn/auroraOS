@@ -14,5 +14,6 @@ uint64_t time_ms(void);
 uint32_t pit_divisor(void);
 /* Busy-wait (interrupts must be enabled). */
 void time_sleep_ms(uint32_t ms);
+void pit_resume(void); /* 1.4: reprogram channel 0 after S3 */
 
 #endif

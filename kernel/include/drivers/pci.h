@@ -71,4 +71,10 @@ const char *pci_irq_mode_name(int mode);
 /* Masks or unmasks one MSI-X entry (no-op for other modes). */
 void pci_irq_mask(struct pci_irq *irq, int index, bool masked);
 
+/* 1.4 S3: saves every function's configuration (after the drivers'
+ * suspend hooks) and restores it on wake (before their resume hooks),
+ * including MSI and the MSI-X tables. Returns registers rewritten. */
+void pci_suspend_all(void);
+int pci_resume_all(void);
+
 #endif

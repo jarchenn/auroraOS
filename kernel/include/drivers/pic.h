@@ -12,6 +12,7 @@ void pic_eoi(unsigned irq);
 bool pic_is_spurious(unsigned irq);
 uint16_t pic_enabled_mask(void); /* IRQs currently unmasked */
 void pic_mask_all(void);
+void pic_resume(void); /* 1.4: re-initialise after S3, keeping the masks */
 
 /* Configure the local APIC for virtual-wire mode. Requires the LAPIC MMIO
  * page to be mapped (see vmm) unless the CPU is in x2APIC mode. */
