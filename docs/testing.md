@@ -433,3 +433,33 @@ only on QEMU models), an actual overflow of an IST stack (its guard page is
 checked structurally and by a probing read; a task-stack overflow into its
 guard page is a 0.9 self-test), and the right mouse button (not used by any
 app).
+
+## 18. ABI conformance (1.0c): `make conformance` (`tools/conformance_test.py`)
+
+| Scenario | Checks |
+|---|---|
+| abi-table | `tools/abi_freeze.py --check`: every line of the frozen tables `tests/abi/abi-1.0.h` (1,021 checks: layouts of 83 structures, call numbers, errno values, flags, constants) and `tests/abi/proto-1.0.h` (270: display and audio protocols) still holds; lists additions since 1.0 |
+| abi-current | the tree's `abitest` in a booted test guest (512 MiB, data disk, slirp with host TCP/UDP echo and DNS servers and a hostfwd port for `accept`, HDA for the mixer): every system call of `enum aurora_syscall` issued (the harness compares the issued numbers with the header), results and errno values checked, ABI version in `sysinfo` and the auxiliary vector, output `spare` words zero (0xAB-filled buffers), input `spare` words and unknown flags refused; display protocol: a version-0 HELLO answered with `S_ERROR` "version", then every `C_*` message with its answer (`S_WELCOME`, `S_CONFIGURE`, `S_RELEASE`, `S_CLIPBOARD`, `S_SETTINGS`, `S_THEME`, `S_SCREEN` after a mode change and back, `S_A11Y_TREE`, `S_LOGIN_RESULT`, `S_OPEN` to the running Terminal), input from the harness (`S_KEY`, `S_TEXT`, `S_MOUSE`, `S_FOCUS`), drag and drop (`S_DRAG_END`, `S_DROP`), Ctrl+W (`S_CLOSE_REQUEST`); audio protocol: an unversioned message refused (`E` + `MIX_E_VERSION`), `S`/`V`/`M`/`P`/`D` with their answers |
+| pinned-1.0 | `tests/pinned-1.0/` checked against `SHA256SUMS` (by the build too, which puts them unchanged into every test image under `/system/bin/pinned-1.0/`), the image's copies compared by CRC-32 in the guest, then run from there: `abitest` (as above), `posixtest`, `sigtest`, `proctest`, `tlsalign`, `hello` (D-1.0-27) |
+
+`abitest -o GROUP` runs one group (`auxv`, `processes`, `memory`, `files`,
+`ipc`, `network`, `later`, `display`, `audio`) for debugging. The host suite
+`abi` (`tests/host/test_abi.c`) compiles the same tables as static asserts
+and as counted checks; the kernel, libc and the display code compile them
+too (D-1.0-21).
+
+## 19. Release soak (1.0h): `make soak-long HOURS=N` (`tools/soak_test.py`)
+
+-smp 4, 512 MiB, a 64 MiB data disk, networking. First an idle check
+(`--idle-check`, 600 guest-seconds by default: free pages on the idle
+desktop after the Terminal's scrollback is full), then cycles of: two
+`fsstress` writers in the same two directories (byte and CRC verified), a
+30,000-byte TCP echo, three of Files/Notes/Settings opened, moused, scrolled
+and closed, `forktest 100`, `posixtest`, a pipeline; after each cycle
+`memwatch` samples free pages, kernel heap, kernel page tables and user
+resident memory on the quiet desktop. Pass: no panic, lock-validator or
+UBSan report, every check of every cycle passed, the last quiet sample at
+or above the first cycle's free pages (D-1.0-24). The record
+(`<results>/soak-long.json`, rewritten after every cycle) keeps every
+sample. The 1.0 requirement is `HOURS=72`; what ran for `1.0-rc1` is in
+`STATUS.md`.

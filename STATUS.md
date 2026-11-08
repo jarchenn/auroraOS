@@ -1,4 +1,4 @@
-# Status — Aurora OS 0.9.0
+# Status — Aurora OS 1.0.0-rc1
 
 > **0.9.0** = the 0.8 drivers (real-hardware work, tested on QEMU device
 > models) merged with the 0.9 hardening. The summary of the final merged run

@@ -4,11 +4,10 @@ How to build Aurora, run its tests, write a desktop app with the toolkit,
 and call the kernel. For the design, read [architecture.md](architecture.md)
 first; for using the system, [user-guide.md](user-guide.md).
 
-**The ABI is not frozen.** 0.9 is still adding system calls, and the 1.0b
-interface freeze (system calls, IPC and window protocols, on-disk formats)
-has not happened. Until it does, numbers, structures and protocol messages
-may change between releases. Build programs from this tree, and use the
-libc functions rather than raw system-call numbers.
+**The ABI is frozen at 1.0** (system calls, device interfaces, the display
+and audio protocols, on-disk formats; [abi/README.md](abi/README.md)). A
+program built for 1.0 runs on every 1.x release: 1.x only adds. Prefer the
+libc functions to raw system-call numbers anyway.
 
 ## 1. Build
 
@@ -60,7 +59,7 @@ otherwise: `AURORA_BUILD_DIR` (another build directory) and
 
 | Command | Suite |
 |---|---|
-| `make test` | host unit tests: portable kernel modules compiled for the host with ASan+UBSan (15 suites), plus the check that `docs/syscalls.md` is current |
+| `make test` | host unit tests: portable kernel modules compiled for the host with ASan+UBSan (33 suites, incl. `abi`), plus the checks that `docs/syscalls.md` is current and the frozen ABI tables hold |
 | `make check` | ELF and image checks (static, non-PIE, W^X user programs) |
 | `make smoke` | boots: UEFI 128/256/512 MiB, BIOS, panic diagnostic |
 | `make integration` | 23 QMP-driven desktop scenarios |
@@ -72,6 +71,8 @@ otherwise: `AURORA_BUILD_DIR` (another build directory) and
 | `make hardware` | 0.8 drivers on QEMU's device models |
 | `make storage2` | 1.7 removable media, hot-pull, snapshots, quotas, encryption |
 | `make users` | 1.3 login screen, home isolation, sandboxes, elevation, audit log |
+| `make conformance` | 1.0c frozen ABI tables, every system call and protocol message (`abitest`), the pinned 1.0 binaries |
+| `make soak-long HOURS=N` | 1.0h release soak at -smp 4: workload cycles, free memory back to its baseline |
 | `python tools/upgrade_test.py` | 1.0e upgrade, rollback, power cuts, PFS migration (builds version B into `build/upgrade-b`) |
 | `python tools/guide_test.py` | 1.0f the user-guide walkthrough and the toolkit example |
 
@@ -227,11 +228,20 @@ Convention: `int $0x80`, number in `rax`, arguments in `rdi`, `rsi`, `rdx`,
 use fixed-width types; `user/libc/src/abi_check.c` checks at compile time
 that libc and kernel agree on their layout.
 
-Adding a call: a number in the enum (with an argument comment in the
-style of the others), a `case` in `syscall_dispatch`, a libc wrapper in
-`user/libc/src`, a test, then regenerate the reference. Pointer arguments
-must go through the user-copy helpers (`copy_from_user` and friends); the
-`badptr` program in the integration suite checks the common ones.
+Adding a call (1.x, after the freeze): a new number in the enum (with an
+argument comment in the style of the others; numbers are never reused), a
+`case` in `syscall_dispatch`, a libc wrapper in `user/libc/src`, a test,
+then regenerate the reference. Pointer arguments must go through the
+user-copy helpers (`copy_from_user` and friends); the `badptr` program in
+the integration suite checks the common ones. New structures follow the
+1.0 rules (`docs/abi/syscall-abi.md`): fixed-width types, no implicit
+padding (`python tools/abi_freeze.py --holes`), `spare` words at the end
+(zeroed on output, required zero on input), unknown flag bits refused.
+Raise `AURORA_ABI_MINOR`, add the call to `user/bin/abitest.c` and, at the
+release, write that release's table of additions with
+`python tools/abi_freeze.py --write 1.N`. Nothing listed in
+`tests/abi/abi-1.0.h` may change: the kernel, libc and host tests stop
+compiling when it does.
 
 ## 6. Where things are
 
