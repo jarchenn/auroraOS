@@ -321,7 +321,8 @@ def build_bearssl():
     sources = sorted(p for p in srcdir.rglob("*.c"))
     flags = target_flags(["-std=gnu99", "-w", "-I", str(inc), "-I", str(srcdir)])
     stamp = lib / "bearssl.stamp"
-    digest = hashlib.sha256(((br / ".verified").read_text() + " ".join(flags) +
+    # the flags carry the tree's paths: the stamp must not (1.0d repro)
+    digest = hashlib.sha256(((br / ".verified").read_text() + env.portable(" ".join(flags)) +
                              repr([s.name for s in sources]) + (lib / "aurora.stamp").read_text()).encode()).hexdigest()
     if stamp.exists() and stamp.read_text() == digest and (lib / "libbearssl.a").exists():
         return inc
