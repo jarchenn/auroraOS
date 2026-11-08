@@ -32,6 +32,8 @@ import vm  # noqa: E402
 from interaction_test import Desktop, TITLE_H  # noqa: E402
 from qemu_harness import Guest, GuestError  # noqa: E402
 
+# The version every build of this tree reports (tools/build.py, without a tag).
+VERSION = re.search(r'^VERSION = "([^"]+)"', (env.ROOT / "tools/build.py").read_text(), re.M).group(1)
 OUT = env.RESULTS  # AURORA_TEST_RESULTS (side-by-side runs)
 WORK = env.BUILD / f"guide-work-smp{os.environ.get('AURORA_TEST_SMP', '1')}"
 IMG = env.BUILD / "test" / "aurora.img"
@@ -129,7 +131,7 @@ def user_guide_walkthrough():
     with g:
         h = g.wait_for(r"@@HOME dev=(\S+) formatted=(\d)", timeout=300, since=0)
         check(h.group(1) == "nvme0p2" and h.group(2) == "1", f"first boot: {h.group(0)}")
-        check("Aurora OS 0.8.0" in g.serial(), "not the installed version")
+        check(f"Aurora OS {VERSION}" in g.serial(), "not the installed version")
         desktop_up(g)
         # Notes: type, Ctrl+S, Ctrl+A, name, Enter
         ctrl(g, 3, "Notes")

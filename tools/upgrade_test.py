@@ -13,7 +13,7 @@ USB live sticks). Emulator results only.
 
 Version A is this tree's `test` build. Version B is the same tree built into
 build/upgrade-b with AURORA_VERSION_TAG=+upgrade-b, so its kernel, uname and
-apps report 0.8.0+upgrade-b.
+apps report <version>+upgrade-b.
 
 Driving the boot menu (D-1.0-53): the deterministic check rewrites
 `default_entry: 1` to `default_entry: 2` in the installed limine.conf, in
@@ -51,6 +51,8 @@ OUT = env.RESULTS  # AURORA_TEST_RESULTS (side-by-side runs)
 WORK = env.BUILD / f"upgrade-work-smp{os.environ.get('AURORA_TEST_SMP', '1')}"
 B_BUILD = env.BUILD / "upgrade-b"
 B_TAG = "+upgrade-b"
+# The version every build of this tree reports (tools/build.py, without a tag).
+VERSION = re.search(r'^VERSION = "([^"]+)"', (env.ROOT / "tools/build.py").read_text(), re.M).group(1)
 A_DIR = env.BUILD / "test"
 B_DIR = B_BUILD / "test"
 results = []
@@ -393,11 +395,11 @@ def install_a(target, tag):
         wait_exit(live)
         no_lockdep(live)
     _, _, entries = boot_conf(target)
-    check(len(entries) == 1 and entries[0]["gen"] == "1" and entries[0]["version"] == "0.8.0",
+    check(len(entries) == 1 and entries[0]["gen"] == "1" and entries[0]["version"] == VERSION,
           f"fresh install menu: {entries}")
     g = disk_guest(stick_a, target, f"{tag}-A-first")
     with g:
-        check(booted_version(g) == "0.8.0", "the installed system is not A")
+        check(booted_version(g) == VERSION, "the installed system is not A")
         h = g.wait_for(r"@@HOME dev=(\S+) formatted=(\d)", timeout=300, since=0)
         check(h.group(1) == "nvme0p2" and h.group(2) == "1", f"/home: {h.group(0)}")
         open_terminal(g)
@@ -415,7 +417,7 @@ def install_a(target, tag):
     # reboot and read the files back in the guest
     g = disk_guest(stick_a, target, f"{tag}-A-reboot")
     with g:
-        check(booted_version(g) == "0.8.0", "reboot: not A")
+        check(booted_version(g) == VERSION, "reboot: not A")
         h = g.wait_for(r"@@HOME dev=(\S+) formatted=(\d)", timeout=300, since=0)
         check(h.group(2) == "0", "reboot: /home was formatted")
         open_terminal(g)
@@ -445,20 +447,20 @@ def upgrade_and_rollback():
     stick_b = live_b("install --status nvme0\ninstall --yes nvme0 && install --status nvme0 && poweroff\n")
     live = live_guest(stick_b, target, "rb-upgradeB")
     with live:
-        check(booted_version(live) == "0.8.0" + B_TAG, "the live stick is not B")
+        check(booted_version(live) == VERSION + B_TAG, "the live stick is not B")
         m = live.wait_for(r"@@UPGRADE ok=(\d)(.*)", timeout=400, since=0)
         check(m.group(1) == "1", f"upgrade failed: {m.group(0)}")
         wait_exit(live)
         no_lockdep(live)
         s = live.serial()
-    check("entry 2 (previous): Aurora OS 0.8.0, generation 1" in s, "install --status after the upgrade")
+    check(f"entry 2 (previous): Aurora OS {VERSION}, generation 1" in s, "install --status after the upgrade")
     check(aurora_part_bytes(target) == home_crc, "the upgrade changed the Aurora partition")
     snap, _, _ = pfs_snapshot(target)
     same_files(snap_a, snap, "after the upgrade")
     check_user_files(snap, "after the upgrade")
     fs, text, entries = boot_conf(target)
     check([e["gen"] for e in entries] == ["2", "1"], f"menu after the upgrade: {entries}")
-    check(entries[0]["version"] == "0.8.0" + B_TAG and entries[1]["version"] == "0.8.0", f"versions: {entries}")
+    check(entries[0]["version"] == VERSION + B_TAG and entries[1]["version"] == VERSION, f"versions: {entries}")
     check(fs.read(entries[0]["kernel"]) == (B_DIR / "kernel.elf").read_bytes(), "the new kernel is not B's")
     check(fs.read(entries[0]["initramfs"]) == (B_DIR / "initramfs.img").read_bytes(), "the new initramfs is not B's")
     check(fs.read(entries[1]["kernel"]) == (A_DIR / "kernel.elf").read_bytes(), "the fallback kernel is not A's")
@@ -470,7 +472,7 @@ def upgrade_and_rollback():
     # 4./5. B boots by default, the files are there; B adds one
     g = disk_guest(stick_b, target, "rb-B")
     with g:
-        check(booted_version(g) == "0.8.0" + B_TAG, "the upgraded system does not run B")
+        check(booted_version(g) == VERSION + B_TAG, "the upgraded system does not run B")
         h = g.wait_for(r"@@HOME dev=(\S+) formatted=(\d)", timeout=300, since=0)
         check(h.group(1) == "nvme0p2" and h.group(2) == "0", f"B: /home {h.group(0)}")
         open_terminal(g)
@@ -487,7 +489,7 @@ def upgrade_and_rollback():
     set_default_entry(target, 2)
     g = disk_guest(stick_b, target, "rb-fallbackA")
     with g:
-        check(booted_version(g) == "0.8.0", "the fallback entry did not boot A")
+        check(booted_version(g) == VERSION, "the fallback entry did not boot A")
         h = g.wait_for(r"@@HOME dev=(\S+) formatted=(\d)", timeout=300, since=0)
         check(h.group(2) == "0", "fallback: /home formatted")
         open_terminal(g)
@@ -513,15 +515,15 @@ def upgrade_and_rollback():
         g.key("down")
         time.sleep(0.3)
         g.key("ret")
-        check(booted_version(g) == "0.8.0", "Down + Enter in the boot menu did not boot A")
+        check(booted_version(g) == VERSION, "Down + Enter in the boot menu did not boot A")
         g.wait_for(r"@@HOME dev=nvme0p2 formatted=0", timeout=300, since=0)
         g.wait_for(r"AURORA_DESKTOP_READY", timeout=300, since=0)
         no_lockdep(g)
     same_files(snap_b, pfs_snapshot(target)[0], "after the keyboard fallback")
     return (f"A installed (gen 1), {len(expected_user_files())} user files + mode 0600 written and read back after a "
             f"reboot; B's live stick upgraded to gen 2 (Aurora partition byte-identical); "
-            f"B booted (uname 0.8.0{B_TAG}), {len(snap_b)} PFS entries identical; default_entry 2 booted A "
-            f"(uname 0.8.0) with all files incl. one written by B; Down+Enter in the boot menu also booted A")
+            f"B booted (uname {VERSION}{B_TAG}), {len(snap_b)} PFS entries identical; default_entry 2 booted A "
+            f"(uname {VERSION}) with all files incl. one written by B; Down+Enter in the boot menu also booted A")
 
 
 # Cut points: (label, how)
@@ -574,7 +576,7 @@ def upgrade_power_cuts():
         _, _, entries = boot_conf(t)
         fs = Fat32(t)
         for e in entries:
-            want = a_kernel if e["version"] == "0.8.0" else b_kernel
+            want = a_kernel if e["version"] == VERSION else b_kernel
             check(fs.read(e["kernel"]) == want, f"{label}: entry gen {e['gen']} kernel incomplete")
         default = "B" if entries[0]["version"].endswith(B_TAG) else "A"
         check(aurora_part_bytes(t) == home_crc, f"{label}: the upgrade wrote to the Aurora partition")
@@ -585,7 +587,7 @@ def upgrade_power_cuts():
             g.wait_for(r"AURORA_DESKTOP_READY", timeout=300, since=0)
             check(h.group(2) == "0", f"{label}: /home was formatted")
             no_lockdep(g)
-        check((v == "0.8.0") == (default == "A"), f"{label}: menu default {default} but booted {v}")
+        check((v == VERSION) == (default == "A"), f"{label}: menu default {default} but booted {v}")
         snap, _, _ = pfs_snapshot(t)
         same_files(snap_a, snap, f"{label}")
         # re-run the upgrade to completion
@@ -608,7 +610,7 @@ def upgrade_power_cuts():
     # one of the recovered disks boots B
     g = disk_guest(stick_r, WORK / f"cut-{CUTS[1][0]}.img", "cut-final-boot")
     with g:
-        check(booted_version(g) == "0.8.0" + B_TAG, "recovered disk does not boot B")
+        check(booted_version(g) == VERSION + B_TAG, "recovered disk does not boot B")
         g.wait_for(r"AURORA_DESKTOP_READY", timeout=300, since=0)
     return f"{survived}/{len(CUTS)} cut points survived: " + "; ".join(lines)
 

@@ -1729,3 +1729,25 @@ D-0.9-N so the two sets never collide.
   frames between the guest and a Python peer on 127.0.0.1, which also
   answers neighbor solicitations. Throughput reuses `tools/perf_test.py`'s
   servers and timing.
+
+## D-INT-3: the merged image no longer fits Limine at 128 MiB (open)
+
+* **Finding:** after merging 0.9, 1.4 and 1.5 the compressed initramfs
+  of the test variant is 7.84 MB (with 0.9), 7.96 MB (1.4), 8.60 MB
+  (1.5), against the 7 MiB D-INT-2 measured. It is worse than that: the
+  0.9 kernel is placed by Limine at 0x56e000, inside the same free
+  stretch below OVMF's data at 8 MiB. Measured with the 0.9 kernel and
+  random modules at 128 MiB: one module of 4.5 MB does not boot; 4.0 +
+  2.0 MB as two modules boots; 8 MB as four modules, 9 MB as three or six
+  and 10 MB as five do not. Splitting the initramfs into several Limine
+  modules therefore cannot carry 8.6 MB either.
+* **State:** `build.py` warns on every build instead of failing; smoke's
+  128 MiB boot and media `lowmem-128M` fail. Every other memory size
+  works.
+* **Options (need a decision):** load the bulky data (CJK font 1.3 MB,
+  sample media, Lua and test data) from a disk partition the kernel reads
+  instead of the initramfs; a smaller 128 MiB image variant; a stronger
+  compressor than zlib in the kernel (the nine desktop programs each
+  carry about 250 KB of HarfBuzz that a 32 KB deflate window cannot
+  share); or raising the minimum memory for the full desktop above
+  128 MiB.
