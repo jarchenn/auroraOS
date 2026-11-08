@@ -114,6 +114,9 @@ void ui_set_theme(bool dark);
 /* ---- 1.6 ---- */
 void ui_set_theme_mode(int mode);            /* THEME_LIGHT / DARK / CONTRAST */
 void ui_set_ime(const char *engine);         /* "direct", "kana" */
+/* OSK: the on-screen keyboard: 0 automatic, 1 always, 2 off (remembered);
+ * 3 show now, 4 hide now (until the next boot). */
+void ui_set_osk(int op);
 /* Where the text caret is (content coordinates): the input method puts
  * its composition window there. Cheap to call on every draw. */
 void ui_text_cursor(struct window *w, struct rect caret);

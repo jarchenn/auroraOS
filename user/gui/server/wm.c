@@ -2,6 +2,7 @@
  * server-side decorations. Windows are referenced by stable ids; anything
  * kept across events is re-validated with wm_get(id). */
 #include "server.h"
+#include "osk.h"
 #include "lib.h"
 #include <stdlib.h>
 #include <sys/mman.h>
@@ -63,6 +64,9 @@ struct rect wm_work_area(void)
 {
     struct rect d = dock_rect();
     int32_t bottom = d.y - 6;
+    struct rect k = osk_rect(); /* OSK: windows stay above the on-screen keyboard */
+    if (k.h && k.y - 6 < bottom)
+        bottom = k.y - 6;
     return rect_make(0, MENUBAR_H, desktop_primary().w, bottom - MENUBAR_H); /* 1.6: the primary output */
 }
 
@@ -110,6 +114,8 @@ static void limits(const struct window *w, int32_t *minw, int32_t *minh, int32_t
     *minh = MAX(w->min_h, WM_MIN_H - TITLE_H);
     *maxw = w->max_w > 0 ? MIN(w->max_w, wa.w) : wa.w;
     *maxh = w->max_h > 0 ? MIN(w->max_h, wa.h - TITLE_H) : wa.h - TITLE_H;
+    if (osk_visible() && *minh > *maxh)
+        *minh = MAX(*maxh, WM_MIN_H - TITLE_H); /* OSK: a window never reaches under the keyboard */
     if (*maxw < *minw)
         *maxw = *minw;
     if (*maxh < *minh)
@@ -490,13 +496,11 @@ void wm_commit(struct window *w, const struct m_commit *m)
         desktop_damage(rect_intersect(c, rect_make(c.x + m->r[i].x, c.y + m->r[i].y, m->r[i].w, m->r[i].h)));
 }
 
-/* After a resolution change: keep every window reachable, refit maximized
- * ones and windows larger than the new work area (each gets a configure). */
-void wm_screen_changed(void)
+/* One window into the work area: maximized ones are refitted, others moved
+ * and, if larger, shrunk (a configure tells the app). */
+static void fit(struct window *w, struct rect wa)
 {
-    struct rect wa = wm_work_area();
-    for (int i = 0; i < nwin; i++) {
-        struct window *w = zorder[i];
+    {
         struct rect f = w->frame;
         if (w->state == WIN_MAXIMIZED) {
             f = rect_make(wa.x + 6, wa.y + 4, wa.w - 12, wa.h - 4);
@@ -509,11 +513,29 @@ void wm_screen_changed(void)
                 w->restore_frame = f;
         }
         bool resized = f.w != w->frame.w || f.h != w->frame.h;
+        struct rect before = wm_damage_rect(w);
         w->frame = f;
         if (resized)
             configure(w);
+        desktop_damage(before);
+        desktop_damage(wm_damage_rect(w));
         wm_report(w);
     }
+}
+
+/* After a resolution change (or the on-screen keyboard appearing): keep
+ * every window reachable inside the new work area. */
+void wm_screen_changed(void)
+{
+    struct rect wa = wm_work_area();
+    for (int i = 0; i < nwin; i++)
+        fit(zorder[i], wa);
+}
+
+void wm_fit(struct window *w)
+{
+    if (w && w->state != WIN_MINIMIZED)
+        fit(w, wm_work_area());
 }
 
 /* ---- painting ------------------------------------------------------------------- */

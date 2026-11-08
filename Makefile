@@ -11,7 +11,7 @@ B := $(PYTHON) tools/build.py
 MEM ?= 256M
 SMP ?= 1
 
-.PHONY: all help deps run run-bios debug test smoke integration storage network smp stress posix desktop hardware observability media fuzz-media soak check clean dist release release-test repro perf hardening fuzz fuzz-run crashcheck tls syscall-fuzz power fuzz-power network2 netfuzz storage2 users
+.PHONY: all help deps run run-bios debug test smoke integration storage network smp stress posix desktop hardware observability media fuzz-media soak check clean dist release release-test repro perf hardening fuzz fuzz-run crashcheck tls syscall-fuzz power fuzz-power network2 netfuzz storage2 users osk
 
 all:
 	$(B) build --variant release
@@ -164,3 +164,9 @@ storage2:
 users:
 	$(B) build --variant test
 	$(PYTHON) tools/users_test.py
+
+# On-screen keyboard: setup with a mouse only, no keyboard device in the guest
+# (tools/osk_test.py; the release build is checked for key-logging strings)
+osk:
+	$(B) build --variant test release
+	$(PYTHON) tools/osk_test.py

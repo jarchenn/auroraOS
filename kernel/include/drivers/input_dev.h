@@ -19,5 +19,9 @@ void input_usb_event(const struct aurora_input_event *e);
 /* 1.7: takes one queued USB record (the boot passphrase prompt, before
  * the display server owns /dev/input). */
 bool input_usb_take(struct aurora_input_event *e);
+/* OSK: a physical key was seen (counted for AURORA_INPUT_KEYS_SEEN).
+ * drain() counts its key records itself; the boot passphrase prompt,
+ * which reads the rings directly, calls this. */
+void input_note_key(void);
 
 #endif

@@ -76,6 +76,7 @@ void wm_set_hover_controls(struct window *w);
 uint32_t wm_hover_controls(void);
 struct rect wm_work_area(void);
 void wm_screen_changed(void);
+void wm_fit(struct window *w); /* OSK: move one window back into the work area */
 void wm_report(struct window *w);
 
 /* main.c */
@@ -108,5 +109,11 @@ bool keymap_feed(uint16_t scancode, bool pressed, struct key_out *o);
 bool keymap_caps(void);
 uint8_t keymap_mods(void);
 bool keymap_is_modifier(uint16_t key);
+/* OSK (osk.c): the text key sc gives on layer 0 normal, 1 Shift, 2 AltGr,
+ * 3 AltGr+Shift, with Caps Lock applied; true for a dead key. */
+bool keymap_label(uint16_t sc, int layer, char out[8]);
+bool keymap_has_altgr(void);
+bool keymap_altgr_down(void);
+bool keymap_is_letter_key(uint16_t sc);
 
 #endif

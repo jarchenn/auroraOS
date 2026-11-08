@@ -380,6 +380,13 @@ void ui_set_ime(const char *engine)
     send_msg(C_SET_IME, 0, &m, sizeof m);
 }
 
+/* OSK: 0 auto, 1 on, 2 off (remembered by the server); 3 show, 4 hide. */
+void ui_set_osk(int op)
+{
+    struct m_op m = { (uint32_t)op };
+    send_msg(C_SET_OSK, 0, &m, sizeof m);
+}
+
 void ui_text_cursor(struct window *w, struct rect r)
 {
     if (!w || (cursor_win == w->id && cursor_rect.x == r.x && cursor_rect.y == r.y && cursor_rect.w == r.w &&

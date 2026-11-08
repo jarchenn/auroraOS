@@ -43,6 +43,7 @@ static struct {
     struct tk_widget *mode_list, *mode_apply, *mode_note;
     struct tk_widget *sleep_btn; /* 1.4 */
     struct tk_widget *map_list, *map_apply, *delay_menu, *rate_menu, *kbd_note, *test_field;
+    struct tk_widget *osk_menu, *osk_note; /* OSK */
     char mode_names[SETTINGS_MODES][24];
     char map_names[8][40];
     /* 1.6 */
@@ -246,6 +247,7 @@ static void render_keyboard(struct surface *s)
     text_draw(s, FONT_UI, 290, 88, "Delay", t->text_dim);
     text_draw(s, FONT_UI, 290, 140, "Rate", t->text_dim);
     text_draw(s, FONT_UI_BOLD, 24, 262, "Try it", t->text);
+    text_draw(s, FONT_UI_BOLD, 290, 198, "On-screen keyboard", t->text); /* OSK */
     tk_render(&S.kbd, s);
 }
 
@@ -370,6 +372,18 @@ static void apply_repeat(struct tk_widget *w, void *ctx)
     ui_set_repeat(d, r);
 }
 
+/* OSK: Automatic / Always / Off, remembered by the display server. */
+static const char *const osk_modes[] = { "Automatic", "Always", "Off" };
+
+static void apply_osk(struct tk_widget *w, void *ctx)
+{
+    (void)ctx;
+    if (w->selected < 0 || w->selected > 2)
+        return;
+    TEST_EVENT("SETTINGS_OSK mode=%d", w->selected);
+    ui_set_osk(w->selected);
+}
+
 static void label_menus(void)
 {
     char d[32], r[32];
@@ -377,6 +391,10 @@ static void label_menus(void)
     snprintf(r, sizeof r, S.set.rate_hz ? "%u per second" : "Off", S.set.rate_hz);
     tk_set_text(S.delay_menu, d);
     tk_set_text(S.rate_menu, r);
+    tk_set_text(S.osk_menu, osk_modes[S.set.osk_mode <= 2 ? S.set.osk_mode : 0]);
+    tk_set_text(S.osk_note, S.set.osk_mode == 0 ? (S.set.osk_keyboard_seen ? "Hidden: a keyboard was found."
+                                                                           : "Shown: no keyboard found yet.")
+                            : S.set.osk_mode == 1 ? "Always shown." : "Shown only from the menu bar.");
 }
 
 static const char *ime_item(void *ctx, int i, int *icon);
@@ -494,6 +512,13 @@ static void build_pages(struct window *w)
     S.kbd_note = tk_add(&S.kbd, TK_LABEL, rect_make(24, 322, 446, 22),
                         "Caps Lock lights the keyboard LED. Dead keys combine with the next letter.");
     S.kbd_note->style = 1;
+    S.osk_menu = tk_add(&S.kbd, TK_MENU, rect_make(290, 216, 180, 26), "Automatic"); /* OSK */
+    S.osk_menu->nitems = (int)ARRAY_LEN(osk_modes);
+    for (int i = 0; i < S.osk_menu->nitems; i++)
+        S.osk_menu->items[i] = osk_modes[i];
+    S.osk_menu->on_activate = apply_osk;
+    S.osk_note = tk_add(&S.kbd, TK_LABEL, rect_make(290, 244, 260, 18), "");
+    S.osk_note->style = 1;
 
     tk_init(&S.lang, w);
     S.ime_list = tk_add(&S.lang, TK_LIST, rect_make(24, 84, 250, 74), NULL);

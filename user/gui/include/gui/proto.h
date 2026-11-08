@@ -53,6 +53,8 @@ enum msg_type {
     C_A11Y_TREE,     /* struct m_a11y_tree + nodes: an app's reply to S_A11Y_QUERY */
     C_SET_IME,       /* struct m_name: input method engine ("direct", "kana") */
     C_LOGIN,         /* 1.3: struct m_login (the login screen; refused while a session runs) */
+    /* OSK: a fixed value, clear of the ones later releases append above */
+    C_SET_OSK = 60,  /* struct m_op: 0 auto, 1 on, 2 off (remembered); 3 show, 4 hide (until boot) */
 
     /* server -> app */
     S_WELCOME = 64,  /* struct m_welcome */
@@ -197,6 +199,11 @@ struct m_settings {
     char imes[4][32];      /* available engines */
     uint32_t nimes;
     uint32_t noutputs;     /* displays */
+    /* OSK */
+    uint8_t osk_mode;      /* 0 auto, 1 on, 2 off */
+    uint8_t osk_visible;
+    uint8_t osk_keyboard_seen; /* a physical keyboard sent a key since boot */
+    uint8_t osk_reserved;
 };
 
 /* ---- 1.6 --------------------------------------------------------------------- */

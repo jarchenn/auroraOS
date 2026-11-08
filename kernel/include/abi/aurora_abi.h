@@ -706,6 +706,10 @@ struct aurora_input_event {
 };
 #define AURORA_INPUT_SET_LEDS 0x4901   /* (uint32 bits): 1 scroll, 2 num, 4 caps */
 #define AURORA_INPUT_HAS_WHEEL 0x4902  /* -> 0 or 1 */
+/* OSK: key records from a physical keyboard (PS/2, USB HID, and the boot
+ * passphrase prompt) since boot, saturated at 0x7FFFFFFF. The display
+ * server shows the on-screen keyboard while this is 0. */
+#define AURORA_INPUT_KEYS_SEEN 0x4903  /* -> count */
 
 /* /dev/ptmx: opening it creates a pseudo-terminal whose master is the
  * returned descriptor (read: program output; write: keyboard input through

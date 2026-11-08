@@ -8,6 +8,7 @@
 #define PANIC_FG 0xFFFFFF
 
 static int32_t cur_x, cur_y, cols, rows;
+static int32_t reserved; /* D-OSK-6: pixels at the bottom kept for the boot keypad */
 static uint32_t fg = CON_FG, bg = CON_BG;
 static bool ready;
 
@@ -16,7 +17,9 @@ void console_init(void)
     if (!fb_ready())
         return;
     cols = (int32_t)g_fb.width / 8 - 2;
-    rows = (int32_t)g_fb.height / 16 - 2;
+    rows = ((int32_t)g_fb.height - reserved) / 16 - 2;
+    if (rows < 4)
+        rows = 4;
     cur_x = cur_y = 0;
     fb_fill_rect(rect_make(0, 0, (int32_t)g_fb.width, (int32_t)g_fb.height), bg);
     ready = true;
@@ -37,7 +40,7 @@ static void newline(void)
     if (++cur_y >= rows) {
         /* Wrap to the top instead of scrolling: cheap and allocation free. */
         cur_y = 0;
-        fb_fill_rect(rect_make(0, 0, (int32_t)g_fb.width, (int32_t)g_fb.height), bg);
+        fb_fill_rect(rect_make(0, 0, (int32_t)g_fb.width, (int32_t)g_fb.height - reserved), bg);
     }
 }
 
@@ -58,8 +61,23 @@ void console_write(const char *s)
     }
 }
 
+void console_reserve_bottom(int32_t px)
+{
+    if (!ready)
+        return;
+    reserved = px > 0 && px < (int32_t)g_fb.height / 2 ? px : 0;
+    rows = ((int32_t)g_fb.height - reserved) / 16 - 2;
+    if (rows < 4)
+        rows = 4;
+    if (cur_y >= rows) {
+        cur_y = 0;
+        fb_fill_rect(rect_make(0, 0, (int32_t)g_fb.width, (int32_t)g_fb.height - reserved), bg);
+    }
+}
+
 void console_begin_panic(void)
 {
+    reserved = 0;
     if (!fb_ready())
         return;
     fg = PANIC_FG;
