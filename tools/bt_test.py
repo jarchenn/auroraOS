@@ -341,7 +341,7 @@ def _settings_pair_classic(s):
     s.key(s.w.kbd, 0x21, 0x01)                 # Ctrl+4: Settings
     s.wait(r"@@WIN_OPEN id=\d+ app=Settings", timeout=60, since=since)
     time.sleep(0.5)
-    for _ in range(4):
+    for _ in range(6):  # Bluetooth is the 7th of 8 tabs (merge with 1.6: Language, Accessibility)
         s.w.press(s.w.kbd, 0x4F)               # Right arrow: next tab
         time.sleep(0.2)
     s.wait(r"@@SETTINGS tab=Bluetooth", timeout=30, since=since)

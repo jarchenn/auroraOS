@@ -477,7 +477,7 @@ def s_keyboard_only(d):
     d.g.key("ret")  # card 0 = light
     d.g.wait_for(r"@@THEME light", timeout=10, since=s3)
     pages = []
-    for page in ("Display", "Keyboard", "Language", "Accessibility", "Shortcuts", "About"):
+    for page in ("Display", "Keyboard", "Language", "Accessibility", "Shortcuts", "Bluetooth", "About"):  # 2.1: Bluetooth
         s3 = d.g.mark()
         d.g.key("ctrl", "pgdn")
         d.g.wait_for(rf"@@SETTINGS tab={page}", timeout=10, since=s3)
