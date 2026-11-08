@@ -120,3 +120,36 @@ int virtq_reap(struct virtq *q, uint32_t *len)
     q->num_free = (uint16_t)(q->num_free + count);
     return (int)head;
 }
+
+/* ---- 1.4: S3 ------------------------------------------------------------------ */
+/* After a reset the device has forgotten its features and queues: run the
+ * status handshake again with the features negotiated at boot. */
+bool virtio_restart(struct virtio_dev *v)
+{
+    outb(v->io + VIRTIO_REG_STATUS, 0);
+    outb(v->io + VIRTIO_REG_STATUS, VIRTIO_STATUS_ACK);
+    outb(v->io + VIRTIO_REG_STATUS, VIRTIO_STATUS_ACK | VIRTIO_STATUS_DRIVER);
+    uint32_t offered = inl(v->io + VIRTIO_REG_HOST_FEATURES);
+    if ((offered & v->features) != v->features)
+        return false;
+    outl(v->io + VIRTIO_REG_GUEST_FEATURES, v->features);
+    return true;
+}
+
+void virtio_quiesce(struct virtio_dev *v) { outb(v->io + VIRTIO_REG_STATUS, 0); /* reset: no more DMA */ }
+
+/* The same ring memory, emptied, given to the device again. */
+bool virtq_restart(struct virtio_dev *v, struct virtq *q)
+{
+    outw(v->io + VIRTIO_REG_QUEUE_SEL, q->index);
+    if (inw(v->io + VIRTIO_REG_QUEUE_NUM) != q->num)
+        return false;
+    memset(q->desc, 0, q->pages * 4096);
+    for (uint16_t i = 0; i < q->num; i++)
+        q->desc[i].next = (uint16_t)(i + 1);
+    q->free_head = 0;
+    q->num_free = q->num;
+    q->last_used = 0;
+    outl(v->io + VIRTIO_REG_QUEUE_PFN, (uint32_t)(q->phys >> 12));
+    return true;
+}

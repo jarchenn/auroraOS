@@ -69,6 +69,7 @@ struct usb_dev {
     int hub_ports;
     void *driver;       /* class driver state */
     const char *driver_name;
+    uint8_t config;     /* bConfigurationValue set at enumeration (1.4: resume) */
 };
 
 /* Core (drivers/xhci.c) */
@@ -91,6 +92,12 @@ bool usb_msc_probe(struct usb_dev *d, const uint8_t *cfg, uint16_t cfglen);
 void usb_hid_set_leds(uint8_t bits);
 bool usb_hid_has_wheel(void);
 size_t usb_hid_info(char *t, size_t cap);
+/* 1.4 S3: after the device was enumerated again on a reset controller,
+ * the class driver sets it up again (endpoints, protocol, transfers). */
+int usb_hid_resume(struct usb_dev *d);
+int usb_msc_resume(struct usb_dev *d);
+/* Empties a transfer ring (same memory) for a reset controller. */
+void usb_ring_reset(struct ring *r);
 size_t usb_msc_info(char *t, size_t cap);
 
 #endif

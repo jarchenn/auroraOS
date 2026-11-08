@@ -18,6 +18,10 @@ struct net_config {
 void net_init(void);                 /* probe NIC, start the network task */
 const struct net_config *net_info(void);
 int net_dhcp(uint64_t timeout_ms);    /* (re)acquire an address */
+/* 1.4: after S3 the link went down and up: confirm the lease again with a
+ * new DHCP exchange (the address stays usable meanwhile). Called with the
+ * network task frozen. */
+void net_resume(void);
 int net_ping(uint32_t ip, uint16_t seq, uint64_t timeout_ms, uint64_t *rtt_ms);
 int net_resolve(const char *name, uint32_t *ip, uint64_t timeout_ms);
 int net_resolve_via(const char *name, uint32_t server, uint16_t port, uint32_t *ip, uint64_t timeout_ms);

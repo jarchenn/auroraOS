@@ -24,6 +24,7 @@
 #include "core/time.h"
 #include "core/log.h"
 #include "arch/x86_64/io.h"
+#include "core/devpm.h"
 #include "lib.h"
 
 struct trb {
@@ -109,6 +110,16 @@ static void portsc_write(int port, uint32_t set)
 void *usb_dma_page(phys_addr_t *phys) { return dma_alloc(1, phys); }
 
 /* ---- rings ------------------------------------------------------------------- */
+
+void usb_ring_reset(struct ring *r)
+{
+    struct trb *t = r->trbs;
+    memset(t, 0, RING_TRBS * sizeof *t);
+    t[RING_TRBS - 1].param = r->phys;
+    t[RING_TRBS - 1].control = (TRB_LINK << 10) | (1u << 1);
+    r->enq = 0;
+    r->cycle = 1;
+}
 
 static bool ring_init(struct ring *r)
 {
@@ -293,6 +304,10 @@ static void fill_ep_ctx(uint32_t *c, struct usb_ep *ep, int speed)
 
 static uint8_t *ctl_buf;
 static phys_addr_t ctl_phys;
+static phys_addr_t erst_phys_saved;
+static uint32_t hcc1_saved;
+static int xhci_suspend(void);
+static int xhci_resume(void);
 
 int usb_control(struct usb_dev *d, uint8_t reqtype, uint8_t req, uint16_t value, uint16_t index, void *data,
                 uint16_t len)
@@ -500,6 +515,7 @@ static struct usb_dev *enumerate(int root_port, int speed, struct usb_dev *hub, 
         goto fail;
     if (usb_control(d, 0x00, 9, cfg[5], 0, NULL, 0)) /* SET_CONFIGURATION */
         goto fail;
+    d->config = cfg[5];
     char where[24];
     if (hub)
         k_snprintf(where, sizeof where, "%d hub port %d", root_port, hub_port);
@@ -540,6 +556,27 @@ fail:
 }
 
 /* ---- hubs ------------------------------------------------------------------------- */
+
+/* Resets one hub port; returns the speed of the device on it, or 0. */
+static int hub_port_reset(struct usb_dev *hub, int p)
+{
+    bool ss = hub->speed == USB_SPEED_SUPER;
+    uint8_t st[4];
+    usb_control(hub, 0x23, 1, 16, (uint16_t)p, NULL, 0); /* CLEAR C_PORT_CONNECTION */
+    usb_control(hub, 0x23, 3, 4, (uint16_t)p, NULL, 0);  /* SET_FEATURE PORT_RESET */
+    uint64_t dl = time_ms() + 500;
+    do {
+        time_sleep_ms(10);
+        if (usb_control(hub, 0xA3, 0, 0, (uint16_t)p, st, 4))
+            return 0;
+    } while (!(st[2] & 0x10) && time_ms() < dl); /* C_PORT_RESET */
+    usb_control(hub, 0x23, 1, 20, (uint16_t)p, NULL, 0); /* CLEAR C_PORT_RESET */
+    uint16_t status = (uint16_t)(st[0] | st[1] << 8);
+    if (!(status & 2))
+        return 0;
+    time_sleep_ms(10);
+    return ss ? USB_SPEED_SUPER : (status & 0x200) ? USB_SPEED_LOW : (status & 0x400) ? USB_SPEED_HIGH : USB_SPEED_FULL;
+}
 
 static void probe_hub(struct usb_dev *hub)
 {
@@ -646,12 +683,15 @@ static void scan_protocols(uint32_t hcc1)
     }
 }
 
+static uint32_t resumes, reenumerated, lost;
+
 static size_t info(char *t, size_t cap_)
 {
-    size_t n = (size_t)k_snprintf(t, cap_, "xhci irq=%s irqs=%llu commands=%llu transfer_events=%llu port_events=%llu devices=%d\n",
+    size_t n = (size_t)k_snprintf(t, cap_, "xhci irq=%s irqs=%llu commands=%llu transfer_events=%llu port_events=%llu devices=%d "
+                                  "resumes=%u reenumerated=%u lost=%u\n",
                                   pci_irq_mode_name(irq.mode), (unsigned long long)irq_events,
                                   (unsigned long long)cmd_count, (unsigned long long)transfer_events,
-                                  (unsigned long long)port_events, usb_dev_count());
+                                  (unsigned long long)port_events, usb_dev_count(), resumes, reenumerated, lost);
     for (int i = 0; i < USB_MAX_DEVICES && n < cap_ - 160; i++)
         if (devs[i].used)
             n += (size_t)k_snprintf(t + n, cap_ - n, "usb slot=%d port=%d hubport=%d vid=%04x pid=%04x speed=%s driver=%s\n",
@@ -758,6 +798,8 @@ bool xhci_init(void)
     ev_ring = dma_alloc(1, &ev_phys);
     phys_addr_t erst_phys;
     uint64_t *erst = dma_alloc(1, &erst_phys);
+    erst_phys_saved = erst_phys;
+    hcc1_saved = hcc1;
     ctl_buf = dma_alloc(1, &ctl_phys);
     if (!ev_ring || !erst || !ctl_buf)
         return false;
@@ -790,7 +832,234 @@ bool xhci_init(void)
     for (uint32_t i = 1; i <= max_ports; i++)
         port_dirty[i] = false;
     hwinfo_register(info);
+    static const struct devpm_ops pm = { "xhci", 30, xhci_suspend, xhci_resume };
+    devpm_register(&pm);
     if (!task_create("usb", usb_task, NULL, NULL))
         klog("xhci: cannot start the usb task");
     return true;
+}
+
+/* ---- 1.4: S3 ------------------------------------------------------------------ */
+/* The controller is reset by S3 and the devices behind it lose their
+ * addresses and configuration. Resume programs the controller again with
+ * the memory allocated at boot, then enumerates every known device again
+ * on the same port (root ports first, then hub ports by depth) keeping its
+ * struct usb_dev: a device that answers with the same vendor/product gets
+ * its class driver's resume hook (HID: protocol, idle, interrupt transfers;
+ * mass storage: endpoints, TEST UNIT READY), so /dev/input and /dev/disk
+ * names stay. A device that is gone (or replaced) is dropped. */
+static bool controller_start(void)
+{
+    w32(op, 0x00, r32(op, 0x00) & ~1u);
+    uint64_t dl = time_ms() + 100;
+    while (!(r32(op, 0x04) & 1) && time_ms() < dl)
+        cpu_pause();
+    w32(op, 0x00, 2); /* HCRST */
+    dl = time_ms() + 1000;
+    while ((r32(op, 0x00) & 2) && time_ms() < dl)
+        cpu_pause();
+    while ((r32(op, 0x04) & (1u << 11)) && time_ms() < dl) /* CNR */
+        cpu_pause();
+    if (r32(op, 0x00) & 2)
+        return false;
+    w32(op, 0x38, max_slots);
+    for (uint32_t i = 1; i < 256 && i <= max_slots; i++)
+        dcbaa[i] = 0;
+    w64(op, 0x30, dcbaa_phys);
+    usb_ring_reset(&cmd_ring);
+    w64(op, 0x18, cmd_ring.phys | 1);
+    memset(ev_ring, 0, RING_TRBS * sizeof(struct trb));
+    ev_deq = 0;
+    ev_cycle = 1;
+    w32(rt, 0x20 + 0x08, 1);
+    w64(rt, 0x20 + 0x18, ev_phys);
+    w64(rt, 0x20 + 0x10, erst_phys_saved);
+    w32(rt, 0x20 + 0x04, 4000);
+    w32(rt, 0x20, 2 | 1);
+    w32(op, 0x00, (1u << 2) | 1u);
+    dl = time_ms() + 100;
+    while ((r32(op, 0x04) & 1) && time_ms() < dl)
+        cpu_pause();
+    if (hcc1_saved & (1u << 3))
+        for (uint32_t i = 1; i <= max_ports; i++)
+            portsc_write((int)i, PS_PP);
+    return true;
+}
+
+/* Enable Slot, Address Device, descriptors, SET_CONFIGURATION for a
+ * device we knew before the suspend. */
+static int readdress(struct usb_dev *d)
+{
+    if (command(0, 0, TRB_ENABLE_SLOT << 10, 1000))
+        return -1;
+    int slot = cmd_slot;
+    if (slot < 1 || slot > (int)max_slots)
+        return -1;
+    d->slot = slot;
+    dcbaa[slot] = d->ctx_phys;
+    slot_dev[slot] = d;
+    memset(d->ctx, 0, 4096);
+    usb_ring_reset(&d->ep0.ring);
+    d->ep0.mps = d->speed == USB_SPEED_SUPER ? 512 : d->speed == USB_SPEED_HIGH ? 64 : 8;
+    memset(d->in, 0, ctx_size * 33);
+    in_ctrl(d)[1] = 3;
+    uint32_t *s = in_slot(d);
+    struct usb_dev *hub = d->hub;
+    s[0] = (d->route & 0xFFFFF) | ((uint32_t)d->speed << 20) | (1u << 27);
+    s[1] = (uint32_t)d->root_port << 16;
+    if (hub && hub->speed == USB_SPEED_HIGH && (d->speed == USB_SPEED_FULL || d->speed == USB_SPEED_LOW))
+        s[2] = (uint32_t)hub->slot | ((uint32_t)d->hub_port << 8);
+    else if (hub && hub->hub)
+        s[2] = out_slot(hub)[2] & 0xFFFF;
+    fill_ep_ctx(in_ep(d, 1), &d->ep0, d->speed);
+    if (command(d->in_phys, 0, (TRB_ADDRESS_DEVICE << 10) | ((uint32_t)slot << 24), 2000))
+        return -2;
+    d->addr = (uint8_t)(out_slot(d)[3] & 0xFF);
+    uint8_t dd[18];
+    if (usb_control(d, 0x80, 6, 0x0100, 0, dd, 8))
+        return -3;
+    if (dd[7] && dd[7] != d->ep0.mps && d->speed != USB_SPEED_SUPER) {
+        d->ep0.mps = dd[7];
+        memset(d->in, 0, ctx_size * 33);
+        in_ctrl(d)[1] = 2;
+        fill_ep_ctx(in_ep(d, 1), &d->ep0, d->speed);
+        uint32_t *c = in_ep(d, 1);
+        phys_addr_t deq = d->ep0.ring.phys + (phys_addr_t)d->ep0.ring.enq * sizeof(struct trb);
+        c[2] = (uint32_t)deq | d->ep0.ring.cycle;
+        c[3] = (uint32_t)(deq >> 32);
+        command(d->in_phys, 0, (TRB_EVALUATE_CTX << 10) | ((uint32_t)slot << 24), 1000);
+    }
+    if (usb_control(d, 0x80, 6, 0x0100, 0, dd, 18))
+        return -3;
+    uint16_t vid = (uint16_t)(dd[8] | dd[9] << 8), pid = (uint16_t)(dd[10] | dd[11] << 8);
+    if (vid != d->vendor || pid != d->product) {
+        klog("usb: slot %d: %04x:%04x answered where %04x:%04x was before the suspend", slot, vid, pid, d->vendor,
+             d->product);
+        return -4;
+    }
+    if (usb_control(d, 0x00, 9, d->config, 0, NULL, 0))
+        return -5;
+    for (int i = 0; i < d->neps; i++)
+        if (d->eps[i].ring.trbs)
+            usb_ring_reset(&d->eps[i].ring);
+    return 0;
+}
+
+static void drop_device(struct usb_dev *d)
+{
+    if (d->slot > 0 && slot_dev[d->slot] == d) {
+        slot_dev[d->slot] = NULL;
+        dcbaa[d->slot] = 0;
+    }
+    d->used = false;
+}
+
+static int hub_resume(struct usb_dev *hub)
+{
+    if (usb_configure_eps(hub))
+        return -1;
+    for (int p = 1; p <= hub->hub_ports; p++)
+        usb_control(hub, 0x23, 3, 8, (uint16_t)p, NULL, 0); /* PORT_POWER */
+    time_sleep_ms(120);
+    return 0;
+}
+
+static int xhci_suspend(void)
+{
+    for (int i = 0; i < USB_MAX_DEVICES; i++)
+        for (int k = 0; k < devs[i].neps; k++)
+            devs[i].eps[k].done = true; /* no synchronous waiter survives */
+    w32(op, 0x00, r32(op, 0x00) & ~1u); /* R/S = 0 */
+    uint64_t dl = time_ms() + 100;
+    while (!(r32(op, 0x04) & 1) && time_ms() < dl) /* HCHalted */
+        cpu_pause();
+    return 0;
+}
+
+static int xhci_resume(void)
+{
+    if (!controller_start()) {
+        klog("xhci: controller did not restart after resume");
+        return AE_IO;
+    }
+    for (int i = 0; i < 256; i++)
+        slot_dev[i] = NULL;
+    time_sleep_ms(50); /* devices connect, as at boot */
+    int ok = 0, bad = 0;
+    for (int depth = 0; depth <= 3; depth++)
+        for (int i = 0; i < USB_MAX_DEVICES; i++) {
+            struct usb_dev *d = &devs[i];
+            if (!d->used || d->depth != depth)
+                continue;
+            if (d->hub && !d->hub->used) {
+                drop_device(d);
+                bad++;
+                continue;
+            }
+            int speed = d->speed;
+            if (!d->hub) {
+                uint32_t ps = portsc(d->root_port);
+                if (!(ps & PS_CCS)) {
+                    klog("usb: port %d: device gone after resume", d->root_port);
+                    drop_device(d);
+                    bad++;
+                    continue;
+                }
+                if (!port_is_usb3[d->root_port]) {
+                    portsc_write(d->root_port, PS_PR);
+                    uint64_t dl = time_ms() + 500;
+                    while (!(portsc(d->root_port) & PS_PRC) && time_ms() < dl)
+                        cpu_pause();
+                    portsc_write(d->root_port, PS_PRC);
+                    time_sleep_ms(10);
+                } else {
+                    uint64_t dl = time_ms() + 500; /* USB 3 ports train by themselves */
+                    while (!(portsc(d->root_port) & PS_PED) && time_ms() < dl)
+                        cpu_pause();
+                }
+                portsc_write(d->root_port, portsc(d->root_port) & PS_CHANGE);
+                speed = port_speed(portsc(d->root_port));
+            } else {
+                speed = hub_port_reset(d->hub, d->hub_port);
+            }
+            if (speed != d->speed) {
+                klog("usb: slot %d: speed %d after resume (was %d); dropped", d->slot, speed, d->speed);
+                drop_device(d);
+                bad++;
+                continue;
+            }
+            int r = readdress(d);
+            if (!r) {
+                if (d->is_hub)
+                    r = hub_resume(d);
+                else if (d->driver_name && !strcmp(d->driver_name, "hid"))
+                    r = usb_hid_resume(d);
+                else if (d->driver_name && !strcmp(d->driver_name, "msc"))
+                    r = usb_msc_resume(d);
+            }
+            if (r) {
+                klog("usb: %04x:%04x (port %d hub port %d) not restored after resume (%d)", d->vendor, d->product,
+                     d->root_port, d->hub_port, r);
+                drop_device(d);
+                bad++;
+                continue;
+            }
+            ok++;
+            TEST_EVENT("USB_REENUM slot=%d port=%d hubport=%d vid=%04x pid=%04x driver=%s", d->slot, d->root_port,
+                       d->hub_port, d->vendor, d->product, d->driver_name ? d->driver_name : "-");
+        }
+    for (uint32_t i = 1; i <= max_ports; i++)
+        port_dirty[i] = false;
+    resumes++;
+    reenumerated += (uint32_t)ok;
+    lost += (uint32_t)bad;
+    klog("xhci: resumed; %d device(s) enumerated again, %d lost", ok, bad);
+    return 0;
+}
+
+uint32_t xhci_resume_stats(uint32_t *re, uint32_t *gone)
+{
+    *re = reenumerated;
+    *gone = lost;
+    return resumes;
 }

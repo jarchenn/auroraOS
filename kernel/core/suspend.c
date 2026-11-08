@@ -41,6 +41,7 @@
 #include "drivers/cpuidle.h"
 #include "memory/physical.h"
 #include "memory/virtual.h"
+#include "net/net.h"
 #include "lib.h"
 
 struct wake_ctx {
@@ -188,6 +189,8 @@ int suspend_enter(void)
     cpufreq_resume();
     int errs = devpm_resume_all();
     process_resync_clock();
+    if (resumed)
+        net_resume();
     sched_thaw();
     stats.last_resume_ms = time_ms() - t1;
     if (!resumed) {

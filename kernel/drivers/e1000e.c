@@ -12,6 +12,7 @@
 #include "core/sched.h"
 #include "core/log.h"
 #include "arch/x86_64/io.h"
+#include "core/devpm.h"
 #include "lib.h"
 
 #define CTRL 0x0000
@@ -159,6 +160,79 @@ static uint16_t eeprom(uint8_t word)
     return (uint16_t)(rd(EERD) >> 16);
 }
 
+static uint8_t mac_saved[6];
+
+/* Rings and receive/transmit setup (boot and resume). */
+static void program_hw(void)
+{
+    wr(RAL0, (uint32_t)mac_saved[0] | mac_saved[1] << 8 | mac_saved[2] << 16 | (uint32_t)mac_saved[3] << 24);
+    wr(RAH0, (uint32_t)mac_saved[4] | mac_saved[5] << 8 | (1u << 31));
+    for (int i = 0; i < 128; i++)
+        wr(MTA + 4 * i, 0);
+    memset(rx, 0, 4096);
+    memset(tx, 0, 4096);
+    for (int i = 0; i < NRX; i++)
+        rx[i].addr = rxbuf_phys + (phys_addr_t)i * BUFSZ;
+    rx_next = tx_next = 0;
+    wr(RDBAL, (uint32_t)rx_phys);
+    wr(RDBAH, (uint32_t)(rx_phys >> 32));
+    wr(RDLEN, NRX * sizeof(struct rxd));
+    wr(RDH, 0);
+    wr(RDT, NRX - 1);
+    wr(TDBAL, (uint32_t)tx_phys);
+    wr(TDBAH, (uint32_t)(tx_phys >> 32));
+    wr(TDLEN, NTX * sizeof(struct txd));
+    wr(TDH, 0);
+    wr(TDT, 0);
+    wr(TIPG, 0x0060200A);
+    wr(TCTL, (1u << 1) | (1u << 3) | (0x0Fu << 4) | (0x3Fu << 12)); /* EN, PSP, CT, COLD */
+    wr(RCTL, (1u << 1) | (1u << 15) | (1u << 26)); /* EN, BAM, SECRC; 2 KiB buffers */
+    wr(CTRL, (rd(CTRL) | (1u << 6)) & ~(1u << 3)); /* SLU, no LRST */
+}
+
+static void enable_irqs(void)
+{
+    if (irq.mode == PCI_IRQ_MSIX)
+        wr(IVAR, (1u << 31) | 0x8u | (0x8u << 8) | (0x8u << 16)); /* RxQ0, TxQ0, other -> vector 0 */
+    wr(ITR, 0);
+    /* RXT0, LSC, RXDMT0; with MSI-X the 82574 signals the per-queue causes
+     * RxQ0/TxQ0/Other (bits 20, 22, 24) routed by IVAR, so enable those too
+     * (without them no MSI-X message is ever sent). */
+    wr(IMS, (1u << 7) | (1u << 2) | (1u << 4) | (irq.mode == PCI_IRQ_MSIX ? (1u << 20) | (1u << 22) | (1u << 24) : 0));
+    rd(ICR);
+}
+
+static void reset_mac(void)
+{
+    wr(IMC, 0xFFFFFFFFu);
+    wr(CTRL, rd(CTRL) | (1u << 26)); /* RST */
+    uint64_t dl = time_ms() + 100;
+    while ((rd(CTRL) & (1u << 26)) && time_ms() < dl)
+        cpu_pause();
+    time_sleep_ms(2);
+    wr(IMC, 0xFFFFFFFFu);
+    rd(ICR);
+}
+
+/* 1.4 S3: receive and transmit off (no DMA into memory while asleep);
+ * on resume a MAC reset and the boot programming with the same rings. */
+static int e_suspend(void)
+{
+    wr(IMC, 0xFFFFFFFFu);
+    wr(RCTL, 0);
+    wr(TCTL, 0);
+    rd(ICR);
+    return 0;
+}
+
+static int e_resume(void)
+{
+    reset_mac();
+    program_hw();
+    enable_irqs();
+    return 0;
+}
+
 bool e1000e_init(uint8_t mac[6], struct netdev *out)
 {
     const struct pci_dev *p = pci_find(0x8086, 0x10D3);
@@ -171,14 +245,7 @@ bool e1000e_init(uint8_t mac[6], struct netdev *out)
         klog("e1000e: BAR0 unusable");
         return false;
     }
-    wr(IMC, 0xFFFFFFFFu);
-    wr(CTRL, rd(CTRL) | (1u << 26)); /* RST */
-    uint64_t dl = time_ms() + 100;
-    while ((rd(CTRL) & (1u << 26)) && time_ms() < dl)
-        cpu_pause();
-    time_sleep_ms(2);
-    wr(IMC, 0xFFFFFFFFu);
-    rd(ICR);
+    reset_mac();
     /* MAC: receive address 0 (loaded from the NVM at reset), else NVM words. */
     uint32_t ral = rd(RAL0), rah = rd(RAH0);
     if (rah & (1u << 31)) {
@@ -195,40 +262,19 @@ bool e1000e_init(uint8_t mac[6], struct netdev *out)
         wr(RAL0, (uint32_t)mac[0] | mac[1] << 8 | mac[2] << 16 | (uint32_t)mac[3] << 24);
         wr(RAH0, (uint32_t)mac[4] | mac[5] << 8 | (1u << 31));
     }
-    for (int i = 0; i < 128; i++)
-        wr(MTA + 4 * i, 0);
+    memcpy(mac_saved, mac, 6);
     rx = dma_alloc(1, &rx_phys);
     tx = dma_alloc(1, &tx_phys);
     rxbuf = dma_alloc(NRX * BUFSZ / 4096, &rxbuf_phys);
     txbuf = dma_alloc(NTX * BUFSZ / 4096, &txbuf_phys);
     if (!rx || !tx || !rxbuf || !txbuf)
         return false;
-    for (int i = 0; i < NRX; i++)
-        rx[i].addr = rxbuf_phys + (phys_addr_t)i * BUFSZ;
-    wr(RDBAL, (uint32_t)rx_phys);
-    wr(RDBAH, (uint32_t)(rx_phys >> 32));
-    wr(RDLEN, NRX * sizeof(struct rxd));
-    wr(RDH, 0);
-    wr(RDT, NRX - 1);
-    wr(TDBAL, (uint32_t)tx_phys);
-    wr(TDBAH, (uint32_t)(tx_phys >> 32));
-    wr(TDLEN, NTX * sizeof(struct txd));
-    wr(TDH, 0);
-    wr(TDT, 0);
-    wr(TIPG, 0x0060200A);
-    wr(TCTL, (1u << 1) | (1u << 3) | (0x0Fu << 4) | (0x3Fu << 12)); /* EN, PSP, CT, COLD */
-    wr(RCTL, (1u << 1) | (1u << 15) | (1u << 26)); /* EN, BAM, SECRC; 2 KiB buffers */
-    wr(CTRL, (rd(CTRL) | (1u << 6)) & ~(1u << 3)); /* SLU, no LRST */
+    program_hw();
     /* Interrupts: RX timer, link status change. */
     pci_irq_setup(p, 1, on_irq, NULL, &irq);
-    if (irq.mode == PCI_IRQ_MSIX)
-        wr(IVAR, (1u << 31) | 0x8u | (0x8u << 8) | (0x8u << 16)); /* RxQ0, TxQ0, other -> vector 0 */
-    wr(ITR, 0);
-    /* RXT0, LSC, RXDMT0; with MSI-X the 82574 signals the per-queue causes
-     * RxQ0/TxQ0/Other (bits 20, 22, 24) routed by IVAR, so enable those too
-     * (without them no MSI-X message is ever sent). */
-    wr(IMS, (1u << 7) | (1u << 2) | (1u << 4) | (irq.mode == PCI_IRQ_MSIX ? (1u << 20) | (1u << 22) | (1u << 24) : 0));
-    rd(ICR);
+    enable_irqs();
+    static const struct devpm_ops pm = { "e1000e", 40, e_suspend, e_resume };
+    devpm_register(&pm);
     *out = (struct netdev){ "e1000e", e_send, e_poll, e_wait };
     hwinfo_register(info);
     klog("e1000e: 82574L at %02x:%02x.%x, link %s, irq %s", p->bus, p->dev, p->fn, (rd(STATUS) & 2) ? "up" : "down",

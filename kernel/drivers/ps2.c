@@ -13,6 +13,7 @@
 #include "arch/x86_64/io.h"
 #include "core/log.h"
 #include "core/sched.h"
+#include "core/devpm.h"
 
 #define DATA 0x60
 #define STATUS 0x64
@@ -107,8 +108,11 @@ static bool dev_send(bool aux, uint8_t v)
 static uint32_t led_updates;
 uint32_t ps2_led_updates(void) { return led_updates; }
 
+static uint8_t led_bits;
+
 void ps2_set_led_bits(uint8_t bits)
 {
+    led_bits = bits;
     if (!have_kbd)
         return;
     /* Bit 2 = Caps Lock. The keyboard ACKs each byte with 0xFA, which the
@@ -128,6 +132,8 @@ void ps2_set_led_bits(uint8_t bits)
 void ps2_set_leds(bool caps) { ps2_set_led_bits(caps ? 4 : 0); }
 
 static bool have_wheel;
+static int ps2_suspend(void);
+static int ps2_resume(void);
 bool ps2_mouse_has_wheel(void) { return have_wheel; }
 
 static void kbd_irq(void)
@@ -143,6 +149,29 @@ static void kbd_irq(void)
 }
 
 static void mouse_irq(void) { kbd_irq(); /* same routing logic */ }
+
+/* 1.4 S3: the i8042 and both devices are reset with the platform; the
+ * whole initialisation runs again with interrupts off (it polls), then the
+ * LEDs are restored. */
+static int ps2_suspend(void)
+{
+    ctrl_cmd(0xAD);
+    ctrl_cmd(0xA7);
+    return 0;
+}
+
+static int ps2_resume(void)
+{
+    uint64_t f = irq_save();
+    bool kbd_before = have_kbd;
+    bool ok = ps2_init();
+    irq_restore(f);
+    if (kbd_before && !ok)
+        return AE_IO;
+    if (led_bits)
+        ps2_set_led_bits(led_bits);
+    return 0;
+}
 
 bool ps2_init(void)
 {
@@ -240,6 +269,11 @@ bool ps2_init(void)
     }
     klog("ps2: keyboard %s, mouse %s (%s packets)", have_kbd ? "ok" : "missing", have_mouse ? "ok" : "missing",
          have_wheel ? "4-byte wheel" : "3-byte");
+    static bool registered;
+    if (!registered) {
+        static const struct devpm_ops pm = { "ps2", 80, ps2_suspend, ps2_resume };
+        registered = devpm_register(&pm);
+    }
     return have_kbd;
 
 fail:

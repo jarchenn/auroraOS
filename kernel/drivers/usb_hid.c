@@ -250,3 +250,33 @@ size_t usb_hid_info(char *t, size_t cap)
                                 (unsigned long long)hids[i].reports, (unsigned long long)hids[i].events);
     return n;
 }
+
+/* 1.4 S3: the device was addressed and configured again (drivers/xhci.c);
+ * protocol, idle rate, endpoints and the interrupt transfers are set up as
+ * at probe time. Keyboard LEDs are not restored (the next lock-key press
+ * sets them). */
+int usb_hid_resume(struct usb_dev *d)
+{
+    bool any = false;
+    for (int i = 0; i < nhid; i++) {
+        struct hid *h = &hids[i];
+        if (h->dev != d)
+            continue;
+        any = true;
+        if (h->keyboard)
+            usb_control(d, 0x21, 0x0B, 0, (uint16_t)h->iface, NULL, 0);
+        else
+            usb_control(d, 0x21, 0x0B, h->report_mode ? 1 : 0, (uint16_t)h->iface, NULL, 0);
+        usb_control(d, 0x21, 0x0A, 0, (uint16_t)h->iface, NULL, 0);
+    }
+    if (!any)
+        return 0;
+    if (usb_configure_eps(d))
+        return -1;
+    for (int i = 0; i < nhid; i++)
+        if (hids[i].dev == d) {
+            struct hid *h = &hids[i];
+            usb_irq_start(d, h->ep, h->keyboard ? 8 : h->ep->mps, h->keyboard ? kbd_report : mouse_report);
+        }
+    return 0;
+}
