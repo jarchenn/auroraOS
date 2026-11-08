@@ -262,12 +262,26 @@ static int command(uint64_t param, uint32_t status, uint32_t control, uint32_t t
     return cmd_cc == CC_SUCCESS ? 0 : -(int)cmd_cc;
 }
 
-static bool wait_ep(struct usb_ep *ep, uint32_t timeout_ms)
+/* 1.7: a transfer to a device that was unplugged ends at once instead of
+ * at its timeout (the usb task, which handles the port change, cannot run
+ * while this spins under the BKL). Only root ports are watched. */
+static bool dev_present(struct usb_dev *d)
+{
+    if (!d || d->gone)
+        return d == NULL;
+    if (!d->hub && d->root_port >= 1 && d->root_port <= (int)max_ports && !(portsc(d->root_port) & PS_CCS)) {
+        d->gone = true;
+        return false;
+    }
+    return true;
+}
+
+static bool wait_ep(struct usb_dev *d, struct usb_ep *ep, uint32_t timeout_ms)
 {
     uint64_t dl = time_ms() + timeout_ms;
     while (!ep->done) {
         xhci_poll();
-        if (time_ms() > dl)
+        if (time_ms() > dl || !dev_present(d))
             return false;
         cpu_pause();
     }
@@ -334,7 +348,7 @@ int usb_control(struct usb_dev *d, uint8_t reqtype, uint8_t req, uint16_t value,
         ring_push(&ep->ring, ctl_phys, len, (TRB_DATA << 10) | (in ? 1u << 16 : 0));
     ring_push(&ep->ring, 0, 0, (TRB_STATUS << 10) | (1u << 5) | ((len && in) ? 0 : 1u << 16));
     w32(db, 4u * (unsigned)d->slot, 1);
-    if (!wait_ep(ep, 2000)) {
+    if (!wait_ep(d, ep, 2000)) {
         klog("usb: slot %d: control request %x/%x timed out", d->slot, reqtype, req);
         return -1;
     }
@@ -349,7 +363,7 @@ int usb_bulk(struct usb_dev *d, struct usb_ep *ep, void *data, uint32_t len, uin
 {
     /* `data` must be the endpoint's DMA buffer or the caller's DMA page;
      * class drivers pass a physically contiguous buffer through ep->buf. */
-    if (len > ep->buf_len)
+    if (len > ep->buf_len || d->gone)
         return -1;
     bool in = ep->addr & 0x80;
     if (!in && len)
@@ -357,8 +371,8 @@ int usb_bulk(struct usb_dev *d, struct usb_ep *ep, void *data, uint32_t len, uin
     ep->done = false;
     ring_push(&ep->ring, ep->buf_phys, len, (TRB_NORMAL << 10) | (1u << 5) | (1u << 2));
     w32(db, 4u * (unsigned)d->slot, (uint32_t)ep->dci);
-    if (!wait_ep(ep, timeout_ms))
-        return -2;
+    if (!wait_ep(d, ep, timeout_ms))
+        return d->gone ? -1 : -2;
     if (ep->cc != CC_SUCCESS && ep->cc != CC_SHORT)
         return -(int)ep->cc;
     uint32_t got = len - ep->residual;
@@ -750,6 +764,9 @@ static void usb_task(void *arg)
                     for (int i = 0; i < USB_MAX_DEVICES; i++)
                         if (devs[i].used && devs[i].root_port == (int)p) {
                             klog("usb: port %u: device slot %d disconnected", p, devs[i].slot);
+                            devs[i].gone = true;
+                            if (devs[i].disconnect) /* 1.7: the class driver lets go first */
+                                devs[i].disconnect(&devs[i]);
                             command(0, 0, (TRB_DISABLE_SLOT << 10) | ((uint32_t)devs[i].slot << 24), 1000);
                             dcbaa[devs[i].slot] = 0;
                             slot_dev[devs[i].slot] = NULL;

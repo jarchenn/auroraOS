@@ -45,8 +45,9 @@ fonts, stb_truetype and OVMF into `third_party/` (ignored by git) and checks
 each against a pinned SHA-256/512 (`DEPENDENCIES.md`).
 
 Variants: `release` (what users get), `test` (`AURORA_TEST=1`: `@@...`
-markers on the serial port for the tests, test-only commands, and the lock
-validator `AURORA_LOCKDEP=1`), `panic` (forces a kernel panic, for the
+markers on the serial port for the tests, test-only commands, the lock
+validator `AURORA_LOCKDEP=1`, and since 1.3 an automatic root login
+unless the kernel command line contains `login`), `panic` (forces a kernel panic, for the
 smoke test). Each builds into `build/<variant>/`: `kernel.elf`,
 `initramfs.img` (everything under `/system`, zlib-compressed) and
 `aurora.img`.
@@ -69,6 +70,8 @@ otherwise: `AURORA_BUILD_DIR` (another build directory) and
 | `make smp` | 1/2/4/8 CPUs, TLB shootdown, power button, stress |
 | `make posix` | 0.6 acceptance incl. the Lua test suite |
 | `make hardware` | 0.8 drivers on QEMU's device models |
+| `make storage2` | 1.7 removable media, hot-pull, snapshots, quotas, encryption |
+| `make users` | 1.3 login screen, home isolation, sandboxes, elevation, audit log |
 | `python tools/upgrade_test.py` | 1.0e upgrade, rollback, power cuts, PFS migration (builds version B into `build/upgrade-b`) |
 | `python tools/guide_test.py` | 1.0f the user-guide walkthrough and the toolkit example |
 

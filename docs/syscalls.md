@@ -19,7 +19,7 @@ Unknown numbers return `-ENOSYS`. Structures use fixed-width types only;
 their layouts are in `kernel/include/abi/aurora_abi.h` and are checked
 against the libc at compile time (`user/libc/src/abi_check.c`).
 
-## Calls (113)
+## Calls (120)
 
 Arguments and results are as written in the ABI header. "libc" lists the
 functions in Aurora's libc layer (`user/libc/src`) that issue the call. A "-"
@@ -164,6 +164,14 @@ takes and return 0 (actions) or the value asked for (getters), or -errno.
 | 181 | `SYS_TRACE_MARK` | (id, arg) | - | user tracepoint (compositor frames); no-op when disabled | `aurora_trace_mark` |
 | 182 | `SYS_PROF` | (op, arg, void *buf, len) | - | AURORA_PROF_* below; root only | `aurora_prof` |
 
+### 1.7 storage (numbers from 200 on; docs/filesystem.md)
+
+| No. | Call | Arguments | Result | Notes | libc |
+|---:|---|---|---|---|---|
+| 200 | `SYS_MEDIA` | (op AURORA_MEDIA_*, arg, void *buf, len) | - | removable media at /media | `aurora_media_list`, `aurora_media_eject`, `aurora_media_mount` |
+| 201 | `SYS_SNAPSHOT` | (op AURORA_SNAP_*, const char *name, arg, len) | - | PFS snapshots of /home; changes need root | `aurora_snapshot` |
+| 202 | `SYS_QUOTA` | (op AURORA_QUOTA_*, uid, arg) | - | per-uid quotas on /home; setting needs root | `aurora_quota_get`, `aurora_quota_set` |
+
 ### 1.4 power management (numbers from 220 on, after every other release)
 
 | No. | Call | Arguments | Result | Notes | libc |
@@ -189,7 +197,16 @@ takes and return 0 (actions) or the value asked for (getters), or -errno.
 | 252 | `SYS_PING6` | (const struct aurora_sockaddr6 *, uint16 seq, timeout_ms) | round trip ms |  | `aurora_ping6` |
 | 253 | `SYS_PF` | (op AURORA_PF_*, void *arg, uint64 n) | - | packet filter; changes need root | `aurora_pf` |
 
-## Error numbers (53)
+### 1.3 accounts, elevation, sandboxing, audit (numbers 260-279; docs/security.md)
+
+| No. | Call | Arguments | Result | Notes | libc |
+|---:|---|---|---|---|---|
+| 260 | `SYS_AUTH` | (op AURORA_AUTH_*, const char *user, const char *password, struct aurora_account *out) | - |  | `aurora_auth` |
+| 261 | `SYS_ACCOUNT` | (op AURORA_ACCT_*, const void *arg, void *buf, uint64 len) | - |  | `aurora_account_list`, `aurora_account_add`, `aurora_account_passwd`, `aurora_account_delete`, `aurora_account_policy` |
+| 262 | `SYS_SANDBOX` | (op AURORA_SB_*, struct aurora_sandbox *) | - | narrow-only grants, inherited | `aurora_sandbox_apply`, `aurora_sandbox_get` |
+| 263 | `SYS_AUDIT` | (op AURORA_AUDIT_*, const char *text or buf, uint64 len) | - |  | `aurora_audit`, `aurora_audit_stats` |
+
+## Error numbers (54)
 
 | Name | Value |
 |---|---:|
@@ -235,6 +252,7 @@ takes and return 0 (actions) or the value asked for (getters), or -errno.
 | `ENETDOWN` | 115 |
 | `ETIMEDOUT` | 116 |
 | `EHOSTUNREACH` | 118 |
+| `EDQUOT` | 132 |
 | `ENOTSUP` | 134 |
 | `EOPNOTSUPP` | 95 |
 | `EAFNOSUPPORT` | 106 |

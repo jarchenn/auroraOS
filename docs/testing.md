@@ -30,6 +30,13 @@ compiler supports them (llvm-mingw on Windows does).
 | tcpopt | 22580 | 1.5: TCP option parsing and building (8 malformed lists, clamped window scale, SACK blocks), sequence-range lists across the 2^32 wrap with a bitmap model, SACK block order, the RFC 6298 estimator (worked values), NewReno (initial window, byte counting, recovery, timeouts) |
 | pf | 592 | 1.5: pf.conf parsing and 21 errors with line numbers, rule formatting, kernel-side validation; matching (direction, family, prefix, port ranges, last match, quick); states for TCP/UDP/ICMP echo in both directions, spoofed and unrelated packets, FIN/RST lifetimes, expiry, a full table; implicit ND/DHCP passes |
 | syscall-reference | - | 1.0f: `tools/gen_syscall_ref.py --check`: `docs/syscalls.md` matches the ABI header, the dispatcher and the libc |
+| crypt | 67 | 1.7: AES-128/192/256 (FIPS-197), XTS-AES (IEEE 1619 vectors 1 and 2, 4 KiB round trips), BLAKE2b (RFC 7693), Argon2id (RFC 9106 5.3); the encrypted volume: wrong/empty passphrase refused, no plaintext, PFS name or magic in the raw blocks, one damaged header copy tolerated, both refused, KDF parameter bounds |
+| media | 841 | 1.7: FAT32 and exFAT through `fs/mediafs.h`: UTF-8 long names with spaces, mkdir/rmdir, rename, move across directories, case-only rename, refusal of renames into a subdirectory of itself, a directory past one cluster, replace smaller/larger, timestamps, remount, no lost clusters (FAT32), bitmap accounting (exFAT), boot-checksum refusal; UTF-8/UTF-16 conversion edge cases; ext2 from a minimal independent writer (indirect blocks, symlink hidden, read-only, extents refused) |
+| media-fuzz | 7 | 1.7: mutation fuzzing of the FAT32, exFAT and ext2 parsers under ASan+UBSan, 1500 mutants each per run (`FUZZ_ITERS`; a 100,000-mutant run per file system found nothing), plus random garbage with plausible signatures (D-1.7-13) |
+| vfs_media | 117 | 1.7: a FAT32 stick through the VFS (`/media`), `EEXIST` for case variants, `EXDEV`, eject `EBUSY`, hot-unplug with an open dirty file (`EIO`, freed on close, remount); quotas (exact limit, `EDQUOT`, refusal leaves the file unchanged, persistence, removal); snapshots (create, mount read-only, `EBUSY` delete while open, restore with mode/owner after a reboot, fsck clean) |
+| pfs (1.7 additions) | +237 | snapshots (disk filled after a delete: snapshot data never reused; remount; restore; delete frees blocks), a power cut after every write of snapshot create and delete, quota table persistence, format 2 -> 3, a damaged aux table falls back; 0.9's `fsck_detects_damage` |
+| gpt (1.7 additions) | +12 | MBR tables: entries, bounds, overlaps, boot code, superfloppy FAT32, protective MBR |
+| users | 188,262 | 1.3: base64 and PHC strings, Argon2id password verification, the account file parser (bad lines, control characters, duplicates, limits) and its round trip, 20,000-mutant fuzzing of the account file and of hash strings, sandbox grants (prefixes, per-bit coverage, devices, narrowing, nesting), the audit log on the RAM file system (format, rotation); see section 9c |
 
 Final run: **10/10 suites, 7297 checks, 0 failures** (ASan+UBSan on).
 
@@ -159,6 +166,56 @@ system are driven through the desktop.
 `AURORA_TEST_NIC=e1000e` runs any suite on the e1000e model;
 `AURORA_OVMF=qemu` uses QEMU's bundled firmware instead of the pinned one.
 Results: `build/test-results/hardware.json`.
+
+## 9b. Storage expansion (1.7): `make storage2` (`tools/storage2_test.py`)
+
+Emulator results (QEMU xHCI + usb-storage, virtio-blk). "The other OS" is
+pyfatfs 1.1.0 for FAT32 (third party, pinned) plus `tools/fatcheck.py`;
+for exFAT and ext2 no tool exists on the Windows host, so
+`tools/exfat_py.py` and `tools/mkext2.py` are Aurora's own spec-based
+implementations (D-1.7-8). The OS disk is checked with branch
+`roadmap-0.9`'s PFS checker (`tools/crashcheck/pfscheck.c`).
+
+| Scenario | What it checks |
+|---|---|
+| fat32-interop | an MBR-partitioned stick formatted and filled by pyfatfs (67 files, long names with spaces, a 60-file directory, an empty file); Aurora's CRC of every file matches; Aurora makes a folder, copies a binary, writes a UTF-8-named file, renames across folders, deletes, appends, ejects; fatcheck finds no problem (chains, cross-links, lost clusters, LFN checksums, `.`/`..`, FSInfo) and both pyfatfs and fatcheck read exactly the expected tree; the host writes a second round that Aurora reads back |
+| exfat-interop | the same with exfat_py (files contiguous with NoFatChain, an uncompressed up-case table); after Aurora's writes exfat_py's check (boot checksum, set checksums, name hashes, cluster counts, the bitmap marks exactly the used clusters) is clean |
+| ext2-read | a two-group ext2 volume from mkext2 (a 600 KB file through double-indirect blocks, a 40-entry directory, a symlink, an empty file) reads back identical; `echo >`, `mkdir`, `rm` refused with "Read-only file system"; the image is unchanged |
+| files-eject | the desktop: Files lists the stick under Devices, a click opens it, the Eject button ejects it (SYNCHRONIZE CACHE + START STOP UNIT), Files returns to /home; fatcheck clean |
+| hotplug-pull | a stick added after boot (QMP `drive_add` + `device_add`) is mounted; `storetest hotpull` alternates durable 3000-byte files on /home with 64 KiB files on the stick; the stick is removed with QMP `device_del` mid-loop; the loop keeps writing /home; the stick is added again and mounted again, a file written before the pull reads back; after power-off pfscheck reports the OS disk clean and holds every file the guest reported durable, with the right content |
+| snapshot-restore | files on /home, `snapshot create`, delete and change them, `snapshot mount` shows the old versions read-only (a write is refused), `snapshot restore` brings the deleted file back; it survives a reboot; `snapshot delete`; pfscheck clean with and without the snapshot |
+| quota-limit | `quota set 1000 64K`; `storetest quota` as uid 1000 writes exactly 65536 bytes, the next write fails with EDQUOT (132), the file holds exactly 65536 bytes, a second file is refused, deleting lets writing continue; the limit is still there after a reboot |
+| encryption | `crypt=new` on a blank data disk, the passphrase typed twice at the kernel's prompt (QMP keys through PS/2), a marker written to /home; the raw image has two AURCRYPT headers and no marker, no PFS magic, no file name, no catalog magic; three wrong passphrases are refused and the image is byte-identical afterwards; the right one opens it and the marker reads back |
+
+## 9c. Multi-user and sandboxing (1.3): `make users` (`tools/users_test.py`)
+
+Emulator results (QEMU, virtio data disk for `/home`). The login screen is
+driven with QMP keys and mouse; the other three scenarios are boot
+scripts (`autorun`, run by init as root) whose tools read passwords from
+standard input (`-S`). Every scenario fails on a kernel panic or a lock
+validator report. The data disk is read afterwards on the host with the
+independent PFS reader of `tools/upgrade_test.py`. Design:
+[security.md](security.md).
+
+| Scenario | What it checks |
+|---|---|
+| login-screen | boots with `login` on the kernel command line (no root autologin, as in a release build) and a blank data disk: no session and Ctrl+1 refused before a login; the first-account form typed with the keyboard; the session (`@@SESSION user=alice uid=1000 home=/home/alice`), Welcome exec'd through runas; the Terminal runs as alice in /home/alice and cannot read the account file; `sudo id` in the Terminal's pty with a wrong password (refused, audited), then the right one (uid 0); Log Out from the Aurora menu (session end, login screen again, logout audited); a wrong password at the login screen (`EACCES`, audited), an immediate retry (`EAGAIN` from the rate limit or `EACCES`, audited), the right password; after a power cycle the login screen offers alice and her password works; on the host: the audit log on the disk is root 0600 and contains every event the guest reported as stored |
+| home-isolation | `useradd` alice (admin) and bob; as bob (`su bob -c ...`): reading alice's file (even mode 0666), listing, creating in, appending to, removing from and entering /home/alice all fail with "Permission denied"; alice cannot read bob's files; each reads their own; root reads both; on the host: /home/alice is 0700 uid 1000 and alice's file is unchanged, no file of bob's in it |
+| sandbox | `sbtest` (26 checks) inside `sandbox --rw DIR`, as alice and as root: inside the grant read/write/list work; outside it open, stat, list, create, rename, unlink, mkdir, chdir, the audit log, `/dev/console`, TCP/UDP sockets, name resolution, the display server, sudo, `kill` of init, exec of a program outside the grant (from a forked child), open from a forked child, widening the directories or adding `--net` all fail; narrowing to read-only works; without `--net` sockets fail even with a network, with `--net` they work; a sandbox inside a read-only sandbox cannot grant itself write access; a sandboxed `sh` and its `cat`/`ls` children reach only the grant; every denial kind is in the audit log, and each denial and sandbox start reported by the guest is on the disk |
+| elevation | `sudo -S` as alice: wrong password refused, the immediate retry refused (rate limited), the right one gives uid 0; bob (not admin) refused with the right password; `su root` refused while root is locked, works after `passwd root`; `su alice` with a wrong password refused; alice cannot read or append to the audit log; root cannot append to, truncate, remove or rename the log or remove the account file or its directory (six refusals with EPERM); the number of failed elevations the tools reported equals the number of `elevate fail` audit lines (4: bad-password, rate-limited, not-admin, locked), each stored; on the host: those lines are in the log on the disk, no forged line, the log is root 0600, the account file is 0600 with `$argon2id$v=19$m=32768,t=3,p=1$` hashes and no password in clear; after a reboot `audit show` lists them |
+
+Host suite `users` (`tests/host/test_users.c`, ASan + UBSan): base64 (RFC
+4648 vectors, canonical-bits refusal), PHC strings (every field and bound),
+Argon2id verification (wrong, truncated, extended passwords; salts and
+costs change the tag; the default t=3/m=32 MiB cost), the account file
+(valid file round trip, 19 kinds of bad lines, control characters and an
+embedded NUL, duplicates, missing root, more than 32 accounts), mutation
+fuzzing (20,000 mutants of the account file and 20,000 hash strings per
+run; `FUZZ_ITERS` raises it: a 200,000-mutant run found nothing after the
+NUL fix), sandbox grants (prefixes, per-bit coverage, devices, ABI
+validation, narrowing, nesting) and the audit log on the RAM file system
+(format, sequence numbers, one event per line, 0600/0700, rotation at
+48 KiB, statistics).
 
 ## 10. Upgrade and rollback (1.0e): `python tools/upgrade_test.py`
 

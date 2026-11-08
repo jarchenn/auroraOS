@@ -425,10 +425,11 @@ static void open_saveas(bool then_pending)
     struct window *w = wm_get(N.win_id);
     if (!w || w->sheet)
         return;
-    char dir[VFS_PATH_MAX + 1] = "/home/notes";
+    char dir[VFS_PATH_MAX + 1];
+    str_copy(dir, app_notes_dir(), sizeof dir); /* 1.3: in the session's home */
     struct vfs_stat st;
-    if (vfs_stat("/home/notes", &st) != VFS_OK)
-        vfs_mkdir("/home/notes");
+    if (vfs_stat(dir, &st) != VFS_OK)
+        vfs_mkdir(dir);
     if (N.path[0] && !N.readonly) {
         char name[VFS_NAME_MAX + 1];
         vfs_split(N.path, dir, sizeof dir, name, sizeof name);
@@ -451,7 +452,7 @@ static void open_dialog_now(void)
     if (!w || w->sheet)
         return;
     struct vfs_stat st;
-    const char *dir = vfs_stat("/home/notes", &st) == VFS_OK ? "/home/notes" : "/home";
+    const char *dir = vfs_stat(app_notes_dir(), &st) == VFS_OK ? app_notes_dir() : app_home();
     TEST_EVENT("NOTES_DIALOG open");
     file_dialog(w, FD_OPEN, dir, NULL, open_done, NULL);
 }

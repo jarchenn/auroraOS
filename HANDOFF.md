@@ -64,6 +64,8 @@ make syscall-fuzz SECONDS=1800   # coverage-guided syscall fuzzer at -smp 4
 make power               # 1.4: S3 x100 + devices, battery/lid/button, GPE, idle (7 scenarios, QEMU)
 make fuzz-power          # 1.4: AML interpreter + ACPI table fuzzers (libFuzzer), 10 min each
 AURORA_TEST_RESULTS=dir make network   # any suite: artefacts elsewhere (parallel -smp runs)
+make storage2            # 1.7 sticks (FAT32/exFAT/ext2 interop, eject, hot-pull), snapshots, quotas, encryption
+make users               # 1.3 login screen, home isolation, sandboxes, elevation, audit log
 AURORA_TEST_NIC=e1000e make network   # any suite on the e1000e NIC model
 python tools/desktop_test.py --update-goldens   # regenerate tests/golden (inspect them!)
 python tools/aurora_cc.py prog.c -o prog   # cross-compile a program
@@ -200,6 +202,32 @@ in STATUS.md).
     of `net_random_bytes()` (kernel/net/netrand.c) with `random_bytes()`;
     0.9's `fuzz_net` target needs the new net sources (D-1.5-9); 0.9's
     syscalls 140-145 and 1.5's 240-253 do not overlap.
+
+18. 1.7 (branch `roadmap-1.7`, storage expansion; STATUS.md "1.7",
+    D-1.7-1..13): USB sticks mounted at `/media` (FAT32 and exFAT
+    read-write, ext2 read-only), hot-plug and hot-unplug, `eject` and an
+    Eject button in Files, MBR partitions; PFS format 3 with snapshots
+    (`snapshot`) and per-uid quotas (`quota`; 1.3 attaches to
+    `vfs_quota_set/get`); optional encryption of `/home` (XTS-AES-256,
+    Argon2id, passphrase at boot, `crypt=new`); fsck with 0.9's interface.
+    Open: after merging `roadmap-0.9`, replace `key_material()` in
+    `kernel/fs/crypt_boot.c` with 0.9's `random_bytes()`, add the media
+    fuzz entry point (`-DMEDIA_LIBFUZZER`) to `tools/fuzz_build.py`, and run
+    `hotplug-pull` under 0.9's write log; exFAT and ext2 interop is only
+    against Aurora's own Python implementations (no host tool); nothing ran
+    on real sticks.
+
+19. 1.3 (branch `roadmap-1.3`, multi-user and sandboxing; STATUS.md
+    "1.3", D-1.3-1..13, docs/security.md): login screen, accounts in
+    `/home/.aurora/accounts` with Argon2id hashes (1.7's code), `su`,
+    `sudo`, `useradd`, `passwd`, `users`, private 0700 homes with search
+    permission checked on every directory, `sandbox` (kernel-enforced,
+    inherited, narrow-only grants), an append-only audit log on /home's
+    disk (`audit`), system calls 260-263, `make users`. Test builds log
+    in as root unless the kernel command line has `login`. Open: salts
+    from 0.9's `random_bytes()` after that merge (same as D-1.7-6); the
+    account file parser as a libFuzzer target for 0.9's
+    `tools/fuzz_build.py`; no screen lock, no user switching, no groups.
 
 ## Toolchain on the dev machine (installed with winget)
 

@@ -55,6 +55,8 @@ static bool usb_pop(struct aurora_input_event *e)
     return ok;
 }
 
+bool input_usb_take(struct aurora_input_event *e) { return usb_pop(e); }
+
 void input_dev_wake(void)
 {
     sched_wake_all(&input_wq);

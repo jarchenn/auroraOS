@@ -472,6 +472,19 @@ void ui_power(int how)
     send_msg(C_POWER, 0, &m, sizeof m);
 }
 
+static ui_login_fn login_cb;
+void ui_login(const char *user, const char *password, bool create, ui_login_fn fn)
+{
+    struct m_login m;
+    memset(&m, 0, sizeof m);
+    str_copy(m.user, user, sizeof m.user);
+    str_copy(m.password, password, sizeof m.password);
+    m.create = create ? 1 : 0;
+    login_cb = fn;
+    send_msg(C_LOGIN, 0, &m, sizeof m);
+    memset(&m, 0, sizeof m);
+}
+
 void ui_on_settings(ui_settings_fn fn)
 {
     settings_cb = fn;
@@ -753,6 +766,14 @@ static void handle(uint8_t *buf, long n, int *fds, unsigned nfds)
         a11y_cb(a11y_ctx, &t, nodes, count);
         break;
     }
+    case S_LOGIN_RESULT:
+        if (len >= sizeof(struct m_login_result) && login_cb) {
+            struct m_login_result r;
+            memcpy(&r, p, sizeof r);
+            r.message[sizeof r.message - 1] = 0;
+            login_cb(&r);
+        }
+        break;
     case S_ERROR:
         fprintf(stderr, "ui: the display server refused a request\n");
         if (w && !w->configured)

@@ -11,7 +11,7 @@ B := $(PYTHON) tools/build.py
 MEM ?= 256M
 SMP ?= 1
 
-.PHONY: all help deps run run-bios debug test smoke integration storage network smp stress posix desktop hardware observability media fuzz-media soak check clean dist release release-test repro perf hardening fuzz fuzz-run crashcheck tls syscall-fuzz power fuzz-power network2 netfuzz
+.PHONY: all help deps run run-bios debug test smoke integration storage network smp stress posix desktop hardware observability media fuzz-media soak check clean dist release release-test repro perf hardening fuzz fuzz-run crashcheck tls syscall-fuzz power fuzz-power network2 netfuzz storage2 users
 
 all:
 	$(B) build --variant release
@@ -152,3 +152,15 @@ repro:
 perf:
 	$(B) build --variant test
 	$(PYTHON) tools/perf_test.py
+
+# 1.7 storage expansion: removable media interop, hot-pull, snapshots,
+# quotas, encryption (tools/storage2_test.py)
+storage2:
+	$(B) build --variant test
+	$(PYTHON) tools/storage2_test.py
+
+# 1.3 multi-user and sandboxing: login screen, home isolation, sandboxes,
+# elevation and the audit log (tools/users_test.py)
+users:
+	$(B) build --variant test
+	$(PYTHON) tools/users_test.py

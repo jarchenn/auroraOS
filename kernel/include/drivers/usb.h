@@ -73,6 +73,9 @@ struct usb_dev {
     void *driver;       /* class driver state */
     const char *driver_name;
     uint8_t config;     /* bConfigurationValue set at enumeration (1.4: resume) */
+    /* 1.7 */
+    bool gone;          /* unplugged: transfers fail at once */
+    void (*disconnect)(struct usb_dev *d); /* class driver callback (usb task) */
 };
 
 /* Core (drivers/xhci.c) */

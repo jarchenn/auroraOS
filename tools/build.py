@@ -141,6 +141,16 @@ HOST_TEST_SOURCES = [
     "kernel/drivers/hid_parse.c",
     "kernel/drivers/usb_desc.c",    # merge 0.8+0.9
     "kernel/graphics/font_check.c", # 0.9d
+    "kernel/lib/aes.c",       # 1.7
+    "kernel/lib/argon2.c",
+    "kernel/fs/crypt.c",
+    "kernel/fs/exfat.c",
+    "kernel/fs/ext2.c",
+    "kernel/fs/mediafs.c",
+    "kernel/fs/media.c",
+    "kernel/core/accounts.c",  # 1.3
+    "kernel/core/sandbox.c",
+    "kernel/core/audit.c",
 ]
 
 
@@ -324,7 +334,7 @@ USER_SHARED = {
 GUI_SHARED = ["kernel/graphics/rect.c", "kernel/graphics/surface.c", "kernel/graphics/font_check.c",
               "kernel/lib/format.c", "kernel/fs/path.c",
               "kernel/lib/string.c"]
-GUI_APPS = ["terminal", "notes", "files", "settings", "welcome", "greeter", "viewer", "a11y"]  # greeter: 1.0f developer-guide example; 1.6: viewer, a11y
+GUI_APPS = ["terminal", "notes", "files", "settings", "welcome", "greeter", "viewer", "a11y", "login"]  # greeter: 1.0f developer-guide example; 1.6: viewer, a11y; 1.3: login
 
 
 def build_gui(variant: str, cc, base_flags, udir: Path, force: bool) -> dict:

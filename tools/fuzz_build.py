@@ -46,9 +46,17 @@ TARGETS = {
     # untrusted input has a fuzz target from 0.9 on).
     "hid": ("fuzz_hid.c", ["kernel/drivers/hid_parse.c", "kernel/lib/string.c"], []),
     "gpt": ("fuzz_gpt.c", ["kernel/fs/gpt.c", "kernel/lib/crc32.c", "kernel/lib/string.c"], []),
-    "fat32": ("fuzz_fat32.c", ["kernel/fs/fat32.c", "kernel/lib/string.c"], []),
+    "fat32": ("fuzz_fat32.c", ["kernel/fs/fat32.c", "kernel/lib/string.c", "kernel/lib/crc32.c"], []),  # 1.7 fat32 uses crc32
     "usbdesc": ("fuzz_usbdesc.c", ["kernel/drivers/usb_desc.c", "kernel/lib/string.c"], []),
     "wav": ("fuzz_wav.c", [], []),
+    # merge with 1.7: the FAT32/exFAT/ext2 mount fuzzer of the host tests
+    # (tests/host/test_media_fuzz.c, entry media_fuzz_one) as a libFuzzer
+    # target; media_stubs.c stands in for the host test runner.
+    "media": ("../../../tests/host/test_media_fuzz.c",
+              ["kernel/fs/mediafs.c", "kernel/fs/fat32.c", "kernel/fs/exfat.c", "kernel/fs/ext2.c",
+               "kernel/fs/path.c", "kernel/lib/string.c", "kernel/lib/crc32.c", "kernel/lib/format.c",
+               "tools/fuzz/harness/media_stubs.c"],
+              ["-DMEDIA_LIBFUZZER", "-I", "tests/host"]),
 }
 
 BASE = ["-g", "-O1", "-std=c11", "-DAURORA_HOST=1", "-DAURORA_FUZZ=1",

@@ -1751,3 +1751,427 @@ D-0.9-N so the two sets never collide.
   carry about 250 KB of HarfBuzz that a 32 KB deflate window cannot
   share); or raising the minimum memory for the full desktop above
   128 MiB.
+
+<!-- 1.7 decisions (storage expansion, branch roadmap-1.7) -->
+
+## D-1.7-1: removable media in the VFS
+
+* **Choice:** FAT32 and exFAT read-write, ext2 read-only, behind one
+  portable interface (`fs/mediafs.h`) and mounted by the VFS at
+  `/media/<name>` (`fs/media.c`). A removable block device (USB mass
+  storage) is probed when it registers: its MBR or GPT partitions, or the
+  whole device when it has no table ("superfloppy"); the first file system
+  found on each is mounted. The name is the volume label (characters that
+  cannot appear in a path replaced by `_`), else the device name, with
+  `-2`, `-3` ... on a clash. The directory tree (names, sizes, times) is
+  read at mount time; file contents are read on open and released at the
+  last close. Writes go to RAM and are written to the stick when the file
+  is closed (or replaced whole); each write-back, mkdir, remove and rename
+  is durable on return (data and FAT/bitmap, then the entry, then a device
+  flush; FAT32 also rewrites FSInfo). Below `/media` and `/snapshots`, path
+  components follow the FAT rules (spaces, UTF-8, anything but
+  `/ \ : * ? " < > |` and control characters); elsewhere the 0.1 rules are
+  unchanged. Names compare without regard to ASCII case on FAT and exFAT,
+  so creating `A.txt` next to `a.txt` is `EEXIST`. Non-removable disks are
+  never mounted automatically; root can mount one with `media mount DEV`.
+* **Why:** the VFS keeps file data in nodes (0.1); loading whole files
+  on open keeps every existing read path (`vfs_read`, `mmap` of files,
+  `exec`) unchanged, and the tree at mount time keeps lookups and
+  `readdir` unchanged. Write-through per operation makes a stick safe to
+  pull between operations even without `eject`.
+* **Limits:** a file larger than 16 MiB cannot be opened through the VFS
+  (`EFBIG`); all mounts together cache at most 48 MiB of file contents;
+  4096 entries per mount and names of at most 63 bytes (others are
+  skipped and counted: `media` says "some entries not shown"); changes
+  made to the stick by anything else while it is mounted are not seen;
+  FAT12/FAT16 and NTFS are not supported; files are written whole (a
+  one-byte append rewrites the file); a write cut by a pull can leave the
+  stick with the old or no copy of that file and lost clusters (the
+  stick's own consistency is not guaranteed, the OS disk's is: D-1.7-9).
+
+## D-1.7-2: ext2 read-only, refuse what is not understood
+
+* **Choice:** ext2 revisions 0 and 1, any block size from 1 to 64 KiB,
+  direct/indirect/double/triple block maps, the `filetype` and `flex_bg`
+  incompatible features. Any other incompatible feature (compression,
+  "needs journal recovery", extents, 64-bit, meta_bg, inline data,
+  encryption) makes the mount fail; read-only-compatible features are
+  accepted. Regular files and directories are shown; symbolic links,
+  devices, FIFOs and sockets are not.
+* **Why:** "read-only for exchanging data" needs correct reading, not
+  coverage of ext4; a volume that would be read wrongly is better not
+  mounted. Writing ext2 would need bitmap, inode and group-descriptor
+  updates for no roadmap requirement.
+
+## D-1.7-3: quotas per uid, stored in PFS, enforced by the VFS
+
+* **Choice:** a limit per uid (bytes, counted in whole 4 KiB blocks of
+  file data on `/home`), stored in PFS's aux table (format 3, D-1.7-5) so
+  it survives restarts. The VFS checks it in the PFS backend's write,
+  truncate and replace: an operation that would take the owner past the
+  limit fails with `EDQUOT` (newlib's 132) and changes nothing; shrinking
+  is always allowed. Only uids with a limit are limited (root normally has
+  none). `quota set UID BYTES` (root) and `quota [UID]`; system call
+  `SYS_QUOTA` (202). For 1.3: account creation calls
+  `vfs_quota_set(uid, bytes)`, the accounts UI reads `vfs_quota_get`; no
+  user database is involved in the mechanism.
+* **Why:** 1.3's accounts do not exist yet, but uids and file owners do
+  (0.6). Enforcing at the VFS, where the in-memory sizes live, rejects a
+  write before any data moves; PFS only has to remember the limits.
+* **Limits:** a write call that would cross the limit fails as a whole (no
+  short write); `chown` and `snapshot restore` (root) do not check limits;
+  snapshots do not count against anyone's quota; usage is recomputed from
+  the tree on each check (fine for PFS's 512 entries).
+
+## D-1.7-4: snapshots by keeping old catalogs
+
+* **Choice:** a snapshot keeps a committed catalog of `/home`. Creating
+  one commits the live state, records that catalog (location, CRC,
+  generation, time, name) in the aux table, and commits again. Blocks of
+  snapshot catalogs and of every extent they name are added to what the
+  allocator must not touch, so the live tree shares unchanged files with
+  the snapshot and copy-on-write (dirty files always go to new blocks)
+  does the rest. Deleting a snapshot drops the record; its blocks not used
+  by the live tree or another snapshot are free from that commit on. A
+  snapshot can be mounted read-only at `/snapshots/<name>` (contents
+  read lazily, CRC-checked) and a file restored into `/home` with its mode
+  and owner (`snapshot restore NAME PATH`; missing parent directories come
+  back with default metadata). 32 snapshots, names `[A-Za-z0-9._-]{1,31}`.
+  Changes need root (`SYS_SNAPSHOT`, 201).
+* **Why:** PFS is shadow-paged already: a snapshot is a catalog that
+  stays reachable, so it costs one catalog (plus the data that later
+  changes), and a power cut during create or delete leaves either the old
+  or the new table (host test `snapshot_power_loss`).
+* **Limits:** no automatic snapshots, no snapshot of `/media`; a full
+  disk with snapshots needs a snapshot deleted before space comes back;
+  PFS's own limits apply (64 KiB per file, 512 entries).
+
+## D-1.7-5: PFS format 3 and fsck, compatible with roadmap-0.9
+
+* **Choice:** format version 3 (1.0e's mechanism, D-1.0-52): superblock
+  offsets 52/56 (zero in format 2) name the aux table (quotas, snapshots;
+  its own CRC). A format-2 disk mounts and the attach-time commit makes it
+  format 3; a newer format is refused untouched. A damaged aux table makes
+  that superblock's state unusable and mount falls back to the other slot,
+  as for a damaged catalog. fsck keeps the interface of branch
+  `roadmap-0.9` (`pfs_fsck`, `struct pfs_fsck_report`, one field
+  `snapshots` added at the end) and its host checker
+  `tools/crashcheck/pfscheck.c` byte-identical; it now also checks the aux
+  table and every snapshot catalog, and accepts a block in several
+  catalogs only as the same extent (start, size, CRC). 0.9's test
+  `fsck_detects_damage` is included unchanged. 0.9's write-log harness
+  (`fs/wlog.c`, `tools/crashcheck.py`) is not on `integration` and was
+  not duplicated: the hot-pull test checks the OS disk with pfscheck after
+  the run; after the merge it can also run under the write log.
+* **Why:** snapshots and quotas need persistent state outside the catalog
+  of the live tree; the version bump is what 1.0e's rule asks for.
+
+## D-1.7-6: disk encryption: own AES-XTS and Argon2id, 0.9's RNG later
+
+* **Choice:** XTS-AES-256 over 4 KiB blocks of the `/home` device, the raw
+  block number as the tweak; the key is a random 64-byte master key,
+  stored XOR-wrapped with 64 bytes of Argon2id output; 32 more bytes of
+  that output key a BLAKE2b check value that tells a wrong passphrase
+  (header layout in `fs/crypt.h`; two copies). Argon2id v1.3 with t=3,
+  m=32 MiB, p=1 (about 0.8 s per derivation under TCG on the test host),
+  BLAKE2b and AES are
+  Aurora's own (`kernel/lib/aes.c`, `argon2.c`), checked against FIPS-197,
+  IEEE 1619-2007 (vectors 1, 2), RFC 7693 and RFC 9106 vectors in
+  `tests/host/test_crypt.c`.
+* **Why:** `roadmap-0.9`'s crypto library has ChaCha20 and BLAKE2s (for
+  its CSPRNG) and BearSSL in user space; neither AES nor Argon2 is usable
+  from the kernel there. Its kernel CSPRNG (`core/random.c`) is: until it
+  is merged, a new volume's salt and master key come from
+  `key_material()` in `fs/crypt_boot.c`, which pools RDRAND (absent on the
+  test CPU model), 4096 HPET/TSC jitter reads and keystroke timing into
+  BLAKE2b; after the merge that function's body becomes
+  `random_wait_seeded()` + `random_bytes()`. The table AES is not
+  constant-time; the threat model is a lost or stolen disk, not an
+  attacker timing the running machine. XOR wrapping is safe here because
+  the KDF output is used once per header.
+* **Limits:** no passphrase change, no recovery key, no TRIM, no
+  integrity (XTS detects nothing; PFS's CRCs catch random damage, not a
+  crafted one); swap does not exist, so key material lives only in kernel
+  memory.
+
+## D-1.7-7: the passphrase prompt is the kernel's, and opt-in
+
+* **Choice:** when the `/home` device (virtio data disk or Aurora GPT
+  partition) carries an `AURCRYPT` header, attaching `/home` waits until
+  USB is up; then the kernel asks on the screen console and the serial
+  line, reading PS/2 or USB keyboards directly (no echo but `*`). Three
+  wrong passphrases leave `/home` in RAM and the disk unwritten. A new
+  volume is made only with `crypt=new` on the kernel command line and only
+  on a device that holds neither PFS nor a header (asked twice).
+* **Why:** the passphrase is needed before init and the desktop, whose
+  first act is reading `/home`; the display server is not running yet.
+  Formatting only on request and only blank devices means no existing
+  data can be lost to a typo in the command line.
+* **Limits:** US keyboard layout only at the prompt; the installer does
+  not offer encryption yet (boot the installed system once with
+  `crypt=new` in `limine.conf` before `/home` is created).
+
+## D-1.7-8: interop tests: one third-party implementation, two of our own
+
+* **Choice:** "another OS" in `tools/storage2_test.py` is pyfatfs 1.1.0
+  for FAT32 (third party, pinned and SHA-256-verified with its
+  dependencies fs 2.4.16, appdirs, six, setuptools; test-only, never in an
+  image) plus `tools/fatcheck.py`, a stricter checker written from the FAT
+  specification. No exFAT or ext2 tool exists on the Windows build host
+  (no mtools, mkfs/fsck.vfat, mkfs/fsck.exfat, mke2fs, genext2fs, debugfs,
+  7-Zip, WSL distribution or Python package), so `tools/exfat_py.py` and
+  `tools/mkext2.py` were written from the specifications. They share no
+  code with the kernel and use different layouts (contiguous NoFatChain
+  files and an uncompressed up-case table for exFAT; two groups and
+  256-byte inodes for ext2), but they are Aurora's own: interoperability
+  with Windows, macOS or Linux is **not shown** for exFAT and ext2.
+* **Found:** pyfatfs writes non-ASCII long names with a wrong checksum and
+  a mangled short name, truncates a label longer than 8 characters in the
+  root entry, and leaves FSInfo's free count stale; Aurora now counts free
+  clusters when mounting FAT32 instead of trusting FSInfo. The tests use
+  ASCII names in files pyfatfs writes and check Aurora's UTF-8 names with
+  fatcheck.
+
+## D-1.7-9: hot-unplug
+
+* **Choice:** a transfer to a USB device whose root port lost its
+  connection ends at once (checked while spinning, since the USB task
+  cannot run under the BKL); the class driver's `disconnect` runs from the
+  USB task, the block device is marked gone (every request fails at once)
+  and its mounts leave the namespace immediately. Handles still open on
+  such a mount get `EIO` for anything not already in memory and the nodes
+  are freed with the last close. A replugged stick reuses its driver slot
+  and name (`usb0`) and is mounted again.
+* **Why:** the OS disk is a different device with its own commit
+  protocol: nothing that happens on the stick touches PFS state, so a pull
+  can only cost the stick's last write. The hot-pull test pulls the stick
+  in the middle of a write loop and runs fsck on the OS disk.
+* **Limits:** only devices on root ports are watched (hub-port hot-plug
+  was not done in 0.8 either); a write in flight on the stick is lost.
+
+## D-1.7-10: safe eject
+
+* **Choice:** `eject NAME`, `media eject NAME` and the Eject button in
+  Files' new Devices list (`SYS_MEDIA`, 200): refused with `EBUSY` while
+  a file on the stick is open; otherwise every dirty file is written back,
+  the file system synced, the device sent SYNCHRONIZE CACHE and START STOP
+  UNIT (eject), the mount removed; the device is not mounted again until
+  it is replugged. Any user may eject (as on a desktop); mounting by hand
+  is root's.
+
+## D-1.7-11: MBR partition tables
+
+* **Choice:** primary MBR entries are read when a disk has no GPT; a
+  FAT/exFAT/NTFS boot sector, a protective MBR, bad status bytes,
+  overlapping or out-of-range entries mean "no MBR table". Extended
+  partitions are not followed. Partitions are named like GPT ones
+  (`usb0p1`).
+* **Why:** USB sticks are usually MBR-partitioned; boot code in a
+  superfloppy's sector 0 must not be read as a table.
+
+## D-1.7-12: system calls 200-202
+
+* **Choice:** three multiplexed calls at the end of the table from 200:
+  `SYS_MEDIA` (list, eject, mount), `SYS_SNAPSHOT` (create, delete, list,
+  mount, unmount, restore), `SYS_QUOTA` (get, set), with structures in
+  `aurora_abi.h` and wrappers in libc (`aurora_media_*`,
+  `aurora_snapshot`, `aurora_quota_*`); `EDQUOT` joins the errno table.
+  `docs/syscalls.md` is regenerated.
+
+## D-1.7-13: parser fuzzing in the host tests
+
+* **Choice:** `tests/host/test_media_fuzz.c` mutates valid FAT32, exFAT
+  and ext2 seed volumes (80 % of mutations in the metadata: boot sectors,
+  FATs, bitmaps, directories, inodes; the exFAT boot checksum is
+  recomputed for half of them so the deeper structures are reached), then
+  mounts each mutant, walks it, reads every file and (FAT32, exFAT) writes,
+  renames and removes. It runs under ASan + UBSan in `make test` (1500
+  mutants per file system, deterministic seeds); `FUZZ_ITERS` raises the
+  count. Every loop over on-disk structures is bounded (directory size
+  limits, chain guards, depth limits), so a mutant cannot hang it. The
+  same entry point builds as a libFuzzer target with `-DMEDIA_LIBFUZZER`
+  for `roadmap-0.9`'s `tools/fuzz_build.py` after the merge.
+
+## D-1.3-1: the kernel is the authority for accounts and elevation
+
+* **Choice:** the kernel reads the account file, checks passwords and
+  changes credentials (`SYS_AUTH`: login, su, sudo). `su`, `sudo` and the
+  login screen are ordinary programs that ask it; there are no
+  set-user-ID binaries. The display server stays root (it owns the
+  display and input devices) and starts the session's apps through
+  `/system/bin/runas` (setgid, setuid, `HOME`, `USER`, chdir, exec).
+* **Why:** Aurora has no set-user-ID mechanism, and adding one would put
+  password checking, rate limiting and auditing into user programs that
+  must then be trusted. In the kernel they cannot be bypassed: every
+  attempt is counted and logged no matter which program makes it.
+* **Cost:** a parser and Argon2 calls in the kernel (the parser is
+  fuzzed, D-1.3-12; Argon2 is 1.7's code).
+
+## D-1.3-2: the account file
+
+* **Choice:** `/home/.aurora/accounts`, root 0600 in a root 0700
+  directory, one `name:uid:gid:flags:home:hash` line per account (PHC
+  string or `!`), read on every use (at most 16 KiB, 32 accounts) and
+  replaced atomically (`vfs_write_file`) on change. Uids from 1000, a
+  private group per user (gid = uid), homes `/home/<name>` with mode
+  0700. Root (uid 0, home `/home`, admin) always exists and is locked
+  until it gets a password. The parser refuses bad lines one by one
+  (control characters, field count, non-canonical numbers and base64,
+  bad names and home paths, cost limits, duplicates) and never reads
+  past the buffer.
+* **Why:** `/system` is read-only and rebuilt by upgrades, `/home` is the
+  persistent (and, since 1.7, optionally encrypted) disk. One file keeps
+  updates atomic; reading it each time keeps the kernel free of a cache
+  that could disagree with the disk. Root's home stays `/home`, so root
+  sessions (test builds) behave as before 1.3.
+* **Limit:** without a data disk, accounts live in RAM until restart.
+
+## D-1.3-3: Argon2id t=3, m=32 MiB, p=1, outside the big kernel lock
+
+* **Choice:** 1.7's Argon2id (no second implementation) with the cost of
+  the 1.7 disk key; 16-byte salts from 1.7's key-material pool
+  (`crypt_random`), 32-byte tags; the derivation runs with the big
+  kernel lock released (`bkl_release_all`/`bkl_reacquire`), on page-backed
+  memory shared with 1.7 (`crypt_kdf_mem_alloc`); the account file is
+  read again afterwards; tags compared in constant time; unknown and
+  locked accounts cost one derivation against a hash that never matches.
+* **Why:** 32 MiB is memory-hard enough for an offline attacker and fits
+  the 256 MiB the smallest supported machine has; under QEMU TCG one
+  check takes a few hundred milliseconds. Holding the BKL that long would
+  stall every CPU and trip the lock validator's long-hold report.
+* **Later:** salts from 0.9's `random_bytes()` after the merge (the same
+  replacement as D-1.7-6).
+
+## D-1.3-4: sudo for administrators, su with the target's password, rate limits
+
+* **Choice:** `sudo` elevates with the caller's own password if the
+  account has the `admin` flag; `su USER` takes USER's password (root
+  needs none). Attempts are rate limited per key (the caller's uid; the
+  account name for logins): after a failure, attempts are refused with
+  `EAGAIN` for 1, 2, 4, 8, 16, then 32 s; success resets. Every attempt
+  and every refusal is audited. No lockout.
+* **Why:** the sudo model needs no shared root password; su keeps the
+  traditional path for a system where root has one. A growing back-off
+  makes guessing slow (one guess per 32 s per uid at most) without
+  letting another user lock an administrator out, which a lockout would.
+
+## D-1.3-5: the login screen and sessions
+
+* **Choice:** the display server starts the `login` app as uid 65534 when
+  no session runs (no dock, launches refused) and restarts it if it is
+  closed. It sends name and password to the server (`C_LOGIN`), which
+  calls `SYS_AUTH` login (root only) and starts Welcome as the user. The
+  first-account form appears only while no account can log in, and the
+  server refuses to create an account otherwise. Log Out kills the
+  session user's processes (pids checked against the kernel's process
+  list) and shows the login screen again. Test builds log in as root
+  unless the kernel command line contains `login` (`AURORA_POLICY_AUTOLOGIN`
+  is compiled only into test kernels); such logins are not written to
+  the audit log.
+* **Why:** the existing suites drive a root desktop and must keep doing
+  so without weakening the release build (where the switch does not
+  exist). Not logging the automatic login keeps test disks unchanged by
+  a boot (the upgrade suite compares user files byte for byte).
+
+## D-1.3-6: search permission on every directory of a path
+
+* **Choice:** every path system call (and exec) checks x permission on
+  each existing ancestor directory for non-root callers (`users_walk`,
+  called from `get_path` and the ELF loader).
+* **Why:** before 1.3 only the final node's mode was checked, so a 0700
+  home would not have protected a 0644 file inside it. This is the POSIX
+  rule, and the acceptance test "user A cannot read user B's home"
+  depends on it.
+
+## D-1.3-7: sandboxes are grants checked by path, for every uid
+
+* **Choice:** a sandbox holds up to 8 directories (read and/or write),
+  8 device paths and the flags net, display and ipc. A process applies it
+  to itself (`SYS_SANDBOX`), normally the `sandbox` launcher just before
+  `exec`; fork, spawn and exec inherit it; applying another one only
+  narrows (each access bit, device and flag must be covered; otherwise
+  `EPERM`). Checks compare normalised paths with the grants: read for
+  open/stat/access/chdir/exec, write for writing, chmod, chown and
+  truncate, and "strictly inside a writable grant" for creating,
+  removing and renaming entries. Root is confined like anyone. The
+  harmless devices (null, zero, random, urandom, the controlling tty)
+  are always allowed; descriptors already held keep working.
+* **Why:** paths are what users grant ("this folder"), and Aurora has no
+  symbolic or hard links, so a normalised path inside a grant cannot
+  reach outside it. Checking every uid makes a sandbox meaningful for
+  services that run as root. Treating held descriptors as capabilities
+  lets a launcher hand a program exactly the files it should use.
+* **Limit:** no per-file grants; at most 8 directories; reading the
+  directory above a grant is not possible (a program sees only its
+  grants).
+
+## D-1.3-8: what a sandbox can never do
+
+* **Choice:** inside a sandbox, `SYS_AUTH` and account changes, power,
+  media mount/eject, snapshot changes, quota changes and test operations
+  fail with `EPERM`; `kill` reaches only processes of the same sandbox or
+  of sandboxes created inside it; local sockets need `--display` (the
+  display server only) or `--ipc` (anything else); TCP/UDP sockets, name
+  resolution and ping need `--net`.
+* **Why:** each of these would let a sandboxed program act outside its
+  grants with the user's (or root's) authority.
+
+## D-1.3-9: the audit log is written by the kernel, append-only for everyone
+
+* **Choice:** `/home/.aurora/audit.log` (root 0600), one line per event
+  (`<epoch> seq=<n> <event>`), each opened, written and closed so it is
+  committed before the system call returns; rotated to `audit.log.1` at
+  48 KiB (PFS files are limited to 64 KiB). User space can append only
+  through `SYS_AUDIT` (tagged with uid and pid, 20 per minute per
+  non-root uid); every write-open, truncate, create, remove, rename,
+  chmod, chown and snapshot restore below `/home/.aurora` is refused for
+  every caller, root included. Control characters in event text become
+  `?`. Denials are logged at most 64 times per sandbox.
+* **Why:** the roadmap asks for an append-only log of logins,
+  elevations and denials that persists on /home's disk; making the
+  kernel its only writer gives append-only semantics without a new file
+  attribute in PFS. The caps keep a hostile program from rotating
+  evidence out quickly.
+* **Limit:** root can still destroy it by writing the raw disk or
+  reinstalling; two generations (96 KiB) of history.
+
+## D-1.3-10: system calls 260-263
+
+* **Choice:** four multiplexed calls: `SYS_AUTH` (260), `SYS_ACCOUNT`
+  (261), `SYS_SANDBOX` (262), `SYS_AUDIT` (263), structures in
+  `aurora_abi.h`, wrappers in libc (`aurora_auth`, `aurora_account_*`,
+  `aurora_sandbox_*`, `aurora_audit*`, `aurora_read_password`). Numbers
+  264-279 stay free for 1.3 follow-ups. `docs/syscalls.md` is
+  regenerated.
+
+## D-1.3-11: the C library's user database comes from the kernel
+
+* **Choice:** `getpwnam`, `getpwuid`, `getpwent`, `getgrgid`,
+  `getgrnam` and `getlogin` use the public account list (`SYS_ACCOUNT`
+  list, read once per process for the `getpw*` family); uids without an
+  account fall back to 0.6's fixed table (root, and "user" for 1000).
+* **Why:** `ls -l`, `id` and the shell show real names; the fallback
+  keeps programs that use uid 1000 without an account (permtest, the
+  quota test) working.
+
+## D-1.3-12: how 1.3 is tested
+
+* **Choice:** host suite `users` (parser, PHC and base64, Argon2id
+  verification, sandbox grant logic, audit rotation over the RAM file
+  system, 20,000 mutants each of the account file and hash strings per
+  run under ASan + UBSan); guest suite `tools/users_test.py`: the login
+  screen driven with the PS/2 keyboard and mouse, and three boot-script
+  scenarios (home isolation, sandbox, elevation) whose tools read
+  passwords from standard input (`-S`); the data disk is read on the
+  host with the independent PFS reader of `tools/upgrade_test.py` to show
+  that the audit log and accounts are stored.
+* **Found by the fuzzer:** an embedded NUL in a name field ("r\0ot"
+  read as "r"); lines with control characters are now refused.
+
+## D-1.3-13: ftruncate needs a descriptor open for writing
+
+* **Choice:** `ftruncate` on a descriptor opened read-only fails with
+  `EBADF`, and on the audit log or account file with `EPERM`.
+* **Why:** before 1.3 any descriptor could truncate its file, so a user
+  could truncate another user's readable file, and root a read-only
+  descriptor of the log. Found while protecting the log.

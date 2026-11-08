@@ -16,6 +16,7 @@
 #include "fs/gpt.h"
 #include "fs/vfs.h"
 #include "fs/wlog.h"
+#include "fs/crypt.h"
 #include "memory/heap.h"
 #include "lib.h"
 
@@ -56,10 +57,15 @@ bool hw_attach_home(void)
         pick = first;
     if (!pick)
         return false;
+    struct pfs_blockdev *pd = blkdev_pfs(pick);
+    if (crypt_boot_pending(pd, pick->name)) { /* 1.7: attached after the passphrase */
+        home_dev = pick;
+        return true;
+    }
     bool formatted = false;
     /* The 0.9e write log covers this path too (NVMe/AHCI/USB partitions),
      * so tools/crashcheck.py --device nvme replays it. */
-    int r = vfs_attach_persistent(wlog_wrap(blkdev_pfs(pick)), &formatted);
+    int r = vfs_attach_persistent(wlog_wrap(pd), &formatted);
     if (r != VFS_OK) {
         klog("vfs: warning: %s not used for /home (%s); /home stays in RAM", pick->name, vfs_strerror(r));
         return false;

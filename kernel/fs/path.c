@@ -24,6 +24,30 @@ bool vfs_valid_name(const char *name, size_t len)
     return true;
 }
 
+/* 1.7: names on removable media and in snapshots (below /media and
+ * /snapshots) follow the FAT rules instead: any UTF-8 bytes from 0x20 up,
+ * except / \ : * ? " < > | and DEL. */
+bool vfs_valid_media_name(const char *name, size_t len)
+{
+    if (len == 0 || len > VFS_NAME_MAX)
+        return false;
+    if ((len == 1 && name[0] == '.') || (len == 2 && name[0] == '.' && name[1] == '.'))
+        return false;
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)name[i];
+        if (c < 0x20 || c == 0x7F || c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' || c == '"' ||
+            c == '<' || c == '>' || c == '|')
+            return false;
+    }
+    return true;
+}
+
+static bool under(const char *out, size_t len, const char *top)
+{
+    size_t n = strlen(top);
+    return len >= n && !memcmp(out, top, n) && (len == n || out[n] == '/');
+}
+
 static int process(const char *p, char *out, size_t cap, size_t *len)
 {
     while (*p) {
@@ -46,7 +70,8 @@ static int process(const char *p, char *out, size_t cap, size_t *len)
         }
         if (n > VFS_NAME_MAX)
             return VFS_ENAMETOOLONG;
-        if (!vfs_valid_name(start, n))
+        bool media = under(out, *len, "/media") || under(out, *len, "/snapshots");
+        if (!(media ? vfs_valid_media_name(start, n) : vfs_valid_name(start, n)))
             return VFS_EINVAL;
         if (*len + 1 + n > VFS_PATH_MAX || *len + 1 + n + 1 > cap)
             return VFS_ENAMETOOLONG;

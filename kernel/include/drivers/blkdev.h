@@ -17,11 +17,14 @@ struct blk_ops {
     /* 1.8 crash dumps: polled write usable with interrupts off and the
      * other CPUs halted; count 0 = flush. NULL = not supported. */
     int (*panic_write)(struct blkdev *d, uint64_t lba, uint32_t count, const void *buf);
+    int (*eject)(struct blkdev *d); /* 1.7, optional: removable media */
 };
 
 #define BLK_RO 1u
 #define BLK_REMOVABLE 2u
 #define BLK_PARTITION 4u
+#define BLK_GONE 8u      /* 1.7: unplugged; every request fails at once */
+#define BLK_EJECTED 16u  /* 1.7: safely ejected; not mounted again until replugged */
 
 struct blkdev {
     char name[16];
@@ -53,6 +56,13 @@ int blk_write(struct blkdev *d, uint64_t lba, uint64_t count, const void *buf);
 int blk_flush(struct blkdev *d);
 /* Re-reads a disk's partition table (after the installer wrote one). */
 int blkdev_rescan(struct blkdev *disk);
+/* 1.7: the device was unplugged (its partitions go with it). */
+void blkdev_gone(struct blkdev *disk);
+/* 1.7: removable media glue (drivers/media_blk.c) */
+void media_blk_attach(struct blkdev *disk);
+void media_blk_gone(struct blkdev *disk);
+int media_blk_eject(const char *mount_name);
+int media_blk_mount(const char *devname);
 struct pfs_blockdev;
 /* 4 KiB-block view for PFS (one per device, static). */
 struct pfs_blockdev *blkdev_pfs(struct blkdev *d);

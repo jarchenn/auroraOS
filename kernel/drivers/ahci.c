@@ -187,7 +187,7 @@ static int ahci_write(struct blkdev *d, uint64_t lba, uint32_t count, const void
 
 static int ahci_flush(struct blkdev *d) { return issue(d->priv, 0xEA, 0, 0, 0, false); }
 
-static const struct blk_ops ops = { ahci_read, ahci_write, ahci_flush, NULL };
+static const struct blk_ops ops = { ahci_read, ahci_write, ahci_flush, NULL, NULL };
 
 static void ata_string(char *out, const uint16_t *w, int words, size_t cap)
 {

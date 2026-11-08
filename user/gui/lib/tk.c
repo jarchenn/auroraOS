@@ -128,9 +128,31 @@ static void draw_field(struct surface *s, struct tk_widget *w, bool focused, boo
     draw_round_frame(s, r, 5, focused ? t->accent : t->field_border, 255);
     if (focused)
         draw_round_frame(s, rect_inset(r, -2), 7, t->accent, 70);
-    size_t len = strlen(w->text);
+    /* A password field shows one '*' per character; offsets use the mask. */
+    char masked[TK_TEXT_MAX];
+    const char *shown = w->text;
+    size_t caret = w->caret, anchor = w->anchor;
+    if (w->secret) {
+        size_t m = 0;
+        for (size_t i = 0; w->text[i] && m + 1 < sizeof masked; i++) {
+            if (((unsigned char)w->text[i] & 0xC0) == 0x80)
+                continue;
+            if (i < w->caret)
+                caret = m + 1;
+            if (i < w->anchor)
+                anchor = m + 1;
+            masked[m++] = '*';
+        }
+        masked[m] = 0;
+        if (w->caret == 0)
+            caret = 0;
+        if (w->anchor == 0)
+            anchor = 0;
+        shown = masked;
+    }
+    size_t len = strlen(shown);
     int32_t inner = r.w - 16;
-    int32_t cx = text_offset(FONT_UI, w->text, len, w->caret);
+    int32_t cx = text_offset(FONT_UI, shown, len, caret);
     if (cx - w->scroll_x > inner)
         w->scroll_x = cx - inner;
     if (cx < w->scroll_x)
@@ -138,15 +160,15 @@ static void draw_field(struct surface *s, struct tk_widget *w, bool focused, boo
     struct rect old = s->clip;
     surface_set_clip(s, rect_intersect(old, rect_inset(r, 3)));
     int32_t tx = r.x + 8 - w->scroll_x, ty = r.y + (r.h - text_height(FONT_UI)) / 2;
-    if (w->has_sel && w->anchor != w->caret) {
-        size_t a = MIN(w->anchor, w->caret), b = MAX(w->anchor, w->caret);
-        int32_t xa = text_offset(FONT_UI, w->text, len, a), xb = text_offset(FONT_UI, w->text, len, b);
+    if (w->has_sel && anchor != caret) {
+        size_t a = MIN(anchor, caret), b = MAX(anchor, caret);
+        int32_t xa = text_offset(FONT_UI, shown, len, a), xb = text_offset(FONT_UI, shown, len, b);
         draw_fill(s, rect_make(tx + xa, ty, xb - xa, text_height(FONT_UI)), t->selection);
     }
     if (!len && w->placeholder[0])
         text_draw(s, FONT_UI, tx, ty, w->placeholder, t->text_dim);
     else
-        text_draw(s, FONT_UI, tx, ty, w->text, t->text);
+        text_draw(s, FONT_UI, tx, ty, shown, t->text);
     if (focused && caret_on)
         draw_fill(s, rect_make(tx + cx, r.y + 5, 2, r.h - 10), t->accent);
     s->clip = old;

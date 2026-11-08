@@ -23,6 +23,9 @@ enum {
     FAT_E_NAME = -6,
     FAT_E_SMALL = -7,    /* volume too small for FAT32 */
     FAT_E_TOOBIG = -8,   /* read buffer too small */
+    FAT_E_NOTEMPTY = -9, /* 1.7: rmdir of a non-empty directory */
+    FAT_E_ROFILE = -10,  /* 1.7: the file has the read-only attribute */
+    FAT_E_CORRUPT = -11, /* 1.7: a broken cluster chain */
 };
 
 struct fat_dev {
@@ -46,6 +49,11 @@ struct fat32 {
     uint32_t cache_sec;
     bool cache_valid, cache_dirty;
     uint8_t cache[512];
+    /* 1.7 (fsinfo_sec is above, shared with 0.9) */
+    uint32_t volume_id;
+    char label[12];        /* boot sector label (see fat32_label) */
+    int64_t now;           /* seconds since 1970 for new timestamps; 0 = the
+                            * fixed build date (reproducible ESPs) */
 };
 
 /* hidden_sectors: the partition's first LBA on the disk (BPB field). */
@@ -84,5 +92,30 @@ int fat32_replace_file(struct fat32 *fs, const char *path, const void *data, uin
  * bytes. *freed (optional) receives the count. */
 uint32_t fat32_map_bytes(const struct fat32 *fs);
 int fat32_reclaim(struct fat32 *fs, uint8_t *map, uint32_t mapbytes, uint32_t *freed);
+
+/* ---- 1.7: general use on removable media (D-1.7-1) ----
+ * Names are UTF-8 (long names are stored as UTF-16), compared ASCII
+ * case-insensitively. Paths are '/'-separated from the volume root. */
+struct fat32_dirent {
+    char name[256 * 3 + 1]; /* UTF-8 */
+    bool is_dir;
+    uint32_t size;
+    uint8_t attr;
+    int64_t mtime;          /* seconds since 1970 (the volume's local time taken as UTC) */
+};
+typedef int (*fat32_list_ex_fn)(void *arg, const struct fat32_dirent *d);
+int fat32_list_ex(struct fat32 *fs, const char *dir, fat32_list_ex_fn cb, void *arg);
+int fat32_stat_ex(struct fat32 *fs, const char *path, struct fat32_dirent *out);
+int fat32_mkdir(struct fat32 *fs, const char *path);           /* parent must exist */
+int fat32_rmdir(struct fat32 *fs, const char *path);           /* FAT_E_NOTEMPTY */
+/* Renames or moves; the target must not exist (except a change of case). */
+int fat32_rename(struct fat32 *fs, const char *from, const char *to);
+void fat32_label(struct fat32 *fs, char out[12]);
+/* Sets fs->free_count from the FAT itself (FSInfo is only a hint). */
+int fat32_count_free(struct fat32 *fs);
+bool fat32_name_ok(const char *name);
+int fat_utf8_to_utf16(const char *s, uint16_t *out, int cap);
+bool fat_utf16_to_utf8(const uint16_t *u, int n, char *out, size_t cap);
+int64_t fat_unix_time(uint16_t date, uint16_t time);
 
 #endif

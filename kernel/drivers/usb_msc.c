@@ -16,7 +16,8 @@
 
 struct msc {
     struct blkdev bd;
-    struct usb_dev *dev;
+    bool registered; /* 1.7: bd is in the block registry (kept across replugs) */
+    struct usb_dev *dev; /* NULL: the slot is free */
     struct usb_ep *in, *out;
     uint32_t tag;
     uint64_t cmds, errors, resets;
@@ -105,14 +106,47 @@ static int msc_flush(struct blkdev *d)
     return bot(d->priv, cb, 10, NULL, 0, false) == 0 ? 0 : -1;
 }
 
-static const struct blk_ops ops = { msc_read, msc_write, msc_flush, NULL };
+/* 1.7: safe eject: SYNCHRONIZE CACHE, then START STOP UNIT (LoEj). */
+static int msc_eject(struct blkdev *d)
+{
+    struct msc *m = d->priv;
+    if (!m->dev)
+        return -1;
+    msc_flush(d);
+    uint8_t cb[6] = { 0x1B, 0, 0, 0, 0x02, 0 };
+    return bot(m, cb, 6, NULL, 0, false) == 0 ? 0 : -1;
+}
+
+static const struct blk_ops ops = { msc_read, msc_write, msc_flush, NULL, msc_eject };
+
+/* 1.7: unplugged (usb task): the block device and its mounts go. */
+static void msc_disconnect(struct usb_dev *d)
+{
+    for (int i = 0; i < MAX_MSC; i++)
+        if (mscs[i].dev == d) {
+            klog("usb-msc: %s: device removed", mscs[i].bd.name);
+            blkdev_gone(&mscs[i].bd);
+            mscs[i].dev = NULL;
+        }
+}
 
 bool usb_msc_probe(struct usb_dev *d, const struct usb_desc_config *c)
 {
-    if (nmsc >= MAX_MSC)
+    /* 1.7: a free slot (a removed stick's slot is reused, with its name) */
+    int slot = -1;
+    for (int i = 0; i < MAX_MSC && slot < 0; i++)
+        if (!mscs[i].dev && (i < nmsc || i == nmsc))
+            slot = i;
+    if (slot < 0)
         return false;
-    struct msc *m = &mscs[nmsc];
+    struct msc *m = &mscs[slot];
+    bool registered = m->registered;
+    struct blkdev keep = m->bd;
     memset(m, 0, sizeof *m);
+    if (registered) {
+        m->bd = keep;
+        m->registered = true;
+    }
     m->dev = d;
     for (int ii = 0; ii < c->niface && (!m->in || !m->out); ii++) {
         const struct usb_desc_iface *ifc = &c->iface[ii];
@@ -177,18 +211,20 @@ bool usb_msc_probe(struct usb_dev *d, const struct usb_desc_config *c)
         product[i] = 0;
     for (int i = 7; i >= 0 && vendor[i] == ' '; i--)
         vendor[i] = 0;
-    k_snprintf(m->bd.name, sizeof m->bd.name, "usb%d", nmsc);
+    k_snprintf(m->bd.name, sizeof m->bd.name, "usb%d", slot);
     k_snprintf(m->bd.model, sizeof m->bd.model, "%s %s", vendor, product);
     m->bd.sectors = (uint64_t)last + 1;
     m->bd.max_sectors = XFER_SECTORS;
     m->bd.flags = BLK_REMOVABLE;
     m->bd.ops = &ops;
     m->bd.priv = m;
-    nmsc++;
+    if (slot == nmsc)
+        nmsc++;
     d->driver_name = "msc";
+    d->disconnect = msc_disconnect;
     klog("usb-msc: slot %d: \"%s\", %llu MiB, bulk-only transport", d->slot, m->bd.model,
          (unsigned long long)(m->bd.sectors / 2048));
-    blkdev_register(&m->bd);
+    m->registered = blkdev_register(&m->bd) || m->registered;
     return true;
 }
 
@@ -196,6 +232,7 @@ size_t usb_msc_info(char *t, size_t cap)
 {
     size_t n = 0;
     for (int i = 0; i < nmsc && n + 100 < cap; i++)
+        if (mscs[i].dev)
         n += (size_t)k_snprintf(t + n, cap - n, "usb-msc name=%s cmds=%llu errors=%llu\n", mscs[i].bd.name,
                                 (unsigned long long)mscs[i].cmds, (unsigned long long)mscs[i].errors);
     return n;

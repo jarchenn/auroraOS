@@ -78,6 +78,7 @@ struct process {
     struct aurora_rlimit rlim[AURORA_RLIMIT_COUNT];
     /* 0.9b: load bias of the program image (PIE), for diagnostics */
     uint64_t load_bias;
+    struct sandbox *sb;   /* 1.3: grants (core/users.h); NULL = not sandboxed */
 };
 
 /* 0.9h default limits for processes started by the kernel. Non-root users

@@ -145,6 +145,15 @@ enum aurora_syscall {
     SYS_NETINFO6 = 251,     /* (struct aurora_netinfo6 *) */
     SYS_PING6 = 252,        /* (const struct aurora_sockaddr6 *, uint16 seq, timeout_ms) -> round trip ms */
     SYS_PF = 253,           /* (op AURORA_PF_*, void *arg, uint64 n): packet filter; changes need root */
+    /* 1.7 storage (numbers from 200 on; docs/filesystem.md) */
+    SYS_MEDIA = 200,        /* (op AURORA_MEDIA_*, arg, void *buf, len): removable media at /media */
+    SYS_SNAPSHOT = 201,     /* (op AURORA_SNAP_*, const char *name, arg, len): PFS snapshots of /home; changes need root */
+    SYS_QUOTA = 202,        /* (op AURORA_QUOTA_*, uid, arg): per-uid quotas on /home; setting needs root */
+    /* 1.3 accounts, elevation, sandboxing, audit (numbers 260-279; docs/security.md) */
+    SYS_AUTH = 260,         /* (op AURORA_AUTH_*, const char *user, const char *password, struct aurora_account *out) */
+    SYS_ACCOUNT = 261,      /* (op AURORA_ACCT_*, const void *arg, void *buf, uint64 len) */
+    SYS_SANDBOX = 262,      /* (op AURORA_SB_*, struct aurora_sandbox *): narrow-only grants, inherited */
+    SYS_AUDIT = 263,        /* (op AURORA_AUDIT_*, const char *text or buf, uint64 len) */
 };
 
 /* errno values (negated in system call results). Identical to newlib. */
@@ -190,6 +199,7 @@ enum aurora_syscall {
 #define AURORA_ENETDOWN 115
 #define AURORA_ETIMEDOUT 116
 #define AURORA_EHOSTUNREACH 118
+#define AURORA_EDQUOT 132
 #define AURORA_ENOTSUP 134
 /* 1.5 sockets */
 #define AURORA_EOPNOTSUPP 95
@@ -965,6 +975,118 @@ struct aurora_harden_status {
 struct aurora_oom_stats {
     uint64_t kills, last_pid, last_pages;
     char last_name[32];
+};
+
+
+/* ---- 1.7 storage ------------------------------------------------------------------- */
+/* SYS_MEDIA ops */
+#define AURORA_MEDIA_LIST 0   /* buf = struct aurora_media[len] -> count */
+#define AURORA_MEDIA_EJECT 1  /* arg = const char *name (as under /media) -> 0, EBUSY (a file is open) */
+#define AURORA_MEDIA_MOUNT 2  /* arg = const char *device ("usb0p1"); root -> 0 */
+struct aurora_media {
+    char name[64];   /* mounted at /media/<name> */
+    char dev[16];    /* block device */
+    char type[8];    /* fat32, exfat, ext2 */
+    char label[64];  /* volume label (UTF-8) */
+    uint32_t flags;  /* AURORA_MEDIA_RO */
+    uint32_t files, dirs, skipped; /* skipped: entries Aurora cannot show (names, limits) */
+};
+#define AURORA_MEDIA_RO 1u
+/* SYS_SNAPSHOT ops */
+#define AURORA_SNAP_CREATE 0  /* name; root */
+#define AURORA_SNAP_DELETE 1  /* name; root */
+#define AURORA_SNAP_LIST 2    /* name unused, arg = struct aurora_snapshot *, len = count -> count */
+#define AURORA_SNAP_MOUNT 3   /* name -> read-only at /snapshots/<name>; root */
+#define AURORA_SNAP_UNMOUNT 4 /* name; root */
+#define AURORA_SNAP_RESTORE 5 /* name, arg = const char *path below /home; root */
+struct aurora_snapshot {
+    char name[32];
+    uint64_t generation;
+    int64_t time;     /* seconds since 1970 */
+    uint32_t files;
+    uint32_t flags;   /* AURORA_SNAP_MOUNTED, AURORA_SNAP_DAMAGED */
+};
+#define AURORA_SNAP_MOUNTED 1u
+#define AURORA_SNAP_DAMAGED 2u
+/* SYS_QUOTA ops */
+#define AURORA_QUOTA_GET 0    /* uid (own, or any for root), arg = struct aurora_quota * */
+#define AURORA_QUOTA_SET 1    /* uid, arg = limit in bytes (0 removes); root */
+struct aurora_quota {
+    uint64_t limit;   /* bytes; 0 = none */
+    uint64_t used;    /* bytes of file data, in whole 4 KiB blocks */
+    uint32_t has_limit;
+    uint32_t pad;
+};
+
+/* ---- 1.3 accounts, elevation, sandboxing, audit ---------------------------------- */
+/* SYS_AUTH ops. Every attempt is rate limited per key (the account for
+ * LOGIN, the caller's uid for SU/SUDO): after a failure the next attempt
+ * is refused with EAGAIN for 1, 2, 4 ... 32 s. Every failure, refusal and
+ * success is written to the audit log. Refused inside a sandbox. */
+#define AURORA_AUTH_LOGIN 0   /* root only: checks user/password, fills out; credentials unchanged */
+#define AURORA_AUTH_SU 1      /* the caller becomes `user` (its password; none needed for root) */
+#define AURORA_AUTH_SUDO 2    /* the caller becomes root with its own password; admins only (user unused) */
+struct aurora_account {
+    char name[32];
+    uint32_t uid, gid;
+    uint32_t flags;           /* AURORA_ACCT_ADMIN, AURORA_ACCT_LOCKED */
+    uint32_t reserved;
+    char home[64];
+};
+#define AURORA_ACCT_ADMIN 1u
+#define AURORA_ACCT_LOCKED 2u /* no password set: cannot log in or be the target of su */
+/* SYS_ACCOUNT ops */
+#define AURORA_ACCT_LIST 0    /* buf = struct aurora_account[len] -> count (public fields only) */
+#define AURORA_ACCT_ADD 1     /* arg = struct aurora_account_req; root -> uid; creates the 0700 home */
+#define AURORA_ACCT_PASSWD 2  /* arg = struct aurora_account_req (name, password, old_password); own or root */
+#define AURORA_ACCT_DELETE 3  /* arg = const char *name; root (the home directory is kept) */
+#define AURORA_ACCT_POLICY 4  /* -> AURORA_POLICY_* bits for the login screen */
+struct aurora_account_req {
+    char name[32];
+    char password[128];       /* NUL-terminated, 1..127 bytes */
+    char old_password[128];   /* PASSWD of one's own account */
+    uint32_t flags;           /* ADD: AURORA_ACCT_ADMIN */
+    uint32_t reserved;
+    uint64_t quota;           /* ADD: bytes on /home (0 = none; needs a data disk) */
+};
+#define AURORA_POLICY_AUTOLOGIN 1u /* test builds without `login` on the command line: root session */
+#define AURORA_POLICY_HAVE_USERS 2u /* at least one account other than root can log in */
+/* SYS_SANDBOX: a sandboxed process (and everything it starts) reaches only
+ * the granted directories (and what is below them), the granted devices,
+ * and the network only with AURORA_SB_NET. Descriptors it already holds
+ * keep working (capabilities). APPLY on a sandboxed process may only
+ * narrow: every grant must lie inside a current one. */
+#define AURORA_SB_APPLY 0
+#define AURORA_SB_GET 1       /* fills the struct; flags has AURORA_SB_ACTIVE when sandboxed */
+#define AURORA_SB_DIRS 8
+#define AURORA_SB_DEVS 8
+#define AURORA_SB_NET 1u      /* TCP/UDP sockets, name resolution, ping */
+#define AURORA_SB_DISPLAY 2u  /* connect to the display server (system.display) */
+#define AURORA_SB_IPC 4u      /* other local sockets: listen, connect */
+#define AURORA_SB_ACTIVE 0x80000000u
+#define AURORA_SB_READ 1u
+#define AURORA_SB_WRITE 2u
+struct aurora_sandbox {
+    uint32_t flags;
+    uint32_t ndirs, ndevs;
+    uint32_t reserved;
+    struct {
+        char path[120];       /* absolute, normalised */
+        uint32_t access;      /* AURORA_SB_READ | AURORA_SB_WRITE */
+        uint32_t reserved;
+    } dirs[AURORA_SB_DIRS];
+    char devs[AURORA_SB_DEVS][32]; /* device paths, e.g. "/dev/audio" */
+};
+/* SYS_AUDIT ops. The log is /home/.aurora/audit.log (root, 0600), written
+ * only by the kernel; no process can truncate, rename or rewrite it. */
+#define AURORA_AUDIT_APPEND 0 /* text, len: a "user" event tagged with the caller's uid and pid */
+#define AURORA_AUDIT_STATS 1  /* buf = struct aurora_audit_stats */
+struct aurora_audit_stats {
+    uint64_t events;          /* written since boot */
+    uint64_t failures;        /* events that could not be stored */
+    uint64_t seq;             /* sequence number of the last event */
+    uint32_t persistent;      /* 1 when /home is on a disk */
+    uint32_t reserved;
 };
 
 #endif

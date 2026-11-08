@@ -305,7 +305,7 @@ static int nvme_panic_write(struct blkdev *d, uint64_t lba, uint32_t count, cons
     return panic_submit(&c);
 }
 
-static const struct blk_ops ops = { nvme_read, nvme_write, nvme_flush, nvme_panic_write };
+static const struct blk_ops ops = { nvme_read, nvme_write, nvme_flush, nvme_panic_write, NULL };
 
 static bool wait_rdy(bool want, uint32_t timeout_ms)
 {

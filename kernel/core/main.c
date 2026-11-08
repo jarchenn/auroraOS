@@ -38,6 +38,7 @@
 void virtio_rng_init(void);
 #include "drivers/acpi_aml.h"
 #include "drivers/cpuidle.h"
+#include "fs/crypt.h"
 #include "lib.h"
 void panic_halt_ipi(void);
 #include "limine.h"
@@ -237,7 +238,9 @@ static NORETURN void kmain_stage2(void)
     hw_init_storage(); /* 0.8d: AHCI, NVMe (and partitions) */
     crashdump_init(); /* 1.8 */
     kdebug_init();
-    if (vblk_init()) {
+    if (vblk_init() && crypt_boot_pending(vblk_blockdev(), "vblk")) {
+        /* 1.7: encrypted /home: attached after the passphrase (below) */
+    } else if (vblk_present()) {
         bool formatted = false;
         int pr = vfs_attach_persistent(wlog_wrap(vblk_blockdev()), &formatted); /* 0.9e: write log in tests */
         if (pr == VFS_OK) {
@@ -256,6 +259,7 @@ static NORETURN void kmain_stage2(void)
     klog("AURORA_MILESTONE vfs");
     net_init();
     hw_init_late(); /* 0.8e/h: USB, audio */
+    crypt_boot_unlock(); /* 1.7: asks for the passphrase of an encrypted /home */
     process_start_init();
 
     klog("AURORA_BOOT_OK");

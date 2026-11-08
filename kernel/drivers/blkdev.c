@@ -49,6 +49,8 @@ static int xfer(struct blkdev *d, uint64_t lba, uint64_t count, void *buf, bool 
     uint64_t rl = lba;
     struct blkdev *r = root_of(d, &rl);
     TRACE(AURORA_TRC_BLOCK, AURORA_TR_BLOCK_IO, rl, count | ((uint64_t)write << 63));
+    if ((d->flags | r->flags) & BLK_GONE)
+        return -1; /* 1.7: unplugged */
     uint8_t *p = buf;
     while (count) {
         uint32_t n = (uint32_t)MIN(count, (uint64_t)(r->max_sectors ? r->max_sectors : 8));
@@ -164,6 +166,8 @@ static long list_read(void *ctx, struct file *f, uint64_t pos, void *buf, size_t
     size_t n = 0;
     for (int i = 0; i < ndevs && n < 3900; i++) {
         struct blkdev *d = devs[i];
+        if (d->flags & BLK_GONE)
+            continue;
         char g[37] = "-";
         if (d->parent)
             gpt_guid_format(d->type_guid, g);
@@ -231,6 +235,44 @@ static void scan(struct blkdev *disk)
         }
     } else if (r == GPT_E_CORRUPT) {
         klog("blk: %s: GPT present but damaged (both copies); partitions not used", disk->name);
+    } else if (r == GPT_E_NONE) {
+        /* 1.7: USB sticks usually carry an MBR table */
+        uint8_t *sec = kmalloc(512);
+        struct mbr_part mp[4];
+        int nm = sec && blk_read(disk, 0, 1, sec) == 0 ? mbr_parse(sec, disk->sectors, mp) : -1;
+        if (nm > 0)
+            klog("blk: %s: MBR with %d partition(s)", disk->name, nm);
+        for (int i = 0; i < nm; i++) {
+            char name[16];
+            k_snprintf(name, sizeof name, "%sp%d", disk->name, mp[i].index);
+            struct blkdev *p = blkdev_find(name);
+            if (!p) {
+                if (nparts >= BLK_MAX || ndevs >= BLK_MAX)
+                    break;
+                p = &parts[nparts++];
+                memset(p, 0, sizeof *p);
+                str_copy(p->name, name, sizeof p->name);
+                devs[ndevs++] = p;
+            }
+            p->parent = disk;
+            p->ops = disk->ops;
+            p->start = mp[i].first_lba;
+            p->sectors = mp[i].sectors;
+            p->flags = (disk->flags & (BLK_RO | BLK_REMOVABLE)) | BLK_PARTITION;
+            p->part_index = mp[i].index;
+            memset(p->type_guid, 0, 16);
+            memset(p->part_guid, 0, 16);
+            k_snprintf(p->model, sizeof p->model, "MBR type %02x", mp[i].type);
+            klog("blk:   %s: LBA %llu+%llu type %02x", name, (unsigned long long)mp[i].first_lba,
+                 (unsigned long long)mp[i].sectors, mp[i].type);
+            TEST_EVENT("BLK_PART name=%s first=%llu sectors=%llu mbr=%02x", name, (unsigned long long)mp[i].first_lba,
+                       (unsigned long long)mp[i].sectors, mp[i].type);
+            add_node(p);
+            if (mp[i].index > idx)
+                idx = mp[i].index;
+        }
+        if (sec)
+            kfree(sec);
     }
     /* Partitions beyond the new table become empty. */
     for (int i = 0; i < ndevs; i++)
@@ -247,6 +289,20 @@ int blkdev_rescan(struct blkdev *disk)
 
 bool blkdev_register(struct blkdev *d)
 {
+    /* 1.7: a stick plugged in again reuses its driver slot: refresh it */
+    for (int i = 0; i < ndevs; i++)
+        if (devs[i] == d) {
+            d->flags &= ~(BLK_GONE | BLK_EJECTED);
+            for (int k = 0; k < ndevs; k++)
+                if (devs[k]->parent == d)
+                    devs[k]->flags &= ~(BLK_GONE | BLK_EJECTED);
+            klog("blk: %s: %llu MiB \"%s\" (again)", d->name, (unsigned long long)(d->sectors / 2048), d->model);
+            TEST_EVENT("BLK_DISK name=%s sectors=%llu model=%s", d->name, (unsigned long long)d->sectors, d->model);
+            scan(d);
+            if (d->flags & BLK_REMOVABLE)
+                media_blk_attach(d);
+            return true;
+        }
     if (ndevs >= BLK_MAX)
         return false;
     static bool listed;
@@ -260,7 +316,20 @@ bool blkdev_register(struct blkdev *d)
     TEST_EVENT("BLK_DISK name=%s sectors=%llu model=%s", d->name, (unsigned long long)d->sectors, d->model);
     add_node(d);
     scan(d);
+    if (d->flags & BLK_REMOVABLE)
+        media_blk_attach(d); /* 1.7: mount FAT32/exFAT/ext2 at /media */
     return true;
+}
+
+void blkdev_gone(struct blkdev *disk)
+{
+    disk->flags |= BLK_GONE;
+    for (int i = 0; i < ndevs; i++)
+        if (devs[i]->parent == disk)
+            devs[i]->flags |= BLK_GONE;
+    klog("blk: %s: removed", disk->name);
+    TEST_EVENT("BLK_GONE name=%s", disk->name);
+    media_blk_gone(disk);
 }
 
 /* ---- PFS view ---------------------------------------------------------------- */

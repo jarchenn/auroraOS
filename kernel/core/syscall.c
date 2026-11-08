@@ -33,6 +33,7 @@
 #include "net/net_internal.h"
 #include "net/frag.h"
 #include "net/pf.h"
+#include "core/users.h"
 #include "kalloc.h"
 #include "lib.h"
 #include "core/trace.h"
@@ -46,6 +47,10 @@
 #ifndef AURORA_VERSION
 #define AURORA_VERSION "0.7.0"
 #endif
+
+long sys_media(struct process *p, uint64_t op, uint64_t arg, uint64_t buf, uint64_t len);
+long sys_snapshot(struct process *p, uint64_t op, uint64_t name, uint64_t arg, uint64_t len);
+long sys_quota(struct process *p, uint64_t op, uint64_t uid, uint64_t arg);
 
 long errno_from(long e)
 {
@@ -69,6 +74,8 @@ long errno_from(long e)
     case VFS_ENOTEMPTY: return -AURORA_ENOTEMPTY;
     case VFS_EIO: return -AURORA_EIO;
     case VFS_EXDEV: return -AURORA_EXDEV;
+    case VFS_EDQUOT: return -AURORA_EDQUOT;
+    case VFS_ENOTSUP: return -AURORA_ENOTSUP;
     case AE_FAULT: return -AURORA_EFAULT;
     case AE_NOSYS: return -AURORA_ENOSYS;
     case AE_BADF: return -AURORA_EBADF;
@@ -126,7 +133,9 @@ static int get_path(struct process *p, uint64_t upath, char *norm)
         return r == AE_INVAL ? VFS_ENAMETOOLONG : r;
     if (!raw[0])
         return VFS_ENOENT;
-    return vfs_normalize(p->cwd, raw, norm, VFS_PATH_MAX + 1);
+    r = vfs_normalize(p->cwd, raw, norm, VFS_PATH_MAX + 1);
+    /* 1.3: search permission on every ancestor directory. */
+    return r ? r : users_walk(p, norm);
 }
 
 /* want: AURORA_R_OK | W_OK | X_OK against the node's mode and owner. */
@@ -200,6 +209,9 @@ static long sys_open(struct process *p, uint64_t upath, uint32_t flags, uint32_t
         return AE_INVAL;
     struct file *f = NULL;
     if (str_starts_with(path, "/dev/") && file_is_device_path(path, NULL)) {
+        r = users_check_device(p, path);
+        if (r)
+            return r;
         f = file_open_device(p, path, fflags, &r);
         if (!f)
             return r;
@@ -208,6 +220,9 @@ static long sys_open(struct process *p, uint64_t upath, uint32_t flags, uint32_t
             file_put(f);
         return fd;
     }
+    r = users_check_open(p, path, flags);
+    if (r)
+        return r;
     struct vfs_stat st;
     r = vfs_stat(path, &st);
     if (r == VFS_OK) {
@@ -275,6 +290,9 @@ static long sys_stat(struct process *p, uint64_t upath, uint64_t ust)
     if (r)
         return r;
     struct aurora_stat st;
+    r = str_starts_with(path, "/dev/") ? users_check_device(p, path) : users_check_path(p, "stat", path, AURORA_SB_READ);
+    if (r)
+        return r;
     if (!file_is_device_path(path, &st)) {
         struct vfs_stat v;
         r = vfs_stat(path, &v);
@@ -301,6 +319,9 @@ static long sys_mkdir(struct process *p, uint64_t upath, uint32_t mode)
     int r = get_path(p, upath, path);
     if (r)
         return r;
+    r = users_check_entry(p, "mkdir", path);
+    if (r)
+        return r;
     struct vfs_stat st;
     if (vfs_stat(path, &st) == VFS_OK)
         return VFS_EEXIST;
@@ -315,6 +336,9 @@ static long sys_remove(struct process *p, uint64_t upath, bool dir)
 {
     char path[VFS_PATH_MAX + 1];
     int r = get_path(p, upath, path);
+    if (r)
+        return r;
+    r = users_check_entry(p, dir ? "rmdir" : "unlink", path);
     if (r)
         return r;
     struct vfs_stat st;
@@ -340,6 +364,11 @@ static long sys_rename(struct process *p, uint64_t ufrom, uint64_t uto)
     r = get_path(p, uto, to);
     if (r)
         return r;
+    r = users_check_entry(p, "rename", from);
+    if (!r)
+        r = users_check_entry(p, "rename", to);
+    if (r)
+        return r;
     r = check_remove(p, from);
     if (r)
         return r;
@@ -352,6 +381,9 @@ static long sys_chmod(struct process *p, uint64_t upath, uint32_t mode)
 {
     char path[VFS_PATH_MAX + 1];
     int r = get_path(p, upath, path);
+    if (r)
+        return r;
+    r = users_check_modify(p, "chmod", path);
     if (r)
         return r;
     struct vfs_stat st;
@@ -370,7 +402,10 @@ static long sys_access(struct process *p, uint64_t upath, int mode)
     if (r)
         return r;
     if (file_is_device_path(path, NULL))
-        return 0;
+        return users_check_device(p, path);
+    r = users_check_path(p, "access", path, (mode & AURORA_W_OK) ? AURORA_SB_READ | AURORA_SB_WRITE : AURORA_SB_READ);
+    if (r)
+        return r;
     struct vfs_stat st;
     r = vfs_stat(path, &st);
     if (r)
@@ -388,6 +423,9 @@ static long sys_truncate(struct process *p, uint64_t upath, int64_t len)
         return r;
     if (len < 0 || len > UINT32_MAX)
         return AE_INVAL;
+    r = users_check_modify(p, "truncate", path);
+    if (r)
+        return r;
     struct vfs_stat st;
     r = vfs_stat(path, &st);
     if (r)
@@ -401,6 +439,9 @@ static long sys_chdir(struct process *p, uint64_t upath)
 {
     char path[VFS_PATH_MAX + 1];
     int r = get_path(p, upath, path);
+    if (r)
+        return r;
+    r = users_check_path(p, "chdir", path, AURORA_SB_READ);
     if (r)
         return r;
     struct vfs_stat st;
@@ -742,7 +783,8 @@ static long sys_sigsuspend(struct process *p, uint64_t umask)
 
 static bool may_signal(const struct process *p, const struct process *target)
 {
-    return p->uid == 0 || p->uid == target->uid;
+    /* 1.3: a sandboxed process reaches only its own sandbox and the ones inside it. */
+    return (p->uid == 0 || p->uid == target->uid) && users_may_signal(p, target);
 }
 
 static long sys_kill(struct process *p, int pid, int sig)
@@ -831,7 +873,10 @@ static int sock_of(struct process *p, uint64_t fd)
 
 static long sys_socket(struct process *p, uint64_t type)
 {
-    int s = sock_open((uint32_t)type);
+    int s = users_check_flag(p, "socket", AURORA_SB_NET);
+    if (s)
+        return s;
+    s = sock_open((uint32_t)type);
     if (s < 0)
         return s;
     struct file *f = file_new(FK_SOCKET, AURORA_O_RDWR);
@@ -849,7 +894,10 @@ static long sys_socket(struct process *p, uint64_t type)
 static long sys_resolve(struct process *p, uint64_t uname, uint64_t uip, uint64_t timeout, uint64_t server, uint64_t port)
 {
     char name[128];
-    int r = copy_string_from_user(p, uname, name, sizeof name);
+    int r = users_check_flag(p, "resolve", AURORA_SB_NET);
+    if (r)
+        return r;
+    r = copy_string_from_user(p, uname, name, sizeof name);
     if (r < 0)
         return r;
     uint32_t ip = 0;
@@ -1262,6 +1310,10 @@ static long sys_local(struct process *p, uint64_t nr, uint64_t uname, uint64_t a
     if (r < 0)
         return r;
     struct file *f;
+    r = users_check_flag(p, nr == SYS_LOCAL_LISTEN ? "listen" : "connect",
+                         nr == SYS_LOCAL_CONNECT && !strcmp(name, "system.display") ? AURORA_SB_DISPLAY : AURORA_SB_IPC);
+    if (r)
+        return r;
     if (nr == SYS_LOCAL_LISTEN) {
         if (p->uid != 0 && !strncmp(name, "system.", 7))
             return AE_ACCES; /* names under "system." are for root services */
@@ -1729,6 +1781,10 @@ void syscall_dispatch(struct interrupt_frame *f)
             r = AE_BADF;
         else if (fl->kind != FK_VFS || (int64_t)b < 0 || b > UINT32_MAX)
             r = AE_INVAL;
+        else if ((fl->flags & AURORA_O_ACCMODE) == AURORA_O_RDONLY)
+            r = AE_BADF; /* 1.3: only a descriptor open for writing */
+        else if (audit_protected(fl->path))
+            r = AE_PERM;
         else
             r = vfs_ftruncate(fl->handle, (uint32_t)b);
         break;
@@ -1744,13 +1800,16 @@ void syscall_dispatch(struct interrupt_frame *f)
             struct vfs_stat st;
             r = vfs_stat(fl->path, &st);
             if (!r)
-                r = (p->uid == 0 || p->uid == st.uid) ? vfs_chmod(fl->path, (uint16_t)(b & 07777)) : AE_PERM;
+                r = audit_protected(fl->path) ? AE_PERM
+                    : (p->uid == 0 || p->uid == st.uid) ? vfs_chmod(fl->path, (uint16_t)(b & 07777)) : AE_PERM;
         }
         break;
     }
     case SYS_CHOWN: {
         char path[VFS_PATH_MAX + 1];
         r = get_path(p, a, path);
+        if (!r)
+            r = users_check_modify(p, "chown", path);
         if (!r)
             r = p->uid == 0 ? vfs_chown(path, (uint32_t)b, (uint32_t)c) : AE_PERM;
         break;
@@ -1816,7 +1875,9 @@ void syscall_dispatch(struct interrupt_frame *f)
     }
     case SYS_PING: {
         uint64_t rtt = 0;
-        r = net_ping((uint32_t)a, (uint16_t)b, c ? MIN(c, 30000ull) : 2000, &rtt);
+        r = users_check_flag(p, "ping", AURORA_SB_NET);
+        if (!r)
+            r = net_ping((uint32_t)a, (uint16_t)b, c ? MIN(c, 30000ull) : 2000, &rtt);
         if (r == 0)
             r = (long)rtt;
         break;
@@ -1834,9 +1895,9 @@ void syscall_dispatch(struct interrupt_frame *f)
     case SYS_TEST_EVENT: r = sys_test_event(p, a, b); break;
     case SYS_CPUINFO: r = sys_cpuinfo(p, a); break;
     case SYS_PROCLIST: r = sys_proclist(p, a); break;
-    case SYS_TESTOP: r = p->uid == 0 ? sys_testop(p, a, b, c) : AE_PERM; break;
+    case SYS_TESTOP: r = p->uid == 0 && !p->sb ? sys_testop(p, a, b, c) : AE_PERM; break;
     case SYS_POWER:
-        if (p->uid != 0)
+        if (p->uid != 0 || users_check_priv(p, "power"))
             r = AE_PERM;
         else if (a != POWER_RESTART && a != POWER_OFF && a != POWER_SUSPEND)
             r = AE_INVAL;
@@ -1886,16 +1947,44 @@ void syscall_dispatch(struct interrupt_frame *f)
         r = copy_to_user(p, a, &k, sizeof k);
         break;
     }
-    case SYS_TRACE: r = sys_trace(p, a, b, c, d); break;
-    case SYS_PROF: r = sys_prof(p, a, b, c, d); break;
+    case SYS_TRACE:
+        r = users_check_priv(p, "trace");
+        if (!r)
+            r = sys_trace(p, a, b, c, d);
+        break;
+    case SYS_PROF:
+        r = users_check_priv(p, "prof");
+        if (!r)
+            r = sys_prof(p, a, b, c, d);
+        break;
     /* ---- 0.9 (numbers 140+) ---- */
     case SYS_GETRANDOM_EX: r = sys_getrandom(p, a, b, c); break;
     case SYS_KCOV: r = sys_kcov(p, a, b, c); break;
     case SYS_GETRLIMIT: r = sys_getrlimit(p, a, b); break;
-    case SYS_SETRLIMIT: r = sys_setrlimit(p, a, b); break;
-    case SYS_CLOCK_SETTIME: r = sys_clock_settime(p, (int)a, b); break;
-    case SYS_HARDEN: r = sys_harden(p, a, b, c); break;
-    case SYS_SOCKET2: r = sys_socket2(p, a, b, c); break;
+    case SYS_SETRLIMIT:
+        r = users_check_priv(p, "setrlimit");
+        if (!r)
+            r = sys_setrlimit(p, a, b);
+        break;
+    case SYS_CLOCK_SETTIME:
+        r = users_check_priv(p, "clock_settime");
+        if (!r)
+            r = sys_clock_settime(p, (int)a, b);
+        break;
+    case SYS_HARDEN:
+        r = a == AURORA_HARDEN_STATUS ? 0 : users_check_priv(p, "harden");
+        if (!r)
+            r = sys_harden(p, a, b, c);
+        break;
+    /* Merge of 1.3 (sandbox) with 0.9, 1.4, 1.5 and 1.8: new sockets need
+     * the net grant (descriptors already held keep working); everything
+     * that changes system state or reads other processes needs an
+     * unsandboxed caller. */
+    case SYS_SOCKET2:
+        r = users_check_flag(p, "socket", AURORA_SB_NET); /* AF_INET, AF_INET6 */
+        if (!r)
+            r = sys_socket2(p, a, b, c);
+        break;
     case SYS_BIND2: r = sys_bind2(p, a, b); break;
     case SYS_LISTEN: {
         int s = sock_of(p, a);
@@ -1909,10 +1998,41 @@ void syscall_dispatch(struct interrupt_frame *f)
     case SYS_SOCKNAME: r = sys_sockname(p, a, b, c); break;
     case SYS_SOCKOPT: r = sys_sockopt(p, a, b, c); break;
     case SYS_SHUTDOWN: r = sys_shutdown(p, a, b); break;
-    case SYS_RESOLVE2: r = sys_resolve2(p, a, b, c, d, e); break;
+    case SYS_RESOLVE2:
+        r = users_check_flag(p, "resolve", AURORA_SB_NET);
+        if (!r)
+            r = sys_resolve2(p, a, b, c, d, e);
+        break;
     case SYS_NETINFO6: r = sys_netinfo6(p, a); break;
-    case SYS_PING6: r = sys_ping6(p, a, b, c); break;
-    case SYS_PF: r = sys_pf(p, a, b, c); break;
+    case SYS_PING6:
+        r = users_check_flag(p, "ping", AURORA_SB_NET);
+        if (!r)
+            r = sys_ping6(p, a, b, c);
+        break;
+    case SYS_PF:
+        r = users_check_priv(p, "pf");
+        if (!r)
+            r = sys_pf(p, a, b, c);
+        break;
+    case SYS_MEDIA: /* 1.7 (core/sys_storage.c); 1.3: only listing inside a sandbox */
+        r = a == AURORA_MEDIA_LIST ? 0 : users_check_priv(p, "media");
+        if (!r)
+            r = sys_media(p, a, b, c, d);
+        break;
+    case SYS_SNAPSHOT:
+        r = a == AURORA_SNAP_LIST ? 0 : users_check_priv(p, "snapshot");
+        if (!r)
+            r = sys_snapshot(p, a, b, c, d);
+        break;
+    case SYS_QUOTA:
+        r = a == AURORA_QUOTA_GET ? 0 : users_check_priv(p, "quota");
+        if (!r)
+            r = sys_quota(p, a, b, c);
+        break;
+    case SYS_AUTH: r = sys_auth(p, a, b, c, d); break; /* 1.3 (core/sys_users.c) */
+    case SYS_ACCOUNT: r = sys_account(p, a, b, c, d); break;
+    case SYS_SANDBOX: r = sys_sandbox(p, a, b); break;
+    case SYS_AUDIT: r = sys_audit(p, a, b, c); break;
     default: r = AE_NOSYS; break;
     }
     TRACE(AURORA_TRC_SYSCALL, AURORA_TR_SYS_EXIT, nr, r);

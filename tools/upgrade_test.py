@@ -412,7 +412,7 @@ def install_a(target, tag):
         no_lockdep(g)
         poweroff(g)
     snap1, ver, _ = pfs_snapshot(target)
-    check(ver == 2, f"a fresh /home has PFS format {ver}")
+    check(ver == PFS_CURRENT, f"a fresh /home has PFS format {ver}")
     check_user_files(snap1, "after writing")
     # reboot and read the files back in the guest
     g = disk_guest(stick_a, target, f"{tag}-A-reboot")
@@ -643,6 +643,12 @@ def pfs_v1_image(path, files):
             f.write(data)
 
 
+# 1.7: the current PFS format version (3 since snapshots and quotas), as the
+# kernel defines it.
+PFS_CURRENT = int(re.search(r"#define PFS_VERSION (\d+)u", (Path(__file__).resolve().parent.parent /
+                                                            "kernel/include/fs/pfs.h").read_text()).group(1))
+
+
 @scenario
 def pfs_v1_migration():
     disk = WORK / "pfs-v1.img"
@@ -653,21 +659,21 @@ def pfs_v1_migration():
     g = Guest(A_DIR / "aurora.img", data_disk=disk, keep_dir=OUT / "upg-pfs-v1", name="pfs-v1")
     with g:
         m = g.wait_for(r"@@PFS dev=vblk version=(\d+) migrated_from=(\d+)", timeout=240, since=0)
-        check(m.group(1) == "2" and m.group(2) == "1", f"migration: {m.group(0)}")
+        check(m.group(1) == str(PFS_CURRENT) and m.group(2) == "1", f"migration: {m.group(0)}")
         open_terminal(g)
         run_cmd(g, "cat /home/notes/old.txt", r"@@TERM saved by an old Aurora")
         no_lockdep(g)
     after, ver2, _ = pfs_snapshot(disk, first_lba=0)
-    check(ver2 == 2, f"the disk is format {ver2} after the boot")
+    check(ver2 == PFS_CURRENT, f"the disk is format {ver2} after the boot")
     for p in ("notes", "notes/old.txt", "bin.dat"):
         check(after[p][5] == before[p][5], f"{p} changed by the migration")
     check(after["notes/old.txt"][1] == 0o644 and after["notes"][1] == 0o755, "default metadata after migration")
     g = Guest(A_DIR / "aurora.img", data_disk=disk, keep_dir=OUT / "upg-pfs-v1b", name="pfs-v1b")
     with g:
         m = g.wait_for(r"@@PFS dev=vblk version=(\d+) migrated_from=(\d+)", timeout=240, since=0)
-        check(m.group(1) == "2" and m.group(2) == "0", f"second boot: {m.group(0)}")
-    return "a format-1 disk (0.3-era catalog) mounted, migrated to format 2 at boot, contents identical, " \
-           "second boot found format 2 and did not migrate again"
+        check(m.group(1) == str(PFS_CURRENT) and m.group(2) == "0", f"second boot: {m.group(0)}")
+    return f"a format-1 disk (0.3-era catalog) mounted, migrated to format {PFS_CURRENT} at boot, contents " \
+           f"identical, second boot found format {PFS_CURRENT} and did not migrate again"
 
 
 ALL = [pfs_v1_migration, upgrade_and_rollback, upgrade_power_cuts]

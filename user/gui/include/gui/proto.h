@@ -52,6 +52,7 @@ enum msg_type {
     C_A11Y_QUERY,    /* struct m_a11y_query: ask for accessibility trees (any client) */
     C_A11Y_TREE,     /* struct m_a11y_tree + nodes: an app's reply to S_A11Y_QUERY */
     C_SET_IME,       /* struct m_name: input method engine ("direct", "kana") */
+    C_LOGIN,         /* 1.3: struct m_login (the login screen; refused while a session runs) */
 
     /* server -> app */
     S_WELCOME = 64,  /* struct m_welcome */
@@ -73,6 +74,7 @@ enum msg_type {
     S_DRAG_END,      /* struct m_drag_end: the drag this app started is over */
     S_A11Y_QUERY,    /* struct m_a11y_query: describe the window (reply C_A11Y_TREE) */
     S_A11Y_TREE,     /* struct m_a11y_tree + nodes: forwarded reply to a C_A11Y_QUERY */
+    S_LOGIN_RESULT,  /* 1.3: struct m_login_result (reply to C_LOGIN) */
 };
 
 struct msg_hdr {
@@ -252,6 +254,20 @@ struct m_a11y_tree {
     char app[32];
 };
 
+/* 1.3: the login screen asks the server (root) to check a password with
+ * the kernel (SYS_AUTH login) and start the session; with `create` the
+ * first account is made first (only when no account can log in yet). */
+struct m_login {
+    char user[32];
+    char password[128];
+    uint32_t create;
+    uint32_t reserved;
+};
+struct m_login_result {
+    int32_t ok;
+    int32_t err;           /* errno: EACCES wrong password, EAGAIN rate limited */
+    char message[96];
+};
 /* Helpers (common/proto.c). send: -1 on error (peer gone). */
 int proto_send(int fd, uint16_t type, uint32_t win, const void *payload, size_t len, const int *fds, unsigned nfds);
 /* Receives one message into buf (>= PROTO_MAX_MSG); returns its length
