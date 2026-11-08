@@ -149,12 +149,20 @@ static void mix_period(void)
         return;
     memset(acc, 0, frames * 8);
     uint64_t users = 0;
+    /* Test builds log what each period took from each client slot, so a
+     * test can rebuild the exact output stream (media audio-mix): a client
+     * that is behind contributes fewer frames, which shifts it against the
+     * others. */
+    char took[160];
+    size_t tl = (size_t)snprintf(took, sizeof took, "MIXP n=%zu", frames);
     for (int i = 0; i < MAX_CLIENTS; i++) {
         struct client *c = clients[i];
         if (!c || !c->len)
             continue;
         users++;
         size_t have = c->len / 4 < frames ? c->len / 4 : frames;
+        if (tl < sizeof took - 24)
+            tl += (size_t)snprintf(took + tl, sizeof took - tl, " s%d=%zu", i, have);
         for (size_t f = 0; f < have * 2; f++) {
             size_t at = (c->head + f * 2) % QBYTES;
             int16_t s = (int16_t)(c->q[at] | c->q[(at + 1) % QBYTES] << 8);
@@ -164,6 +172,7 @@ static void mix_period(void)
     }
     if (users > mixed_clients_max)
         mixed_clients_max = users;
+    aurora_test_event("%s", took);
     for (size_t f = 0; f < frames * 2; f++) {
         int32_t v = master == 100 ? acc[f] : acc[f] * master / 100;
         out[f] = (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);

@@ -625,14 +625,22 @@ def autorun_guest(name, script, extra=(), memory="256M", **kw):
 
 
 def mix_test(_):
+    """Two `play` clients at once; QEMU's wav capture must be the mixer's
+    output. The mixer logs what each period took from each client slot
+    (@@MIXP, test builds), so the exact output stream is rebuilt here; a
+    client that fell behind under host load shifts against the other, and
+    that is in the log. QEMU may drop whole hda-codec blocks (traced) and
+    the guest may play underrun silence (counted), as in hardware_test's
+    hda-wav-playback; nothing else may differ."""
+    from hardware_test import audio_args, check_stream, match_stream, QEMU_HDA_BLOCK
     wav = WORK / "mix-capture.wav"
-    if wav.exists():
-        wav.unlink()
+    trace = WORK / "mix-hda-trace.log"
+    for f in (wav, trace):
+        if f.exists():
+            f.unlink()
     script = ("sleep 1\nplay /system/share/sounds/test.wav & play /system/share/sounds/mix.wav\nsleep 2\n"
-              "play -s\necho autorun-done\n")
-    g = autorun_guest("mix", script, extra=[
-        "-audiodev", f"wav,id=snd0,path={wav},out.frequency=48000,out.channels=2,out.format=s16",
-        "-device", "intel-hda", "-device", "hda-duplex,audiodev=snd0"])
+              "play -s\ncat /dev/hwinfo\necho autorun-done\n")
+    g = autorun_guest("mix", script, extra=audio_args(wav, trace))
     with g:
         g.wait_for(r"autorun-done", timeout=240)
         time.sleep(0.5)
@@ -640,50 +648,66 @@ def mix_test(_):
     check("LOCKDEP:" not in s, "lock validator report")
     rate, ch, bits, frames = sounds.read_wav(wav)
     check(rate == 48000 and ch == 2 and bits == 16, f"capture format {rate}/{ch}/{bits}")
+    tlog = trace.read_text(errors="replace") if trace.exists() else ""
+    check("hda_audio_running" in tlog, f"no QEMU hda trace in {trace}")
+    overruns = tlog.count("hda_audio_overrun")
+    hd = re.findall(r"^hda .*?underruns=(\d+)", s, re.M)
+    underruns = int(hd[-1]) if hd else 0
     a = sounds.test_samples()
     b = mediagen.mix_samples()
-    lead = next(i for i, f in enumerate(b) if f != (0, 0))
-    # A is heard alone first (B starts with 0.25 s of silence): find A.
-    probe = 32
-    pa = None
-    keyset = {tuple(a[j:j + probe]): j for j in range(0, 4000, 7)}
-    for i in range(len(frames) - probe):
-        j = keyset.get(tuple(frames[i:i + probe]))
-        if j is not None:
-            pa = i - j
-            break
-    check(pa is not None, "the first stream is not in the capture")
+    periods = []
+    for m in re.finditer(r"@@MIXP n=(\d+)((?: s\d+=\d+)*)", s):
+        periods.append((int(m.group(1)), {int(k): int(v) for k, v in re.findall(r" s(\d+)=(\d+)", m.group(2))}))
+    slots = sorted({k for _, t in periods for k in t})
+    check(len(slots) == 2, f"the mixer log shows client slots {slots}, want 2")
 
-    def a_at(t):
-        k = t - pa
-        return a[k] if 0 <= k < len(a) else (0, 0)
-    # Subtract A: what remains must be B (from its first non-silent frame).
-    pb = None
-    bkey = tuple(b[lead:lead + probe])
-    for i in range(pa, len(frames) - probe):
-        seg = tuple((frames[i + k][0] - a_at(i + k)[0], frames[i + k][1] - a_at(i + k)[1]) for k in range(probe))
-        if seg == bkey:
-            pb = i - lead
-            break
-    check(pb is not None, "the second stream is not in the capture (after subtracting the first)")
+    def rebuild(streams):
+        pos = {k: 0 for k in streams}
+        out, both = [], 0
+        for n, took in periods:
+            acc = [[0, 0] for _ in range(n)]
+            nonzero = [0] * n
+            for k, have in took.items():
+                src = streams[k]
+                for f in range(have):
+                    l, r = src[pos[k] + f] if pos[k] + f < len(src) else (0, 0)
+                    acc[f][0] += l
+                    acc[f][1] += r
+                    nonzero[f] += (l, r) != (0, 0)
+                pos[k] += have
+            out += [(max(-32768, min(32767, l)), max(-32768, min(32767, r))) for l, r in acc]
+            both += sum(1 for v in nonzero if v == 2)
+        return out, pos, both
 
-    def sat(v):
-        return max(-32768, min(32767, v))
-    start = min(pa, pb + lead)
-    end = max(pa + len(a), pb + len(b))
-    bad = both = 0
-    for t in range(start, min(end, len(frames))):
-        av = a_at(t)
-        k = t - pb
-        bv = b[k] if 0 <= k < len(b) else (0, 0)
-        want = (sat(av[0] + bv[0]), sat(av[1] + bv[1]))
-        bad += frames[t] != want
-        both += av != (0, 0) and bv != (0, 0)
-    check(bad == 0, f"{bad} of {end - start} frames differ from the sum of the two streams")
+    # Which slot played which file is not logged: the order of the two
+    # connects is a race. Both assignments are tried; one must fit.
+    best = None
+    for sa, sb in ((slots[0], slots[1]), (slots[1], slots[0])):
+        ref, pos, both = rebuild({sa: a, sb: b})
+        if pos[sa] != len(a) or pos[sb] != len(b):
+            continue
+        runs = match_stream(frames, 0, ref)
+        if runs and (best is None or sum(r[2] for r in runs) > sum(r[2] for r in best[1])):
+            best = (ref, runs, both)
+    check(best, f"the mixer log does not account for both files ({len(a)} and {len(b)} frames)")
+    ref, runs, both = best
+    exact, blocks, sil = check_stream(runs, ref, "mixed stream")
+    pos = 0
+    for i, j, n in runs + [(len(frames), 0, 0)]:
+        bad = next((k for k in range(pos, i) if frames[k] != (0, 0)), None)
+        check(bad is None, f"capture frame {bad} is neither silence nor the next frame of the mixed stream")
+        pos = i + n
+    check(blocks <= overruns, f"{len(ref) - exact} frames missing, {blocks} QEMU block(s) needed, but QEMU traced "
+                              f"{overruns} hda-codec overrun(s)")
+    check(sil <= underruns, f"{sil} silence gap(s) inside the stream, but the guest counted {underruns} underrun(s)")
     check(both > 9600, f"the streams overlapped for only {both} frames")
     m = re.search(r"at most (\d+) clients mixed", s)
-    return (f"stream B started {pb + lead - pa} frames after A; {end - start} frames checked, {both} with both streams "
-            f"sounding, all equal to the saturated sum; mixer reports at most {m.group(1) if m else '?'} clients mixed")
+    check(m and int(m.group(1)) >= 2, "the mixer did not report two clients mixed")
+    lost = (f"; under host load {blocks} {QEMU_HDA_BLOCK}-frame block(s) dropped by QEMU ({overruns} traced), "
+            f"{sil} underrun silence(s)") if blocks or sil else ""
+    return (f"{len(periods)} mixer periods rebuilt from the mixer's log: {len(ref)} frames, {exact} bit-exact in "
+            f"QEMU's capture, {both} with both streams sounding, each the saturated sum{lost}; "
+            f"mixer reports at most {m.group(1)} clients mixed")
 
 
 def capture_test(_):
