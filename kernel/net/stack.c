@@ -1175,7 +1175,11 @@ static void dhcp_send(uint8_t type)
     static uint8_t m[320];
     size_t n = dhcp_build(m, sizeof m, type, dh_xid, g_net.mac, type == DHCP_REQUEST ? dh_offer_ip : 0,
                           type == DHCP_REQUEST ? dh_server : 0);
-    struct netaddr src = netaddr_from_v4(0), dst = netaddr_from_v4(IP_BROADCAST);
+    /* The checksum's source must be the one ip_send() writes: g_net.ip.
+     * That is 0 for the first lease, but still the old address when the
+     * lease is renewed (net_dhcp, and net_resume after S3); a pseudo-header
+     * of 0 there gave every DISCOVER a bad UDP checksum (merge 1.4+1.5). */
+    struct netaddr src = netaddr_from_v4(g_net.ip), dst = netaddr_from_v4(IP_BROADCAST);
     udp_send_raw(&src, 68, &dst, 67, m, n);
 }
 
