@@ -502,8 +502,15 @@ def s_limits(d):
     since = d.g.mark()
     d.terminal("open /home/big.txt")
     d.g.wait_for(r"@@NOTES_LOAD path=/home/big.txt result=-12", timeout=10, since=since)
+    # Notes still opens (empty, with the error in its status line) and can
+    # take the focus after the dock click below; the command typed next
+    # then went to Notes (integration run, -smp 1 under host load). Wait
+    # for Notes' focus, then for the Terminal's.
+    d.g.wait_for(r"@@FOCUS id=\d+ app=Notes", timeout=30, since=since)
     # RAM file size limit (64 KiB).
+    since = d.g.mark()
     d.dock_click("Terminal")
+    d.wait_focus("Terminal", since)
     d.terminal("testfill /home/huge.txt 65537", r"@@TERM testfill: /home/huge.txt 65537 bytes: file too large")
     d.g.key("ctrl", "w")
     return ("200-char line limit, 52-key burst intact with 0 kernel-side drops, "
