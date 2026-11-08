@@ -16,7 +16,7 @@
 static struct virtio_dev dev;
 static struct virtq rxq, txq;
 static uint8_t *rxmem, *txmem;
-static phys_addr_t rx_phys, tx_phys;
+static dma_addr_t rx_dma, tx_dma;
 static int16_t rx_head_buf[512]; /* descriptor head -> buffer index */
 static int16_t tx_head_buf[512];
 static bool tx_busy[TX_BUFS];
@@ -26,7 +26,7 @@ bool vnet_present(void) { return present; }
 
 static void post_rx(int i)
 {
-    struct virtio_buf b = { rx_phys + (phys_addr_t)i * BUF_SIZE, BUF_SIZE, true };
+    struct virtio_buf b = { rx_dma + (dma_addr_t)i * BUF_SIZE, BUF_SIZE, true };
     int head = virtq_submit(&rxq, &b, 1);
     if (head >= 0)
         rx_head_buf[head] = (int16_t)i;
@@ -43,8 +43,8 @@ bool vnet_init(uint8_t mac[6])
         outb(dev.io + VIRTIO_REG_STATUS, VIRTIO_STATUS_FAILED);
         return false;
     }
-    rxmem = dma_alloc(RX_BUFS * BUF_SIZE / 4096, &rx_phys);
-    txmem = dma_alloc(TX_BUFS * BUF_SIZE / 4096, &tx_phys);
+    rxmem = dma_alloc(p, RX_BUFS * BUF_SIZE / 4096, &rx_dma);
+    txmem = dma_alloc(p, TX_BUFS * BUF_SIZE / 4096, &tx_dma);
     if (!rxmem || !txmem) {
         outb(dev.io + VIRTIO_REG_STATUS, VIRTIO_STATUS_FAILED);
         return false;
@@ -93,7 +93,7 @@ int vnet_send(const void *frame, size_t len)
     size_t total = HDR_LEN + (len < 60 ? 60 : len); /* pad runt frames */
     if (len < 60)
         memset(b + HDR_LEN + len, 0, 60 - len);
-    struct virtio_buf vb = { tx_phys + (phys_addr_t)slot * BUF_SIZE, (uint32_t)total, false };
+    struct virtio_buf vb = { tx_dma + (dma_addr_t)slot * BUF_SIZE, (uint32_t)total, false };
     int head = virtq_submit(&txq, &vb, 1);
     if (head < 0)
         return -1;

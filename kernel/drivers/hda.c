@@ -67,16 +67,16 @@ static volatile uint8_t *regs;
 static struct pci_irq irq;
 static uint32_t *corb;
 static volatile uint32_t *rirb;
-static phys_addr_t corb_phys, rirb_phys;
+static dma_addr_t corb_dma, rirb_dma;
 static uint16_t corb_wp, rirb_rp;
 static unsigned corb_entries = 256, rirb_entries = 256;
 static int cad = -1;
 static unsigned sd_off; /* first output stream descriptor */
 static unsigned sd_index;
 static uint8_t *ring;
-static phys_addr_t ring_phys;
+static dma_addr_t ring_dma;
 static uint64_t *bdl;
-static phys_addr_t bdl_phys;
+static dma_addr_t bdl_dma;
 static bool running;
 static char codec_name[48];
 static uint8_t path[8];
@@ -349,14 +349,14 @@ static void stream_start(void)
     w8(sd_off + SD_CTL, 0);
     wait_bits(sd_off + SD_CTL, 1, 0, 1, 100);
     for (int i = 0; i < NSEG; i++) {
-        bdl[i * 2] = ring_phys + (uint64_t)i * SEG;
+        bdl[i * 2] = ring_dma + (uint64_t)i * SEG;
         bdl[i * 2 + 1] = (uint64_t)SEG | (1ull << 32); /* length, IOC */
     }
     w32(sd_off + SD_CBL, RING);
     w16(sd_off + SD_LVI, NSEG - 1);
     w16(sd_off + SD_FMT, FMT_48K_16_2);
-    w32(sd_off + SD_BDPL, (uint32_t)bdl_phys);
-    w32(sd_off + SD_BDPU, (uint32_t)(bdl_phys >> 32));
+    w32(sd_off + SD_BDPL, (uint32_t)bdl_dma);
+    w32(sd_off + SD_BDPU, (uint32_t)(bdl_dma >> 32));
     w8(sd_off + SD_CTL + 2, STREAM_TAG << 4);
     w8(sd_off + SD_STS, 0x1C);
     w32(INTCTL, r32(INTCTL) | (1u << 31) | (1u << sd_index));
@@ -541,10 +541,10 @@ bool hda_init(void)
         return false;
     }
     /* CORB/RIRB */
-    corb = dma_alloc(1, &corb_phys);
-    rirb = dma_alloc(1, &rirb_phys);
-    ring = dma_alloc(RING / 4096, &ring_phys);
-    bdl = dma_alloc(1, &bdl_phys);
+    corb = dma_alloc(d, 1, &corb_dma);
+    rirb = dma_alloc(d, 1, &rirb_dma);
+    ring = dma_alloc(d, RING / 4096, &ring_dma);
+    bdl = dma_alloc(d, 1, &bdl_dma);
     if (!corb || !rirb || !ring || !bdl)
         return false;
     w8(CORBCTL, 0);
@@ -556,10 +556,10 @@ bool hda_init(void)
     rirb_entries = (rs & 0x40) ? 256 : (rs & 0x20) ? 16 : 2;
     w8(CORBSIZE, (uint8_t)((cs & ~3u) | (corb_entries == 256 ? 2 : corb_entries == 16 ? 1 : 0)));
     w8(RIRBSIZE, (uint8_t)((rs & ~3u) | (rirb_entries == 256 ? 2 : rirb_entries == 16 ? 1 : 0)));
-    w32(CORBLBASE, (uint32_t)corb_phys);
-    w32(CORBUBASE, (uint32_t)(corb_phys >> 32));
-    w32(RIRBLBASE, (uint32_t)rirb_phys);
-    w32(RIRBUBASE, (uint32_t)(rirb_phys >> 32));
+    w32(CORBLBASE, (uint32_t)corb_dma);
+    w32(CORBUBASE, (uint32_t)(corb_dma >> 32));
+    w32(RIRBLBASE, (uint32_t)rirb_dma);
+    w32(RIRBUBASE, (uint32_t)(rirb_dma >> 32));
     w16(CORBRP, 0x8000);
     wait_bits(CORBRP, 0x8000, 0x8000, 2, 20);
     w16(CORBRP, 0);

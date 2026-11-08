@@ -1,20 +1,10 @@
 #include "drivers/virtio.h"
 #include "arch/x86_64/io.h"
-#include "memory/physical.h"
 #include "core/boot.h"
 #include "core/log.h"
 #include "lib.h"
 
 #define mb() __atomic_thread_fence(__ATOMIC_SEQ_CST)
-
-void *dma_alloc(size_t pages, phys_addr_t *phys)
-{
-    phys_addr_t p = pmm_alloc_contig(pages);
-    if (!p)
-        return NULL;
-    *phys = p;
-    return phys_to_virt(p); /* the HHDM maps all usable RAM */
-}
 
 bool virtio_begin(struct virtio_dev *v, const struct pci_dev *pci, uint32_t wanted)
 {
@@ -50,7 +40,7 @@ bool virtq_setup(struct virtio_dev *v, struct virtq *q, uint16_t index, uint16_t
     size_t used = 6u + 8u * num;
     size_t bytes = align4k(desc_avail) + align4k(used);
     q->pages = bytes / 4096;
-    uint8_t *mem = dma_alloc(q->pages, &q->phys);
+    uint8_t *mem = dma_alloc(v->pci, q->pages, &q->dma);
     if (!mem)
         return false;
     q->num = num;
@@ -64,7 +54,7 @@ bool virtq_setup(struct virtio_dev *v, struct virtq *q, uint16_t index, uint16_t
     q->free_head = 0;
     q->num_free = num;
     q->last_used = 0;
-    outl(v->io + VIRTIO_REG_QUEUE_PFN, (uint32_t)(q->phys >> 12));
+    outl(v->io + VIRTIO_REG_QUEUE_PFN, (uint32_t)(q->dma >> 12));
     return true;
 }
 

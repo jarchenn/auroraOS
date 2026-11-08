@@ -31,6 +31,7 @@
 #include "core/pstore.h"
 #include "drivers/hpet.h"
 #include "drivers/hw.h"
+#include "drivers/iommu.h"
 #include "core/harden.h"
 #include "core/random.h"
 #include "fs/wlog.h"
@@ -221,9 +222,13 @@ static NORETURN void kmain_stage2(void)
                  (unsigned long long)size);
     }
     pci_init();
+    /* 2.0a: VT-d before any driver: from here on a device reaches only
+     * what the DMA API grants it (no-op without a DMAR table). */
+    iommu_init();
     virtio_rng_init(); /* 0.9f: entropy from the host, if a virtio-rng device exists */
     display_init();
     sysnodes_init();
+    dma_init_nodes(); /* /dev/iommu, fault logging */
     hw_init_storage(); /* 0.8d: AHCI, NVMe (and partitions) */
     if (vblk_init()) {
         bool formatted = false;

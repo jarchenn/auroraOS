@@ -19,12 +19,12 @@ void virtio_rng_init(void)
         klog("virtio-rng: setup failed");
         return;
     }
-    phys_addr_t phys;
-    uint8_t *buf = dma_alloc(1, &phys);
+    dma_addr_t addr;
+    uint8_t *buf = dma_alloc(p, 1, &addr);
     if (!buf)
         return;
     virtio_finish(&dev);
-    struct virtio_buf b = { phys, 64, true };
+    struct virtio_buf b = { addr, 64, true };
     int head = virtq_submit(&q, &b, 1);
     if (head < 0)
         return;
@@ -41,5 +41,6 @@ void virtio_rng_init(void)
     len = MIN(len, 64u);
     random_add_device(buf, len, len * 8 >= 256 ? 256 : len * 8, RANDOM_SRC_VIRTIO);
     memset(buf, 0, 64);
+    dma_free(p, buf, 1, addr); /* 2.0a: the device no longer needs it */
     klog("virtio-rng: %u bytes from the host credited", len);
 }

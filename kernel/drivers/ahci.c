@@ -6,7 +6,7 @@
 #include "drivers/ahci.h"
 #include "drivers/blkdev.h"
 #include "drivers/pci.h"
-#include "drivers/virtio.h" /* dma_alloc */
+#include "drivers/dma.h"
 #include "core/time.h"
 #include "core/log.h"
 #include "arch/x86_64/io.h"
@@ -47,13 +47,14 @@ struct port {
     int n;
     volatile uint8_t *regs;
     uint8_t *mem; /* [0,1K) command list, [1K,1K+256) FIS, [2K,..) command table, [8K, 8K+64K) data */
-    phys_addr_t mem_phys;
+    dma_addr_t mem_dma;
     bool lba48;
     uint64_t cmds, irq_waits, irq_missed;
 };
 
 static volatile uint8_t *abar;
 static struct pci_irq irq;
+static const struct pci_dev *pdev; /* 2.0a: DMA grants go to its domain */
 static volatile uint64_t irq_events;
 static struct port ports[MAX_PORTS];
 static int nports;
@@ -107,9 +108,9 @@ static int issue(struct port *p, uint8_t cmd, uint64_t lba, uint32_t count, uint
     uint32_t prdt = bytes ? (bytes + 4095) / 4096 : 0;
     hdr[0] = 5u | (write ? 1u << 6 : 0) | (prdt << 16); /* CFL = 5 dwords */
     hdr[1] = 0;
-    phys_addr_t tphys = p->mem_phys + 2048;
-    hdr[2] = (uint32_t)tphys;
-    hdr[3] = (uint32_t)(tphys >> 32);
+    dma_addr_t tdma = p->mem_dma + 2048;
+    hdr[2] = (uint32_t)tdma;
+    hdr[3] = (uint32_t)(tdma >> 32);
     uint8_t *fis = tbl;
     fis[0] = 0x27; /* H2D register FIS */
     fis[1] = 0x80; /* command */
@@ -125,7 +126,7 @@ static int issue(struct port *p, uint8_t cmd, uint64_t lba, uint32_t count, uint
     fis[13] = (uint8_t)(count >> 8);
     uint32_t *prd = (uint32_t *)(tbl + 0x80);
     for (uint32_t i = 0; i < prdt; i++) {
-        phys_addr_t a = p->mem_phys + 8192 + (phys_addr_t)i * 4096;
+        dma_addr_t a = p->mem_dma + 8192 + (dma_addr_t)i * 4096;
         uint32_t len = MIN(4096u, bytes - i * 4096);
         prd[i * 4 + 0] = (uint32_t)a;
         prd[i * 4 + 1] = (uint32_t)(a >> 32);
@@ -216,14 +217,14 @@ static void port_init(int n)
         klog("ahci: port %d: signature %x (not an ATA disk), skipped", n, sig);
         return;
     }
-    p->mem = dma_alloc(2 + 16, &p->mem_phys); /* 8 KiB control + 64 KiB data */
+    p->mem = dma_alloc(pdev, 2 + 16, &p->mem_dma); /* 8 KiB control + 64 KiB data */
     if (!p->mem)
         return;
     port_stop(p);
-    pw(p, P_CLB, (uint32_t)p->mem_phys);
-    pw(p, P_CLBU, (uint32_t)(p->mem_phys >> 32));
-    pw(p, P_FB, (uint32_t)(p->mem_phys + 1024));
-    pw(p, P_FBU, (uint32_t)((p->mem_phys + 1024) >> 32));
+    pw(p, P_CLB, (uint32_t)p->mem_dma);
+    pw(p, P_CLBU, (uint32_t)(p->mem_dma >> 32));
+    pw(p, P_FB, (uint32_t)(p->mem_dma + 1024));
+    pw(p, P_FBU, (uint32_t)((p->mem_dma + 1024) >> 32));
     pw(p, P_SERR, 0xFFFFFFFFu);
     pw(p, P_IS, 0xFFFFFFFFu);
     pw(p, P_IE, 0x7DC0007Fu); /* errors, D2H, PIO setup, DMA setup, SDB, ... */
@@ -259,6 +260,7 @@ void ahci_init(void)
     const struct pci_dev *d = pci_find_class(0x01, 0x06, 0x01, 0);
     if (!d)
         return;
+    pdev = d;
     pci_enable_mmio(d);
     uint64_t size;
     abar = pci_map_bar(d, 5, &size);

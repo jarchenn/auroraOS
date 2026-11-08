@@ -27,7 +27,7 @@ static struct virtq vq;
 static bool present;
 static uint64_t sectors;
 static uint8_t *dma;           /* [0..15] header, [16] status, [4096..] data */
-static phys_addr_t dma_phys;
+static dma_addr_t dma_addr;  /* device address of `dma` */
 static uint64_t nreq, nerr;
 
 bool vblk_present(void) { return present; }
@@ -50,7 +50,7 @@ bool vblk_init(void)
         outb(dev.io + VIRTIO_REG_STATUS, VIRTIO_STATUS_FAILED);
         return false;
     }
-    dma = dma_alloc(1 + MAX_SECTORS * 512 / 4096, &dma_phys);
+    dma = dma_alloc(p, 1 + MAX_SECTORS * 512 / 4096, &dma_addr);
     if (!dma) {
         outb(dev.io + VIRTIO_REG_STATUS, VIRTIO_STATUS_FAILED);
         return false;
@@ -72,10 +72,10 @@ static int do_request(uint32_t type, uint64_t sector, uint32_t count, bool write
     dma[16] = 0xFF; /* status: device overwrites */
     struct virtio_buf bufs[3];
     int n = 0;
-    bufs[n++] = (struct virtio_buf){ dma_phys, sizeof *h, false };
+    bufs[n++] = (struct virtio_buf){ dma_addr, sizeof *h, false };
     if (count)
-        bufs[n++] = (struct virtio_buf){ dma_phys + 4096, count * 512u, !write_data };
-    bufs[n++] = (struct virtio_buf){ dma_phys + 16, 1, true };
+        bufs[n++] = (struct virtio_buf){ dma_addr + 4096, count * 512u, !write_data };
+    bufs[n++] = (struct virtio_buf){ dma_addr + 16, 1, true };
     nreq++;
     int head = virtq_submit(&vq, bufs, n);
     if (head < 0) {

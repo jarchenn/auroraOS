@@ -47,6 +47,8 @@ static const uint8_t *map_phys(void *ctx, uint64_t phys, uint32_t len)
     return vmm_map_mmio(phys, len, false);
 }
 
+const uint8_t *acpi_map_table(uint64_t phys, uint32_t len) { return map_phys(NULL, phys, len); }
+
 static const uint8_t *find_rsdp(void)
 {
     if (g_boot.rsdp_phys) {

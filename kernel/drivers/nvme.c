@@ -46,7 +46,7 @@ struct queue {
     int id;
     struct sqe *sq;
     volatile struct cqe *cq;
-    phys_addr_t sq_phys, cq_phys;
+    dma_addr_t sq_dma, cq_dma;
     uint16_t sq_tail, cq_head, cid;
     uint8_t phase;
     int vec;       /* interrupt index */
@@ -56,13 +56,14 @@ struct queue {
 static volatile uint8_t *regs;
 static uint32_t dstrd;
 static struct pci_irq irq;
+static const struct pci_dev *pdev; /* 2.0a: DMA grants go to its domain */
 static volatile uint64_t vec_events[PCI_IRQ_MAXVEC];
 static struct queue adminq, ioq[NIOQ];
 static int nioq;
 static uint8_t *buf;      /* 64 KiB data bounce buffer */
-static phys_addr_t buf_phys;
+static dma_addr_t buf_dma;
 static uint64_t *prplist; /* one page */
-static phys_addr_t prplist_phys;
+static dma_addr_t prplist_dma;
 static struct blkdev bd;
 static uint32_t nsid = 1;
 static uint64_t irq_waits, irq_missed, prp_list_cmds;
@@ -91,8 +92,8 @@ static bool alloc_queue(struct queue *q, int id, int vec)
 {
     q->id = id;
     q->vec = vec;
-    q->sq = dma_alloc(1, &q->sq_phys);
-    q->cq = dma_alloc(1, &q->cq_phys);
+    q->sq = dma_alloc(pdev, 1, &q->sq_dma);
+    q->cq = dma_alloc(pdev, 1, &q->cq_dma);
     q->sq_tail = q->cq_head = 0;
     q->phase = 1;
     return q->sq && q->cq;
@@ -152,7 +153,7 @@ static int submit(struct queue *q, struct sqe *cmd, uint32_t *dw0)
     return status;
 }
 
-static int admin(uint8_t opc, uint32_t ns, phys_addr_t prp1, uint32_t c10, uint32_t c11, uint32_t *dw0)
+static int admin(uint8_t opc, uint32_t ns, dma_addr_t prp1, uint32_t c10, uint32_t c11, uint32_t *dw0)
 {
     struct sqe c;
     memset(&c, 0, sizeof c);
@@ -167,15 +168,15 @@ static int admin(uint8_t opc, uint32_t ns, phys_addr_t prp1, uint32_t c10, uint3
 /* Builds PRP1/PRP2 for `pages` pages of the bounce buffer. */
 static void set_prps(struct sqe *c, uint32_t pages)
 {
-    c->prp1 = buf_phys;
+    c->prp1 = buf_dma;
     if (pages <= 1) {
         c->prp2 = 0;
     } else if (pages == 2) {
-        c->prp2 = buf_phys + 4096;
+        c->prp2 = buf_dma + 4096;
     } else {
         for (uint32_t i = 1; i < pages; i++)
-            prplist[i - 1] = buf_phys + (uint64_t)i * 4096;
-        c->prp2 = prplist_phys;
+            prplist[i - 1] = buf_dma + (uint64_t)i * 4096;
+        c->prp2 = prplist_dma;
         prp_list_cmds++;
     }
 }
@@ -266,6 +267,7 @@ void nvme_init(void)
     const struct pci_dev *d = pci_find_class(0x01, 0x08, 0x02, 0);
     if (!d)
         return;
+    pdev = d;
     pci_enable_mmio(d);
     uint64_t size;
     regs = pci_map_bar(d, 0, &size);
@@ -291,13 +293,13 @@ void nvme_init(void)
     }
     if (!alloc_queue(&adminq, 0, 0))
         return;
-    buf = dma_alloc(MAX_PAGES, &buf_phys);
-    prplist = dma_alloc(1, &prplist_phys);
+    buf = dma_alloc(pdev, MAX_PAGES, &buf_dma);
+    prplist = dma_alloc(pdev, 1, &prplist_dma);
     if (!buf || !prplist)
         return;
     w32(REG_AQA, (QDEPTH - 1) << 16 | (QDEPTH - 1));
-    w64(REG_ASQ, adminq.sq_phys);
-    w64(REG_ACQ, adminq.cq_phys);
+    w64(REG_ASQ, adminq.sq_dma);
+    w64(REG_ACQ, adminq.cq_dma);
     pci_irq_setup(d, 1 + NIOQ, on_irq, NULL, &irq);
     if (irq.mode != PCI_IRQ_MSIX) { /* INTMS/INTMC are not used with MSI-X */
         w32(REG_INTMS, 0xFFFFFFFFu);
@@ -310,7 +312,7 @@ void nvme_init(void)
     }
     uint32_t vs = r32(REG_VS);
     /* Identify controller */
-    if (admin(0x06, 0, buf_phys, 1, 0, NULL)) {
+    if (admin(0x06, 0, buf_dma, 1, 0, NULL)) {
         klog("nvme: Identify Controller failed");
         return;
     }
@@ -323,7 +325,7 @@ void nvme_init(void)
         max_pages = 1u << mdts;
     uint32_t nn = (uint32_t)buf[516] | (uint32_t)buf[517] << 8 | (uint32_t)buf[518] << 16 | (uint32_t)buf[519] << 24;
     /* Identify namespace 1 */
-    if (nn < 1 || admin(0x06, nsid, buf_phys, 0, 0, NULL)) {
+    if (nn < 1 || admin(0x06, nsid, buf_dma, 0, 0, NULL)) {
         klog("nvme: no namespace 1");
         return;
     }
@@ -349,8 +351,8 @@ void nvme_init(void)
         if (!alloc_queue(q, 1 + i, vec))
             return;
         /* Create I/O CQ: physically contiguous, interrupts enabled. */
-        if (admin(0x05, 0, q->cq_phys, (QDEPTH - 1) << 16 | (uint32_t)q->id, (uint32_t)vec << 16 | 3, NULL) ||
-            admin(0x01, 0, q->sq_phys, (QDEPTH - 1) << 16 | (uint32_t)q->id, (uint32_t)q->id << 16 | 1, NULL)) {
+        if (admin(0x05, 0, q->cq_dma, (QDEPTH - 1) << 16 | (uint32_t)q->id, (uint32_t)vec << 16 | 3, NULL) ||
+            admin(0x01, 0, q->sq_dma, (QDEPTH - 1) << 16 | (uint32_t)q->id, (uint32_t)q->id << 16 | 1, NULL)) {
             klog("nvme: creating I/O queue pair %d failed", q->id);
             if (i == 0)
                 return;

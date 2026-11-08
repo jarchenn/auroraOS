@@ -26,14 +26,14 @@ static struct msc mscs[MAX_MSC];
 static int nmsc;
 
 /* A 16 KiB buffer aligned to 16 KiB (so it never crosses a 64 KiB line). */
-static uint8_t *dma16k(phys_addr_t *phys)
+static uint8_t *dma16k(dma_addr_t *addr)
 {
-    phys_addr_t p;
-    uint8_t *v = dma_alloc(8, &p);
+    dma_addr_t p;
+    uint8_t *v = usb_dma_alloc(8, &p); /* aligned in device address space, which is what the TRB rule is about */
     if (!v)
         return NULL;
     uint64_t skip = (16384 - (p & 16383)) & 16383;
-    *phys = p + skip;
+    *addr = p + skip;
     return v + skip;
 }
 
@@ -128,7 +128,7 @@ bool usb_msc_probe(struct usb_dev *d, const struct usb_desc_config *c)
             ep->dci = (ep->addr & 0xF) * 2 + ((ep->addr & 0x80) ? 1 : 0);
             ep->type = (ep->addr & 0x80) ? 6 : 2;
             ep->mps = de->mps;
-            ep->buf = dma16k(&ep->buf_phys);
+            ep->buf = dma16k(&ep->buf_dma);
             ep->buf_len = XFER_SECTORS * 512;
             if (!ep->buf)
                 return false;
