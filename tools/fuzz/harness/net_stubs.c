@@ -65,3 +65,15 @@ void *task_create(const char *name, void (*entry)(void *), void *arg, void *proc
     (void)proc;
     return (void *)1;
 }
+
+/* 0.8 additions to the stack (merge 0.8+0.9): the e1000e driver and the UDP
+ * log streamer. No NIC in the harness; netlog is never configured. */
+struct netdev;
+int e1000e_init(uint8_t mac[6], struct netdev *out)
+{
+    (void)mac;
+    (void)out;
+    return 0;
+}
+void netlog_configure(void) {}
+void netlog_poll(void) {}

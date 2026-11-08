@@ -42,6 +42,10 @@ TARGETS = {
     # 0.8 parsers, added when 0.8 and 0.9 were merged (every parser of
     # untrusted input has a fuzz target from 0.9 on).
     "hid": ("fuzz_hid.c", ["kernel/drivers/hid_parse.c", "kernel/lib/string.c"], []),
+    "gpt": ("fuzz_gpt.c", ["kernel/fs/gpt.c", "kernel/lib/crc32.c", "kernel/lib/string.c"], []),
+    "fat32": ("fuzz_fat32.c", ["kernel/fs/fat32.c", "kernel/lib/string.c"], []),
+    "usbdesc": ("fuzz_usbdesc.c", ["kernel/drivers/usb_desc.c", "kernel/lib/string.c"], []),
+    "wav": ("fuzz_wav.c", [], []),
 }
 
 BASE = ["-g", "-O1", "-std=c11", "-DAURORA_HOST=1", "-DAURORA_FUZZ=1",

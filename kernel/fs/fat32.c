@@ -111,6 +111,9 @@ int fat32_format(struct fat_dev *d, const char *label, uint32_t volume_id, uint3
 
 /* ---- mount, FAT access ------------------------------------------------------------ */
 
+/* A cluster number that addresses a data cluster of this volume. */
+static bool cluster_ok(const struct fat32 *fs, uint32_t c) { return c >= 2 && c < fs->clusters + 2; }
+
 int fat32_mount(struct fat32 *fs, const struct fat_dev *d)
 {
     memset(fs, 0, sizeof *fs);
@@ -126,17 +129,27 @@ int fat32_mount(struct fat32 *fs, const struct fat_dev *d)
     fs->nfats = s[16];
     fs->fat_sectors = rd32(s + 36);
     fs->root_cluster = rd32(s + 44);
-    fs->data_start = fs->reserved + fs->nfats * fs->fat_sectors;
     uint32_t total = rd32(s + 32);
-    if (!fs->nfats || !fs->fat_sectors || total > d->sectors || total <= fs->data_start)
+    /* Everything below comes from the volume and is checked before use
+     * (merge 0.8+0.9, found by the fat32 fuzz target): the layout must fit
+     * in 32 bits and in the device, the FAT must be large enough for every
+     * cluster, and the root and FSInfo must lie inside the volume, so no
+     * cluster number taken from the disk can address a sector outside it. */
+    uint64_t data_start = (uint64_t)fs->reserved + (uint64_t)fs->nfats * fs->fat_sectors;
+    if (!fs->reserved || !fs->nfats || !fs->fat_sectors || total > d->sectors || data_start >= total)
         return FAT_E_NOFS;
+    fs->data_start = (uint32_t)data_start;
     fs->clusters = (total - fs->data_start) / fs->spc;
-    if (fs->clusters < 65525 || fs->root_cluster < 2)
+    if (fs->clusters < 65525 || fs->clusters > 0x0FFFFFF5u ||
+        (uint64_t)fs->fat_sectors * 128 < (uint64_t)fs->clusters + 2 || !cluster_ok(fs, fs->root_cluster))
         return FAT_E_NOFS;
     fs->next_free = 3;
     fs->free_count = 0xFFFFFFFFu;
+    uint32_t fsi_sec = rd16(s + 48), bk = rd16(s + 50);
+    fs->fsinfo_sec = fsi_sec >= 1 && fsi_sec < fs->reserved ? fsi_sec : 0;
+    fs->fsinfo_backup = fs->fsinfo_sec && bk && bk + fsi_sec < fs->reserved ? bk + fsi_sec : 0;
     uint8_t fsi[512];
-    if (!dread(d, rd16(s + 48), 1, fsi) && rd32(fsi) == 0x41615252) {
+    if (fs->fsinfo_sec && !dread(d, fs->fsinfo_sec, 1, fsi) && rd32(fsi) == 0x41615252) {
         uint32_t nf = rd32(fsi + 492);
         if (nf >= 2 && nf < fs->clusters + 2)
             fs->next_free = nf;
@@ -172,6 +185,8 @@ static int cache_load(struct fat32 *fs, uint32_t sec)
 
 static int fat_get(struct fat32 *fs, uint32_t c, uint32_t *v)
 {
+    if (!cluster_ok(fs, c))
+        return FAT_E_IO; /* never index the FAT with a number from the disk unchecked */
     int r = cache_load(fs, c / 128);
     if (r)
         return r;
@@ -181,6 +196,8 @@ static int fat_get(struct fat32 *fs, uint32_t c, uint32_t *v)
 
 static int fat_set(struct fat32 *fs, uint32_t c, uint32_t v)
 {
+    if (!cluster_ok(fs, c))
+        return FAT_E_IO;
     int r = cache_load(fs, c / 128);
     if (r)
         return r;
@@ -214,7 +231,7 @@ static int alloc_cluster(struct fat32 *fs, uint32_t *out)
 
 static int free_chain(struct fat32 *fs, uint32_t c)
 {
-    for (uint32_t guard = 0; c >= 2 && c < fs->clusters + 2 && guard < fs->clusters; guard++) {
+    for (uint32_t guard = 0; cluster_ok(fs, c) && guard < fs->clusters; guard++) {
         uint32_t next;
         int r = fat_get(fs, c, &next);
         if (r || (r = fat_set(fs, c, 0)))
@@ -307,7 +324,7 @@ static int walk_dir(struct fat32 *fs, uint32_t dir, slot_fn cb, void *arg, bool 
 {
     uint8_t sec[512];
     uint32_t c = dir;
-    for (uint32_t guard = 0; guard < fs->clusters && c >= 2 && c < 0x0FFFFFF8u; guard++) {
+    for (uint32_t guard = 0; guard < fs->clusters && cluster_ok(fs, c); guard++) {
         for (uint32_t s = 0; s < fs->spc; s++) {
             uint64_t lba = clus_lba(fs, c) + s;
             if (dread(&fs->dev, lba, 1, sec))
@@ -411,7 +428,7 @@ static int free_slots(struct fat32 *fs, uint32_t dir, int count, uint64_t *lbas,
     uint8_t sec[512];
     int run = 0;
     uint32_t c = dir, last = dir;
-    for (uint32_t guard = 0; guard < fs->clusters && c >= 2 && c < 0x0FFFFFF8u; guard++) {
+    for (uint32_t guard = 0; guard < fs->clusters && cluster_ok(fs, c); guard++) {
         for (uint32_t s = 0; s < fs->spc; s++) {
             uint64_t lba = clus_lba(fs, c) + s;
             if (dread(&fs->dev, lba, 1, sec))
@@ -436,6 +453,8 @@ static int free_slots(struct fat32 *fs, uint32_t dir, int count, uint64_t *lbas,
     }
     /* Extend the directory by one zeroed cluster (count <= 21 slots fits in
      * a 512-byte cluster only together with the run carried over). */
+    if (!cluster_ok(fs, last))
+        return FAT_E_IO; /* the directory itself is not a valid cluster */
     uint32_t nc;
     int r = alloc_cluster(fs, &nc);
     if (r || (r = fat_set(fs, last, nc)))
@@ -722,7 +741,7 @@ int fat32_read_file(struct fat32 *fs, const char *path, void *buf, uint32_t cap,
     uint8_t *dst = buf, sec[512];
     uint32_t c = f.cluster, done = 0;
     while (done < f.size) {
-        if (c < 2 || c >= fs->clusters + 2)
+        if (!cluster_ok(fs, c))
             return FAT_E_IO;
         for (uint32_t s = 0; s < fs->spc && done < f.size; s++) {
             if (dread(&fs->dev, clus_lba(fs, c) + s, 1, sec))
@@ -743,13 +762,16 @@ int fat32_sync(struct fat32 *fs)
     int r = cache_flush(fs);
     if (r)
         return r;
+    if (!fs->fsinfo_sec)
+        return 0;
     uint8_t s[512];
-    if (dread(&fs->dev, 1, 1, s))
+    if (dread(&fs->dev, fs->fsinfo_sec, 1, s))
         return FAT_E_IO;
     if (rd32(s) == 0x41615252) {
         wr32(s + 488, fs->free_count);
         wr32(s + 492, fs->next_free);
-        if (dwrite(&fs->dev, 1, 1, s) || dwrite(&fs->dev, 7, 1, s))
+        if (dwrite(&fs->dev, fs->fsinfo_sec, 1, s) ||
+            (fs->fsinfo_backup && dwrite(&fs->dev, fs->fsinfo_backup, 1, s)))
             return FAT_E_IO;
     }
     return 0;

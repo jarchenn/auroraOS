@@ -17,6 +17,7 @@
  * "usb" task services interrupt endpoints (HID) and root-port changes
  * (hot-plug) and sleeps until the controller's interrupt or 50 ms. */
 #include "drivers/usb.h"
+#include "drivers/usb_desc.h"
 #include "drivers/pci.h"
 #include "drivers/virtio.h"
 #include "drivers/hwinfo.h"
@@ -482,12 +483,9 @@ static struct usb_dev *enumerate(int root_port, int speed, struct usb_dev *hub, 
     d->dproto = dd[6];
     /* Product string (language 0x0409), best effort. */
     uint8_t sd[64];
-    if (dd[15] && !usb_control(d, 0x80, 6, (uint16_t)(0x0300 | dd[15]), 0x0409, sd, sizeof sd)) {
-        int k = 0;
-        for (int i = 2; i + 1 < sd[0] && i + 1 < (int)sizeof sd && k < (int)sizeof d->name - 1; i += 2)
-            d->name[k++] = sd[i] >= 32 && sd[i] < 127 ? (char)sd[i] : '?';
-        d->name[k] = 0;
-    }
+    memset(sd, 0, sizeof sd);
+    if (dd[15] && !usb_control(d, 0x80, 6, (uint16_t)(0x0300 | dd[15]), 0x0409, sd, sizeof sd))
+        usb_desc_string(sd, sizeof sd, d->name, sizeof d->name);
     /* Configuration 0 */
     uint8_t ch[9];
     if (usb_control(d, 0x80, 6, 0x0200, 0, ch, 9))
@@ -496,9 +494,11 @@ static struct usb_dev *enumerate(int root_port, int speed, struct usb_dev *hub, 
     if (total > 1024)
         total = 1024;
     static uint8_t cfg[1024];
-    if (usb_control(d, 0x80, 6, 0x0200, 0, cfg, total))
+    static struct usb_desc_config cd;
+    memset(cfg, 0, sizeof cfg); /* a short reply must not leave the previous device's bytes */
+    if (total < 9 || usb_control(d, 0x80, 6, 0x0200, 0, cfg, total) || usb_desc_parse_config(cfg, total, &cd))
         goto fail;
-    if (usb_control(d, 0x00, 9, cfg[5], 0, NULL, 0)) /* SET_CONFIGURATION */
+    if (usb_control(d, 0x00, 9, cd.value, 0, NULL, 0)) /* SET_CONFIGURATION */
         goto fail;
     char where[24];
     if (hub)
@@ -511,12 +511,7 @@ static struct usb_dev *enumerate(int root_port, int speed, struct usb_dev *hub, 
                hub_port, depth, d->vendor, d->product, speed_name(speed), d->dclass);
     /* Class drivers: the interface class decides (device class 0). */
     bool bound = false;
-    uint8_t iclass = 0;
-    for (uint16_t p = 0; p + 2 <= total && cfg[p] >= 2; p = (uint16_t)(p + cfg[p]))
-        if (cfg[p + 1] == 4 && p + 5 < total) {
-            iclass = cfg[p + 5];
-            break;
-        }
+    uint8_t iclass = cd.niface ? cd.iface[0].cls : 0;
     if (d->dclass == 9 || iclass == 9) {
         d->is_hub = true;
         d->driver_name = "hub";
@@ -524,9 +519,9 @@ static struct usb_dev *enumerate(int root_port, int speed, struct usb_dev *hub, 
         if (depth < 3)
             probe_hub(d);
     } else if (iclass == 3) {
-        bound = usb_hid_probe(d, cfg, total);
+        bound = usb_hid_probe(d, &cd);
     } else if (iclass == 8) {
-        bound = usb_msc_probe(d, cfg, total);
+        bound = usb_msc_probe(d, &cd);
     }
     if (!bound)
         klog("usb: slot %d: no driver for class %02x/%02x", slot, d->dclass, iclass);
@@ -544,20 +539,20 @@ fail:
 static void probe_hub(struct usb_dev *hub)
 {
     uint8_t hd[16];
+    memset(hd, 0, sizeof hd);
     bool ss = hub->speed == USB_SPEED_SUPER;
-    if (usb_control(hub, 0xA0, 6, ss ? 0x2A00 : 0x2900, 0, hd, sizeof hd)) {
+    uint32_t power_ms = 0;
+    if (usb_control(hub, 0xA0, 6, ss ? 0x2A00 : 0x2900, 0, hd, sizeof hd) ||
+        usb_desc_hub(hd, sizeof hd, &hub->hub_ports, &power_ms)) {
         klog("usb: hub slot %d: no hub descriptor", hub->slot);
         return;
     }
-    hub->hub_ports = hd[2];
-    if (hub->hub_ports > 15)
-        hub->hub_ports = 15;
     if (usb_configure_eps(hub))
         klog("usb: hub slot %d: Configure Endpoint (hub) failed", hub->slot);
     klog("usb: hub slot %d: %d ports", hub->slot, hub->hub_ports);
     for (int p = 1; p <= hub->hub_ports; p++)
         usb_control(hub, 0x23, 3, 8, (uint16_t)p, NULL, 0); /* SET_FEATURE PORT_POWER */
-    time_sleep_ms((uint32_t)hd[5] * 2 + 20);
+    time_sleep_ms(power_ms + 20);
     for (int p = 1; p <= hub->hub_ports; p++) {
         uint8_t st[4];
         if (usb_control(hub, 0xA3, 0, 0, (uint16_t)p, st, 4))

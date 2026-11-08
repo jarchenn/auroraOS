@@ -63,6 +63,7 @@ KCOV_FILES = {
     "kernel/fs/vfs.c", "kernel/fs/pfs.c", "kernel/fs/ramfs.c", "kernel/fs/path.c", "kernel/fs/initramfs.c",
     "kernel/net/stack.c", "kernel/net/tcp.c", "kernel/net/proto.c",
     "kernel/memory/uvm.c",
+    "kernel/core/devnode.c",  # merge 0.8+0.9: the 0.8 device nodes behind open/read/ioctl
 }
 
 
@@ -118,6 +119,7 @@ HOST_TEST_SOURCES = [
     "kernel/fs/gpt.c",
     "kernel/fs/fat32.c",
     "kernel/drivers/hid_parse.c",
+    "kernel/drivers/usb_desc.c",    # merge 0.8+0.9
     "kernel/graphics/font_check.c", # 0.9d
 ]
 
