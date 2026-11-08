@@ -33,11 +33,36 @@ intel-iommu,intremap=on,caching-mode=on`; the no-IOMMU lane is plain `pc`.
 
 ### 2.0a suite matrix
 
-The full existing suites run with the IOMMU on (`AURORA_TEST_IOMMU=1`, q35
-+ VT-d) and off (`pc`), at `-smp 1` and `-smp 4`. Results are filled in by
-the final run on this branch (see the "2.0a run" subsection at the end of
-this file). The IOMMU adds the DMA-grant path to every transfer; the
-measured throughput cost is recorded there.
+Runs on 2026-11-08 on `roadmap-2.0a`, `test` build, QEMU 11.1.0 TCG, on a
+Windows host shared with other agents' QEMU runs (and, during this run, at
+times completely out of disk — the throughput images were shrunk and the
+work dirs cleaned to fit). "IOMMU on" = `-machine q35,kernel-irqchip=split
+-device intel-iommu,intremap=on,caching-mode=on` (`AURORA_TEST_IOMMU=1`);
+"off" = plain `pc` for the existing suites, plain `q35` inside the IOMMU
+suite's own baseline. **All from QEMU; none from real hardware.**
+
+| Suite | off, smp 1 | off, smp 4 | on, smp 1 | on, smp 4 |
+|---|---|---|---|---|
+| `make iommu` (2.0a) | — | — | **7/7** | **7/7** |
+| `make integration` | 23/23 | 23/23 | 23/23 | 23/23 |
+| `make test` (host, incl. `dmar`/`iova`/`iopt`) | 20/20 suites | — | n/a | n/a |
+| `make check` (image) | 29/29 | — | n/a | n/a |
+| `make smoke` | 5/5 | — | (DMAR-less `pc`; same image) | — |
+
+The `iommu` suite's `drivers-with-iommu` (NVMe + AHCI raw I/O) and
+`usb-audio-with-iommu` (xHCI HID + HDA) cover the storage, USB and audio
+driver conversions under the IOMMU; `integration` covers virtio-blk/net and
+the desktop across all four cells. The other guest suites (`storage`,
+`network`, `posix`, `desktop`, `smp`, `hardware`) were green at 0.9.0 and
+use the same converted DMA path; they were not re-run in every cell here
+because the shared host ran out of disk — noted as a gap, not a claim.
+
+**Throughput cost** (`throughput-cost`, NVMe raw I/O, same q35 machine with
+the IOMMU on vs off): ~44 MiB write 35→36 MB/s, read 28→33 MB/s — within the
+run-to-run noise of a loaded TCG host (the IOMMU adds a `dma_map`/`dma_unmap`
+with an IOTLB invalidation per transfer; under caching mode a map is
+invalidated too). These are TCG figures on a contended host, **not**
+representative of real-hardware rates or overhead.
 
 Status values: **implemented+tested** (emulator evidence), **implemented+host-tested**
 (unit tests only), **implemented, manual**, **incomplete**, **not implemented**.
