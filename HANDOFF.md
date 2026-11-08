@@ -59,8 +59,13 @@ Test artefacts (JSON results, serial logs, screenshots) go to
    signals are ignored), no
    links, the session runs as root, the Lua test suite runs its portable
    subset (`_U`). FPU state is saved eagerly on every switch (FXSAVE).
-4. **TCP** is a client without congestion control or listen/accept. **No
-   TLS.**
+4. **Networking (1.5, branch `roadmap-1.5`)**: IPv6 (SLAAC, ND, ICMPv6,
+   temporary addresses), dual-stack BSD sockets, TCP listen/accept,
+   window scaling, SACK, NewReno, RFC 6298 timers, fragment reassembly, a
+   stateful packet filter (`pfctl`), Dropbear's SSH client. **No TLS** until
+   0.9 is merged; the stack's random numbers (and Dropbear's keys) come
+   from a stopgap generator until then (D-1.5-4: one function to swap).
+   No SSH server, no Wi-Fi (`docs/wifi-evaluation.md`).
 5. **PFS** rewrites the whole catalog on every commit and keeps each file in
    one extent (64 KiB per file, 512 entries). It is fine for notes, not for
    large data.
@@ -93,6 +98,13 @@ Test artefacts (JSON results, serial logs, screenshots) go to
 13. Branch `integration` merges 11 and 12 onto 0.8; fixes and the final
     run of every suite are in STATUS.md ("Integration of 1.0d/1.0g and
     1.0e/1.0f").
+14. 1.5 (branch `roadmap-1.5`, from `integration`): networking expansion,
+    `python tools/network2_test.py` (7 scenarios), `python tools/net_fuzz.py
+    ci|run`, host suites net6/frag/tcpopt/pf. STATUS.md has the 1.5
+    matrix and the throughput numbers. Merge notes for 0.9: replace the body
+    of `net_random_bytes()` (kernel/net/netrand.c) with `random_bytes()`;
+    0.9's `fuzz_net` target needs the new net sources (D-1.5-9); 0.9's
+    syscalls 140-145 and 1.5's 240-253 do not overlap.
 
 ## Toolchain on the dev machine (installed with winget)
 

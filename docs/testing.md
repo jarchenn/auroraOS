@@ -24,6 +24,10 @@ compiler supports them (llvm-mingw on Windows does).
 | pfs | 89 | format/mount/commit, a simulated power loss after every block write of a commit, torn superblocks, corrupt catalogs, refusing foreign disks, space limits; 1.0e: format versions (a hand-built 0.3-era disk and a 0.6-era disk mount as version 1 and commit as 2; a newer version in either slot is refused with no write) |
 | vfs_disk | 89 | the VFS on PFS: create/write/remove/rename persisted across remount, busy and non-empty errors |
 | espboot | 3628 | 1.0e: boot-menu parse/render (incl. the 0.8 menu, damaged and foreign menus), fresh install, three upgrades in a row (two generations kept, no lost clusters), upgrade from the 0.8 layout, refusal without a menu or with missing files, atomic replace with a cut after every write, and a full upgrade with a power cut after **every** sector write (230 cut points): the ESP mounts, every menu entry's files are complete and of the version it names, a re-run finishes without lost clusters |
+| net6 | 159 | 1.5: IPv6 text forms (RFC 5952 output, 16 malformed inputs), the header chain (hop-by-hop placement, routing with segments left, unknown options, overruns, too many headers, two fragment headers), RA/NS/NA/RS parsing and building (hop limit, source, code, option lengths, DAD rules), SLAAC identifiers, AAAA answers, the IPv6 checksum |
+| frag | 10370 | 1.5: all 120 orders of a 5-fragment datagram, duplicates, overlaps (different bytes, equal bytes, subsets, final fragment), ping-of-death, misaligned and zero-length fragments, conflicting ends, poisoning, timeouts (IPv4 30 s, IPv6 60 s), eviction, the IPv6 protocol from the first fragment, 3000 random streams against the policy |
+| tcpopt | 22580 | 1.5: TCP option parsing and building (8 malformed lists, clamped window scale, SACK blocks), sequence-range lists across the 2^32 wrap with a bitmap model, SACK block order, the RFC 6298 estimator (worked values), NewReno (initial window, byte counting, recovery, timeouts) |
+| pf | 592 | 1.5: pf.conf parsing and 21 errors with line numbers, rule formatting, kernel-side validation; matching (direction, family, prefix, port ranges, last match, quick); states for TCP/UDP/ICMP echo in both directions, spoofed and unrelated packets, FIN/RST lifetimes, expiry, a full table; implicit ND/DHCP passes |
 | syscall-reference | - | 1.0f: `tools/gen_syscall_ref.py --check`: `docs/syscalls.md` matches the ABI header, the dispatcher and the libc |
 
 Final run: **10/10 suites, 7297 checks, 0 failures** (ASan+UBSan on).
@@ -173,6 +177,26 @@ reader.
 |---|---|
 | user-guide-walkthrough | `docs/user-guide.md` sections 2, 5 and 6 on the `tools/vm.py` machine: live stick, Welcome, Ctrl+1, `install --list`, `install --yes nvme0`, `poweroff`; the NVMe boot formats `/home`; Notes Ctrl+S / Ctrl+A / name / Enter; Files; Settings; `cat`, a pipeline into a file, `ls`, `uname -a`, `df`, `sh` with quotes; the note survives a power cycle |
 | toolkit-example | the developer guide's Greeter app: started from the Terminal; Enter, Tab+Enter and a mouse click greet; Tab+Space resets; Esc exits with status 0 |
+
+## 12. Networking expansion (1.5): `python tools/network2_test.py`
+
+Emulator results (slirp, and a fake link for crafted packets). Every
+scenario boots its own image with an `autorun` script and reads the
+serial log; `netgate` synchronizes host and guest steps (D-1.5-13).
+
+| Scenario | What it checks |
+|---|---|
+| ipv6-http-fetch | slirp with `ipv6=on,ipv4=off`: SLAAC link-local, EUI-64 and temporary addresses (DAD done), no IPv4 lease, ICMPv6 echo to fec0::2, an AAAA lookup against a host DNS server on [::1] (an A lookup finds nothing), `fetch -v` by name (50000 bytes, CRC) and by `[fec0::2]` literal from a host HTTP server bound to `::`; the guest used its temporary address; the Host headers the server saw |
+| listen-accept | `tcpserv` on a dual-stack socket and on an IPv4-only one, reached from the host through hostfwd: 1, 100000 and 300000 random bytes echoed byte-identically, peers reported as `::ffff:10.0.2.2` / `10.0.2.2`, the guest's byte counts and CRCs |
+| packet-filter | the shipped `/system/etc/pf.conf` parses; `block in ... port 7002` blocks one guest server and not another; `block out ... port P` makes `fetch` fail with EPERM while another port works; `set default block` + `pass out all keep state`: an outbound fetch works through the state table (listed by `pfctl -s states`) while an inbound connection gets nothing; `pfctl -d` serves it again; the counters |
+| tcp-sack-wscale | a scripted TCP peer on the fake link (fe80::1, window scale 7, SACK permitted, window field 100 = 12800 bytes) against `tcpserv`: the SYN-ACK offers window scaling and SACK; a hole in 7 segments sent to the guest is reported by a duplicate ACK with the right SACK block and the cumulative ACK follows the fill; the peer then withholds the ACK of one segment of the 20160-byte echo and answers with SACK duplicate ACKs: the guest resends that segment before any timeout (its counters: fast retransmit 1, timeouts 0), never has more than the scaled window outstanding, and the echoed stream is byte-identical |
+| frag-reassembly | UDP datagrams of 2000/4000/9000/30000 bytes from the host, fragmented by slirp, reassembled (CRC in both directions); then a fake link (QEMU `-netdev dgram`, a Python peer that also answers neighbor solicitations) injects 13 crafted IPv4/IPv6 datagrams: in order, reversed, a duplicate, overlaps with different and with equal bytes, ping-of-death, a misaligned fragment followed by the right one, conflicting ends, an atomic fragment; exactly the 7 valid ones arrive (CRC checked) and the counters match exactly (reassembled 6, overlaps 3, duplicates 1, poisoned 3, too-big 2, bad 2) |
+| ssh-session | `dbselftest` (Dropbear's crypto known answers); `dbclient -y` with a password runs `echo aurora-ssh-ok && hostname` on the host (paramiko server, D-1.5-11) and the host's name comes back; 60000 bytes piped through the channel hash to the right SHA-256 on the host; an Ed25519 key from `dropbearkey` logs in by public key |
+| tcp-throughput | 4 MiB guest->host and host->guest, measured like `tools/perf_test.py` (release build, `-smp 1`, TSC calibrated against the host clock), `--runs` fresh boots on virtio-net and on e1000e; medians must exceed the 1.0g baseline (554 / 504 KiB/s) |
+| fuzz-replay | `tools/net_fuzz.py ci`: the six 1.5 fuzz targets replay their seeds and the regression corpus under ASan/UBSan |
+
+`tools/net_fuzz.py run --seconds N` fuzzes the targets (libFuzzer when
+LLVM's clang has it, else 0.9's deterministic driver).
 
 ## Manual checks
 
