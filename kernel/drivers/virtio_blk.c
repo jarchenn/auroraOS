@@ -15,7 +15,7 @@
 #define VIRTIO_BLK_F_RO (1u << 5)
 #define VIRTIO_BLK_F_FLUSH (1u << 9)
 #define MAX_SECTORS 128 /* 64 KiB per request */
-#define TIMEOUT_MS 5000
+#define TIMEOUT_MS 30000 /* per command, as in nvme.c (a busy host delays QEMU's flushes) */
 
 struct PACKED req_hdr {
     uint32_t type;

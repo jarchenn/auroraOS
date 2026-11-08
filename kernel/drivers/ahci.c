@@ -14,7 +14,7 @@
 
 #define MAX_PORTS 4
 #define MAX_SECTORS 128 /* 64 KiB per command */
-#define TIMEOUT_MS 5000
+#define TIMEOUT_MS 30000 /* per command, as in nvme.c (a busy host delays QEMU's flushes) */
 
 /* HBA registers */
 #define CAP 0x00

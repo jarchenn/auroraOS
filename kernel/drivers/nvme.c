@@ -30,7 +30,10 @@
 #define QDEPTH 32
 #define NIOQ 2
 #define MAX_PAGES 16 /* 64 KiB per command */
-#define TIMEOUT_MS 5000
+/* Per-command limit (Linux's default I/O timeout). 5 s was too short for a
+ * Flush when QEMU's host is busy writing: the image file's fsync took
+ * longer and an installer upgrade failed at its commit step. */
+#define TIMEOUT_MS 30000
 
 struct sqe {
     uint32_t cdw0, nsid, rsv[2];
