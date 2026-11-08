@@ -11,6 +11,14 @@ with an offset beyond the end: the read runs off the method's code buffer
 (heap-buffer-overflow under ASan, reached through a GPE method). A
 PkgLength reaching past the code, or an inner block ending after its
 enclosing block, is malformed AML and is rejected as AML_BAD_ENCODING.
+
+F-1.4-3: an Extended Interrupt descriptor (in a _CRS buffer) whose
+interrupt count is larger than the descriptor holds made the AML-to-native
+conversion copy count * 4 bytes from past the end of the resource buffer
+(and size the native buffer from the count). The count is now checked
+against the descriptor's length while the resources are walked
+(AML_INVALID_RESOURCE otherwise). Reached in the kernel through _CRS of
+the _PRT link devices.
 """
 
 PATCHES = [
@@ -68,5 +76,22 @@ PATCHES = [
         return UACPI_STATUS_OUT_OF_MEMORY;
 
     pkg = &item_array_at(&op_ctx->items, 0)->pkg;
+"""),
+    ("source/resources.c",
+     """        if (spec->type == UACPI_AML_RESOURCE_SERIAL_CONNECTION) {
+            struct acpi_resource_serial *serial;
+""",
+     """        /* Aurora F-1.4-3: the interrupt list must fit the descriptor */
+        if (spec->type == UACPI_AML_RESOURCE_EXTENDED_IRQ) {
+            struct acpi_resource_extended_irq *eirq;
+
+            eirq = (struct acpi_resource_extended_irq*)data;
+            if (uacpi_unlikely(eirq->num_irqs == 0 ||
+                               2u + 4u * eirq->num_irqs > resource_size))
+                return UACPI_STATUS_AML_INVALID_RESOURCE;
+        }
+
+        if (spec->type == UACPI_AML_RESOURCE_SERIAL_CONNECTION) {
+            struct acpi_resource_serial *serial;
 """),
 ]

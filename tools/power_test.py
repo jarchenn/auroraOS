@@ -160,7 +160,7 @@ def s3_100_cycles_devices():
               f"echo pre-cycles\npowertest cycles {CYCLES}\ncat /dev/powerinfo\ncat /dev/hwinfo\n"
               f"blktest verify nvme0 100 2000 7\nblktest verify ahci0 50 1000 9\nblktest verify usb0 10 800 5\n"
               f"fetch http://10.0.2.2:{ports['http']}/data.bin\n"
-              f"play /system/share/sounds/test.wav\necho autorun-done\n")
+              f"play /system/share/sounds/test.wav\ncat /dev/hwinfo\necho autorun-done\n")
     extra = (["-drive", f"file={nv},format=raw,if=none,id=nv0", "-device", "nvme,drive=nv0,serial=PWR0001",
               "-device", "ahci,id=ahci", "-drive", f"file={sa},format=raw,if=none,id=sa0",
               "-device", "ide-hd,drive=sa0,bus=ahci.0",
@@ -230,7 +230,9 @@ def s3_100_cycles_devices():
     p = locate(frames, ref)
     check(p is not None and p >= 0, "the test sound played after the cycles is not in QEMU's capture")
     exact = sum(1 for a, b in zip(frames[p:p + len(ref)], ref) if a == b)
-    check(exact == len(ref), f"after the cycles only {exact} of {len(ref)} frames bit-exact")
+    hda = re.findall(r"hda codec=\S+ irq=\S+ irqs=(\d+) running=\d written=(\d+) played=(\d+) underruns=(\d+)", info)
+    check(exact == len(ref), f"after the cycles only {exact} of {len(ref)} frames bit-exact "
+                             f"(hda after play: irqs/written/played/underruns {hda[-1] if hda else '?'})")
     hooks = {d[0]: d for d in devpm}
     for drv in ("ahci", "nvme", "xhci", "e1000e", "hda", "virtio-blk", "display"):
         check(drv in hooks and hooks[drv][1] == str(CYCLES) and hooks[drv][2] == str(CYCLES) and hooks[drv][3] == "0",
@@ -304,6 +306,10 @@ def s3_desktop_entry_points():
         g.key("ret")  # Welcome
         time.sleep(0.5)
         d.open_app("Terminal")
+        # Off the dock (its tooltip appears after a hover delay) onto empty
+        # desktop, so the before/after screenshots differ only by intent.
+        d.move_to(900, 600)
+        g.wait_for(r"@@CURSOR x=900 y=600", timeout=20, since=0)
 
         def one_cycle(trigger, label):
             seen = len(g.events)

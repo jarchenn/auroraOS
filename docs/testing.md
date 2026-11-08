@@ -188,12 +188,13 @@ initialisation, `\_Sx`, `_PTS`/`_WAK`, `_PRT` and link `_CRS`, battery,
 lid, AC, backlight and P-state methods with the kernel's decoders, SCIs and
 deferred work), `acpitab` runs the 0.5 table parser over fuzzed "physical
 memory". `ci` replays the corpus (`tools/fuzz/corpus/`, including QEMU's
-own DSDT and the two findings below as regression seeds). Findings so far:
+own DSDT and the findings below as regression seeds). Findings so far:
 
 | ID | Target | Bug | Fix |
 |---|---|---|---|
 | F-1.4-1 | acpitab | the ACPI 2.0 RSDP's extended checksum was computed over the firmware's Length field (up to 64 bytes), past the 36 bytes the caller maps | checksum over 36 bytes (`kernel/drivers/acpi_tables.c`) |
 | F-1.4-2 | aml | uACPI 6.1.1: a PkgLength reaching past the method's code (or a block ending after its enclosing block) made `peek_next_op` read past the code buffer, reached through a GPE method | `tools/patches/uacpi-6.1.1.py` (D-1.4-9) |
+| F-1.4-3 | aml | uACPI 6.1.1: an Extended Interrupt descriptor in `_CRS` with more interrupts than its length holds made the resource conversion copy past the buffer (reached through the `_PRT` link devices) | `tools/patches/uacpi-6.1.1.py` |
 
 ## Manual checks
 

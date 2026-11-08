@@ -398,6 +398,7 @@ void power_main(void)
             sched_block(0);
         cpu_sti();
         if (__atomic_exchange_n(&button_pending, 0, __ATOMIC_ACQ_REL)) {
+            klog("acpi: power button pressed"); /* the 0.5 message (make smp waits for it) */
             power_event("button power");
             if (button_action)
                 requested = button_action;

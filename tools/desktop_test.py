@@ -182,7 +182,16 @@ def resize_steps(d):
     time.sleep(0.6)
     empty = shot(d, "resize-empty")
     open_notes_fresh(d)
+    typed = d.g.mark()
     d.g.type_text("Resize me.\nLine two.")
+    # QMP send-key returns before QEMU has delivered the key (hold timers),
+    # so on a loaded host the drag below could overtake the last keys. Wait
+    # until the display server has seen the final '.' (the second one).
+    deadline = time.time() + 60
+    while len(re.findall(r"@@KEY key=1 ascii=46 ", d.g.serial()[typed:])) < 2:
+        if time.time() > deadline:
+            raise GuestError("the typed text did not reach the display server")
+        time.sleep(0.05)
     results = []
     for (cw, ch) in ((200, 150), (1600, 1000), (640, 400)):
         w = window(d, "Notes")

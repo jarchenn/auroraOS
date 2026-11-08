@@ -519,13 +519,15 @@ the old one.
 
 * **Choice:** `tools/patches/uacpi-6.1.1.py` lists exact replacements that
   `tools/fetch_deps.py` applies after the archive's SHA-256 matched (each
-  must match exactly once; the stamp records the patch file's hash). The
-  only fix (F-1.4-2, found by the AML fuzzer) rejects a PkgLength that
-  reaches past the code being executed and a block that ends outside its
-  enclosing block; without it a GPE method could make the interpreter read
-  past its code buffer.
-* **Alternatives:** moving to uACPI 7.0.0 (its release notes do not
-  mention this bug); disabling GPEs.
+  must match exactly once; the stamp records the patch file's hash). Both
+  fixes come from the AML fuzzer: F-1.4-2 rejects a PkgLength that reaches
+  past the code being executed and a block that ends outside its enclosing
+  block (without it a GPE method could make the interpreter read past its
+  code buffer); F-1.4-3 rejects an Extended Interrupt descriptor whose
+  interrupt count does not fit its length (`_CRS` conversion read past the
+  buffer).
+* **Alternatives:** moving to uACPI 7.0.0 (its release notes mention
+  neither bug); disabling GPEs.
 * **Why:** the kernel reading past a heap buffer on firmware input is a
   security bug under 0.9's rules; the fix is small and reviewed here until
   upstream has one.

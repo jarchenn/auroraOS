@@ -19,7 +19,7 @@ Limine, newlib, Lua, DejaVu and stb_truetype (pinned digests in
 
 **1.4 (power management, branch `roadmap-1.4`, from `roadmap-0.8`)**:
 uACPI 6.1.1 is the AML interpreter (pinned, hash-verified, with one local
-fix applied after verification); ACPI S3 suspend/resume with hooks in every
+fixes applied after verification); ACPI S3 suspend/resume with hooks in every
 driver; battery, AC, lid, power button and backlight through control
 methods; MWAIT/HLT idle and HWP/CPPC/`_PSS` frequency scaling; `/dev/power`
 events, `systemctl`, Sleep in the menu, Settings and the Terminal.
