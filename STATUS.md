@@ -794,7 +794,98 @@ Fixes on the merged tree:
 
 ### Final run
 
-FINAL_RUN_PLACEHOLDER
+The final run of the branch, after the 0.9, 1.4, 1.5 and 1.3 merges, is
+in the next section.
+
+## Integration of 0.9, 1.4, 1.5 and 1.3 (branch `integration-1.6-1.8`, version 0.9.0)
+
+On top of the 1.8 + 1.6 integration, merged in this order with `--no-ff`:
+`merge-0.8-0.9` (a01d367, version 0.9.0), `roadmap-1.4` (b3e5a27),
+`roadmap-1.5` (53e8a31), `roadmap-1.3` with `roadmap-1.7` under it
+(0923d58). The merge commits list the conflicts and how each was
+resolved; the main points:
+
+* The kernel-stack page-table leak fix is 0.9's (cbbdee2, in vmm_init);
+  the equivalent integration change was dropped, its diagnostics
+  (`kernel_table_pages`, `memwatch`, posix `memory-baseline`) stay.
+* `interrupt_dispatch`: 1.8's NMI/#BP/#DB hooks first, then 0.9's early
+  syscall return and entropy feed, then 1.8's frame IRQ handlers.
+* System calls: 0.9 140-145, 1.8 180-182, 1.7 200-202, 1.4 220, 1.5
+  240-253, 1.3 260-263; `docs/syscalls.md` regenerated, `--check` passes.
+* One results directory variable, `AURORA_TEST_RESULTS` (1.4's
+  `AURORA_RESULTS` is no longer read); every suite writes under it.
+* 1.5: `net_random_bytes()` is 0.9's `random_bytes()`; Dropbear's
+  `getrandom()` is 0.9's CSPRNG; 0.9's `fuzz_net` links the new network
+  sources with stubs.
+* 1.7/1.3: volume salt, master key and password salts from
+  `random_bytes()` (D-1.7-6); 1.7's `pfs_fsck`; media fuzz target
+  (`-DMEDIA_LIBFUZZER`); storage2 `hotplug-pull` under 0.9's write log;
+  the sandbox covers the other releases' calls (net grant for
+  SYS_SOCKET2/RESOLVE2/PING6; unsandboxed only for SYS_PF, TRACE, PROF,
+  SETRLIMIT, CLOCK_SETTIME, HARDEN other than STATUS, POWER), checked by
+  `sbtest calls` (12 checks) in users_test.
+
+Fixes on the merged tree (each with the failing test that found it):
+
+* DHCP after S3 never completed (power `s3-virtio-net`, 1.4 + 1.5):
+  1.5's `dhcp_send()` checksummed with source 0.0.0.0 while `ip_send()`
+  writes the current address, so every renewal DISCOVER was dropped.
+* The VM stopped at the 41st S3 cycle (power `s3-100-cycles-devices`,
+  1.4 + 1.6): QEMU's warnings went to a pipe the harness never drained;
+  hda-duplex on the wav audiodev warns each time 1.6's capture path
+  programs the ADC; once the pipe was full QEMU blocked with its big
+  lock held. QEMU's output now goes to `qemu.log`.
+* `tcp-sack-wscale` failed 2 of 4 runs at -smp 1 (network2): the scripted
+  peer dropped the guest's fast retransmission when it arrived in the
+  same batch as earlier segments, so the guest's RTO fired.
+* Test updates: Settings has seven tabs since 1.6 (power), the tree's
+  version instead of `0.8.0` literals (upgrade, guide), Notes' and the
+  Terminal's focus before typing (interaction input-limits), the trace
+  path printed as is (observability), NVMe/AHCI/virtio-blk 30 s command
+  timeouts (upgrade under host load).
+* Open, D-INT-3: the compressed initramfs is 9.5 MB (test variant), over
+  what Limine can place in a 128 MiB guest; smoke `boot-uefi-128M` and
+  media `lowmem-128M` fail. Every other memory size boots. Needs a
+  decision (options in D-INT-3).
+
+### Final run
+
+Full matrix on `504877b` (2026-11-08, Windows 11 host, the -smp 1 and
+-smp 4 lanes side by side with separate `AURORA_TEST_RESULTS`, other
+agents' QEMU runs on the same host). The failures it found were fixed in
+`f2e3e19`..`8f79a0a` (tests, plus test-build `@@KEY` events at the boot
+passphrase prompt); the suites those commits touch were re-run on
+`8f79a0a`, the final code commit (marked "re-run").
+
+| Suite | -smp 1 | -smp 4 |
+|---|---|---|
+| host unit tests | 33/33 (also on 8f79a0a) | |
+| `make check` | 29 ok, 0 FAIL | |
+| smoke | 4/5: `boot-uefi-128M` fails (D-INT-3) | 4/5: same |
+| interaction | 23/23 | 23/23 |
+| desktop | 10/10 | 10/10 |
+| storage | 5/5 | 5/5 |
+| storage2 | re-run 8/8 (504877b: 4/8, test fixes) | re-run 8/8 (504877b: 4/8) |
+| network | 10/10 | 10/10 |
+| network2 | 8/8 | 8/8 |
+| posix | 11/11 (fork-1000 free pages 115154 -> 115154, heap +0; memory-baseline +0) | 11/11 (115077 -> 115077; +0) |
+| smp | 8/8 | 8/8 |
+| hardware | re-run 12/12 (504877b: 12/12) | re-run 12/12 (504877b: 12/12) |
+| hardening | 9/9 | 9/9 |
+| tls | 5/5 | 5/5 |
+| crashcheck virtio / nvme | 1000/1000 x 2 models, both | same |
+| power | 7/7 | 7/7 |
+| users | 4/4 | 4/4 |
+| upgrade | re-run 3/3 (504877b: 2/3, version literal) | 3/3 |
+| guide | 2/2 | 2/2 |
+| media | re-run 13/14: `lowmem-128M` (D-INT-3) | re-run 13/14: same (504877b: 12/14, audio-mix matcher, fixed) |
+| observability | 6/6 | 6/6 |
+
+Run once on `8f79a0a`: `perf_test.py` (5 boots, 5 bench runs, -smp 1,
+host load median 57 %): boot to desktop 10.9 s median, syscall 1.64 us,
+PFS write+fsync 5.8 MB/s, TCP send/recv 14.2/16.9 MB/s, full frame 17.6 ms.
+Release, release test and the reproducibility runs: see below.
+
 ## 1.4: Power management
 
 **Branch `roadmap-1.4` (from `roadmap-0.8`). Everything below ran on QEMU

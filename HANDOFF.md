@@ -229,6 +229,19 @@ in STATUS.md).
     account file parser as a libFuzzer target for 0.9's
     `tools/fuzz_build.py`; no screen lock, no user switching, no groups.
 
+20. Branch `integration-1.6-1.8` then also merges `merge-0.8-0.9`
+    (version 0.9.0), `roadmap-1.4`, `roadmap-1.5` and `roadmap-1.3` (with
+    `roadmap-1.7`), in that order, with the fixes in STATUS.md
+    ("Integration of 0.9, 1.4, 1.5 and 1.3"). Open: D-INT-3, the 9.5 MB
+    initramfs does not boot at 128 MiB (smoke `boot-uefi-128M`, media
+    `lowmem-128M`); needs a decision. Next in the queue: `roadmap-2.0d`
+    (2.0a's IOMMU and DMA API plus the async I/O ring, syscalls 320-322).
+    2.0a alone conflicts in ahci, e1000e, hda, xhci, apic.h, virtio.h,
+    build.py and fuzz_build.py (dma.h API, pci_irq_setup, vtd_resume on
+    the S3 path); 2.0d's merge notes add the `sysio_*` sandbox checks,
+    `sysio_accept` for 1.5's listen/accept, `vfs_pread`/`vfs_pwrite` and
+    per-fs sync for 1.7's filesystems, and `make aio`/`make iommu`.
+
 ## Toolchain on the dev machine (installed with winget)
 
 LLVM 23.1.5, llvm-mingw 20261020, QEMU 11.1.0, Python 3.12.10, GNU make
