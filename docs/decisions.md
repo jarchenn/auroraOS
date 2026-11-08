@@ -787,3 +787,132 @@ D-0.9-N so the two sets never collide.
   `ACCESS_PLATFORM`). Moving the virtio driver to the modern interface, so
   it negotiates `ACCESS_PLATFORM` and is translated like the other devices,
   is left to a later item.
+
+## D-2.0d-1: the ring region is kernel-owned memory mapped into the process
+
+* **Choice:** `SYS_AIO_SETUP` allocates the header page, SQE array and CQE
+  array as one shared-memory object (`shm_create`, marked `nofork`) and maps
+  it read/write into the caller. The kernel reads and writes the region only
+  through its own mapping of those pages (`shm_kptr`, the direct map), with
+  `__atomic` acquire/release loads and stores on the indexes; buffers named
+  by SQEs are user memory and go through `copy_to_user`/`copy_from_user`.
+* **Why:** the program can unmap or reprotect its view at any time without
+  the kernel ever taking a fault on ring memory, and the SMAP rule (only
+  `uaccess.S` touches user mappings) holds unchanged. The alternative, a
+  program-supplied buffer read through `copy_from_user` on every index and
+  entry, costs a page-table walk per access and would turn a racing
+  `munmap` into an error path in the middle of a batch.
+
+## D-2.0d-2: operations run in the owning process's threads, inside SYS_AIO_ENTER
+
+* **Choice:** no kernel worker thread. An operation is tried once when its
+  SQE is consumed, with `task->aio_nowait` making every blocking point return
+  `AE_AGAIN`; if it would block it is parked and retried on later entries,
+  after each submission batch, and whenever a waiting entry is woken (poll
+  wait queue, nearest TIMEOUT deadline, 10 ms tick for network sockets).
+* **Why:** every user-memory access must happen with the process's address
+  space loaded and through the uaccess helpers, and every check must use the
+  process's credentials; a kernel worker would need to borrow both. The BKL
+  kernel is not preemptible, so a worker would not add parallelism either.
+  The cost: progress needs some thread of the process inside
+  `SYS_AIO_ENTER` (documented; `poll()` on the ring reports readiness but
+  does not run parked operations).
+
+## D-2.0d-3: bounded in-flight work, an ordered backlog, no dropped completions
+
+* **Choice:** at most `cq_entries` operations per ring may be parked or
+  waiting in the kernel backlog; admission is checked before an SQE is
+  consumed (`-EBUSY` when nothing could be admitted). A CQE that finds the CQ
+  full goes into an ordered backlog of `cq_entries` entries
+  (`AURORA_AIO_RING_CQ_OVERFLOW`, `cq_overflow`) and is moved into the CQ on
+  the next entry.
+* **Why:** one operation yields one completion, so the admission bound makes
+  the backlog unable to overflow: completions are never lost and never
+  reordered, and kernel memory per ring is bounded (parked operations are one
+  small allocation each, at most `cq_entries`).
+
+## D-2.0d-4: rings are not inherited
+
+* **Choice:** fork and spawn leave rings behind (the child's descriptor slot
+  is empty and `mm_clone` skips `nofork` regions), descriptor passing refuses
+  them (`EINVAL`), and exec closes them even without `FD_CLOEXEC`. The kernel
+  also checks that the process entering a ring owns it.
+* **Why:** a ring's operations run with its process's descriptor table,
+  address space and credentials. A shared ring between parent and child
+  would have to pick one of each per SQE, and a ring that survives exec
+  would point at buffers of an image that no longer exists. Not inheriting is
+  simple, matches what a capability handle (2.0b) can later make explicit
+  ("transfer the handle"), and rules out ring/socket reference cycles.
+
+## D-2.0d-5: entries name objects by descriptor; the ring is itself a descriptor
+
+* **Choice:** `sqe.fd` is resolved through the process's descriptor table
+  when the SQE is consumed and the file is referenced while the operation is
+  parked (a later `close` does not cancel it). The ring is a `struct file` of
+  kind `FK_AIO`; it is not a valid operation target.
+* **Why:** integers, not pointers, so 2.0b can swap the lookup for a handle
+  table (an SQE flag selecting "handle" is the planned extension point) and
+  the ring can be named by a handle as any other file. Excluding rings as
+  targets prevents reference cycles through parked operations.
+
+## D-2.0d-6: CONNECT and FSYNC run synchronously inside the entry call
+
+* **Choice:** these two operations complete inside `SYS_AIO_ENTER`, bounded
+  by the connect timeout and the disk. Everything else that can wait parks.
+* **Why:** the 0.4 TCP client's connect is a blocking state machine and the
+  PFS sync is a blocking commit; neither has a non-blocking form, and making
+  them asynchronous belongs to the network and storage work, not to the ring.
+
+## D-2.0d-7: one implementation per descriptor operation, shared by syscalls and rings
+
+* **Choice:** `core/sysio.h` (`sysio_read/write/pread/pwrite/fsync/poll/
+  send/recv/accept/connect`) is the only code path for these operations;
+  `SYS_READ`, `SYS_WRITE`, `SYS_FSYNC`, `SYS_SEND`, `SYS_RECV`, `SYS_ACCEPT`,
+  `SYS_CONNECT` and `poll` call it, and so does every ring operation. As a
+  consequence `SYS_SEND`/`SYS_RECV` now also accept local sockets (bytes
+  only; the timeout does not apply), where they returned `ENOTSOCK`.
+* **Why:** a permission or sandbox check (1.3) added for an operation lands
+  in one function and covers both paths by construction.
+
+## D-2.0d-8: signals interrupt waits, not operations
+
+* **Choice:** a wait in `SYS_AIO_ENTER` ends on a deliverable signal; the call
+  returns `-EINTR` only if it consumed no SQEs (otherwise the count), so an
+  `SA_RESTART` restart never consumes SQEs twice. Parked operations stay
+  parked.
+* **Why:** same semantics as other blocking calls, and no lost submissions.
+
+## D-2.0d-9: system calls 320-322, two new errno values
+
+* **Choice:** `SYS_AIO_SETUP` (320), `SYS_AIO_ENTER` (321), `SYS_AIO_STATS`
+  (322); 323-329 reserved. `ETIME` (62) and `ECANCELED` (140), newlib's
+  values.
+* **Why:** 2.0d's assigned range; three calls cover set-up, the hot path and
+  introspection for tests. The reserved numbers leave room for 2.0b/2.0c
+  registration calls.
+
+## D-2.0d-10: limits
+
+* **Choice:** SQ ≤ 1024 entries, CQ ≤ 4096 (power of two, ≥ the SQ; default
+  2x), 8 rings per process, 64 in the system; a parked operation is one
+  ~110-byte allocation.
+* **Why:** bounded kernel memory for a feature any process may use; the
+  per-process limit also covers the fuzzer creating rings at random.
+
+## D-2.0d-11: the portable ring core is shared with the host tests
+
+* **Choice:** layout, index handling, SQE snapshot and validation, CQ posting
+  and the backlog live in `core/aio_ring.c` with an accessor for the region;
+  the host suite `aio` runs it against the user library (compiled with a
+  simulated `SYS_AIO_ENTER`) including a two-thread run of the protocol.
+* **Why:** the parts that must be right under hostile input and SMP ordering
+  are tested on the host with ASan/UBSan, independent of QEMU timing.
+
+## D-2.0d-12: small file transfers use a stack buffer
+
+* **Choice:** `read`/`write`/`pread`/`pwrite` on regular files copy through a
+  512-byte stack buffer when the transfer fits, instead of a 4 KiB heap block.
+* **Why:** found by the 2.0d benchmark: in the test build (heap debugging on)
+  allocating and poisoning a 4 KiB block per 64-byte I/O cost ~58 µs, ten
+  times the system call itself, hiding any per-call saving. It speeds up the
+  plain system calls as much as the ring.

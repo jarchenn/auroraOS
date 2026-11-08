@@ -1,11 +1,99 @@
-# Status — Aurora OS 0.9.0 (+ 2.0a IOMMU)
+# Status — Aurora OS 0.9.0 (+ 2.0a IOMMU, + 2.0d async I/O rings)
 
 > **0.9.0** = the 0.8 drivers (real-hardware work, tested on QEMU device
 > models) merged with the 0.9 hardening. The summary of the final merged run
 > is the next section; the per-release tables follow, and the 0.9 details are
 > at the end of the file. **2.0a (IOMMU)** was built on `roadmap-2.0a` from
 > v0.9.0 and is documented in its own section immediately below; it is not
-> yet merged into the integration branch.
+> yet merged into the integration branch. **2.0d (asynchronous I/O rings)**
+> was built on `roadmap-2.0d` from `roadmap-2.0a`; its section follows.
+
+## 2.0d: Asynchronous I/O interface (submission/completion rings)
+
+A SQ/CQ ring pair shared between a process and the kernel, system calls
+320-322 (`SYS_AIO_SETUP`, `SYS_AIO_ENTER`, `SYS_AIO_STATS`; 323-329
+reserved), a ring library (`<aurora_aio.h>`), and the operations nop,
+read/write (at an offset or the descriptor offset), fsync, poll, send/recv,
+accept, connect, timeout and cancel. Design and ABI:
+[docs/async-io.md](docs/async-io.md); decisions D-2.0d-1..12. Results are
+the `test` build (heap debugging and UBSan on) in QEMU 11.1.0 TCG on a
+shared Windows host, 2026-11-08. **All from QEMU; none from real hardware.**
+
+| Criterion | Status | Evidence |
+|---|---|---|
+| Shared SQ/CQ mapped into the process; setup, enter (submit N, wait for M, timeout) | implemented+tested | `make aio` `aio-basic` (50 checks); host `aio` |
+| Ops: read, write, pread/pwrite offsets, fsync, poll, send/recv, accept, connect, timeout, nop, cancel | implemented+tested (connect: host-tested path only, see note) | `aio-basic` (every op except CONNECT on a live TCP peer), `aio-cancel`; CONNECT runs `sysio_connect` = the `SYS_CONNECT` code, reached in `aio-garbage`/fuzzer with errors only |
+| Correct SMP memory ordering | implemented+tested | acquire/release on all indexes; host `two_thread_protocol` (200,000 ops, payload checked both sides); `aio` 9/9 at -smp 4 incl. `aio-threads` |
+| Bounded rings, overflow handling, per-entry user_data | implemented+tested | in-flight ≤ cq_entries, ordered backlog, EBUSY; `aio-overflow`; host `overflow_backlog_keeps_order`, `randomized_admission_bound` (no CQE lost/duplicated) |
+| Indexes never trusted, every user access via uaccess | implemented+tested | host `corrupt_sq_tail_rejected`, `corrupt_cq_head_never_overwrites`, `sqe_snapshot_is_taken_once`; `aio-basic` (tail 1000 ahead: EINVAL, ring still usable); `aio-garbage`; kernel uses its own mapping of the ring pages, SQE buffers only via copy_to/from_user; `make check` STAC/CLAC 7 instructions all in uaccess helpers |
+| Proper error codes | implemented+tested | `aio-basic`: EBADF, EINVAL (ring as target, opcode, reserved, flags, min_complete), ESPIPE, EAGAIN (NOWAIT), ENOTSOCK, EFAULT, ETIME, ECANCELED, ENOENT, EMFILE |
+| Cleanup on exit/kill/exec, rings not inherited by fork | implemented+tested | `aio-exit-leak` (30 rounds of exit/SIGKILL/exec with 100 parked ops + a thread blocked in enter: rings and parked ops back to 0, heap 61080→61080 B exactly, free pages −3; 150 rounds also −3, i.e. constant, not per-round); `aio-inherit` (fork: no fd, mapping faults; posix_spawn; exec; sendmsg EINVAL) |
+| Signals | implemented+tested | `aio-signal`: EINTR with the op still parked; SA_RESTART resumes the wait |
+| Same checks as plain syscalls (sandbox-agnostic fd table) | implemented | one implementation per descriptor op (`core/sysio.h`), used by syscalls and ring (D-2.0d-7) |
+| Multi-thread stress, cancel, exit with in-flight I/O | implemented+tested | `aio-threads` (4 private rings + shared ring with a reaper), `aio-cancel`, `aio-exit-leak` |
+| Syscall-fuzz extension (garbage SQEs) | implemented+tested | `make syscall-fuzz` 900 s at -smp 4: 10,349,433 iterations, 1,016,277 ring rounds, coverage 1526 PCs, 0 findings, no panic/LOCKDEP/UBSan |
+| libc wrapper, docs | done | `aring_*` in `<aurora_aio.h>`; docs/async-io.md |
+
+**CONNECT note:** the ring's CONNECT calls the same `sysio_connect` as
+`SYS_CONNECT` (bounded, runs inline, D-2.0d-6), but no test connects a ring
+to a live TCP server; recorded as a gap.
+
+### Benchmarks (`aiotest bench`, 20,000 64-byte I/Os)
+
+ns per I/O (TCG, test build); "sc/op" = system calls per I/O, "csw/op" =
+context switches (whole system) per I/O.
+
+| Workload | -smp 1 plain | -smp 1 ring x32 | -smp 1 ring x1/x2 | -smp 4 plain | -smp 4 ring x32 | -smp 4 ring x1/x2 |
+|---|---|---|---|---|---|---|
+| file (write/read, 1 sc/op vs 0.031) | 4200 | 3200 (1.3x) | 7800 (x1) | 7200 | 5200 (1.4x) | 10000 (x1) |
+| local socket (send/recv) | 89600 (2.35 csw/op) | 14800 (0.088 csw/op, 6.1x) | 75800 (x2) | 123000 (3.86 csw/op) | 15800 (0.124 csw/op, 7.8x) | 86850 (x2) |
+
+(Final matrix runs. Earlier runs on the same build: -smp 1 file 5000→3400,
+socket 85800→13400; -smp 4 under a concurrent fuzzer file 3200→3200, socket
+128200→16000.) The ring cuts system calls per I/O from 1.0 to 0.031 in
+every case. For files a system call is cheap in TCG and the gain is modest;
+a ring entry with a single op costs more than a plain call. For local
+sockets each plain `write` wakes the poll wait queue and the scheduler
+switches tasks 2.4-3.9 times per I/O; the ring batches those wakeups, which
+is where the 6-8x comes from. Found by the benchmark and fixed for both
+paths: a 4 KiB heap block per small file I/O (D-2.0d-12; file plain was
+63,000 ns/op before).
+
+### 2.0d suite matrix
+
+`roadmap-2.0d`, test build, two `run_suites.py` invocations side by side on
+a shared host (`AURORA_TCG_TB_MB=256`):
+
+| Suite | -smp 1 | -smp 4 |
+|---|---|---|
+| `make aio` (2.0d) | 9/9 | 9/9 |
+| `make smoke` | 5/5 | 5/5 |
+| `make integration` | 23/23 | 23/23 |
+| `make posix` | 10/10 | 10/10 |
+| `make storage` | 5/5 | 5/5 |
+| `make network` | 10/10 | 10/10 |
+| `make desktop` | 10/10 | 10/10 |
+| `make smp` | 8/8 | 8/8 |
+| `make hardening` | 9/9 | 9/9 |
+| `make hardware` | 12/12 | 12/12 |
+| `make iommu` | 7/7 | 7/7 |
+| `make tls` | 5/5 | 5/5 |
+| crashcheck virtio / nvme | 1000/1000 cuts each | 1000/1000 cuts each |
+| `make test` (host) | 21/21 suites (incl. `aio` 212,596 checks) | n/a |
+| `make check` | 29/29 | n/a |
+| `make fuzz` (corpus replay) | 10/10 targets ok | n/a |
+| `make syscall-fuzz` | — | 900 s, 0 findings |
+
+No intermittent failures occurred in these runs. Not re-run: the 30-minute
+`make stress`, `make soak`, the IOMMU-on lane (`AURORA_TEST_IOMMU=1`) for the
+other suites. Fuzzer history in this item: the first 15-minute run lost the
+fuzzer process after ~3 s (its own RLIMIT_AS, which random `setrlimit`
+calls change), and a 2-minute diagnostic run lost it to a user-space
+segfault in the fuzzer at ~11 s, suspected to be its worker ring re-created
+inside a hole of its memory sandbox and then unmapped by a sanitized
+`munmap`; the fuzzer now makes its rings once up front and never remakes
+them, and the kernel rewrites its own header fields on every entry. No
+kernel fault was involved in either.
 
 ## 2.0a: IOMMU (Intel VT-d DMA remapping)
 

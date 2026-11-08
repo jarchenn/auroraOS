@@ -235,6 +235,39 @@ triggered by `echo attack > /dev/iommu`. Host unit tests added in 2.0a:
 `iova`, `iopt`, `dmar` (the portable allocator, page-table builder and DMAR
 parser); the DMAR parser also has the `dmar` libFuzzer target.
 
+## 12. Asynchronous I/O rings (2.0d): `make aio`
+
+`tools/aio_test.py` boots the test build and runs `aiotest` scenarios from
+the Terminal (design: [async-io.md](async-io.md)). Each scenario prints
+`@@AIO_RESULT ... ok=1` or `@@AIO_FAIL` lines naming the failed check; a
+panic, lock-validator or UBSan report fails the suite.
+
+| Scenario | What it checks |
+|---|---|
+| aio-basic | every operation (read/write at offsets and at the descriptor offset, fsync, nop, poll, send/recv, accept, timeout by time and by count, cancel); every error code (EBADF, ring as target EINVAL, ESPIPE, unknown opcode, NOWAIT EAGAIN, ENOTSOCK, EFAULT on buffer and timespec, reserved fields); a `sq_tail` 1000 ahead refused and the ring usable after; `poll()` on the ring; enter/setup argument errors; the per-process ring limit |
+| aio-overflow | CQ of 8: 16 completions, 8 in the backlog with the overflow flag and counter, EBUSY at the in-flight bound, 17 drained in submission order |
+| aio-threads | 4 threads with their own rings (pipe READ+WRITE in one batch, pwrite+pread) and one shared ring (submitters behind a mutex, a reaper thread waiting in the kernel): every completion exactly once, every result right |
+| aio-cancel | 64 parked receives; 32 cancelled one by one, 32 by `CANCEL_ALL`; the ring closed with 32 still parked: global counts back to the baseline, and the parked receives consume nothing afterwards |
+| aio-exit-leak | 30 children (exit, SIGKILL, exec in turn), each with 2 rings, 100 parked operations and a thread blocked in `SYS_AIO_ENTER`: system-wide rings and parked operations back to the baseline exactly, free pages within 16, kernel heap within 32 KiB (one leaked round would be 6 pages and ~11 KiB) |
+| aio-inherit | not inherited by fork (no descriptor, no mapping: touching it faults), posix_spawn or exec; `sendmsg` with a ring is EINVAL; `dup` works |
+| aio-signal | SIGALRM interrupts a wait (EINTR, the RECV stays parked); with SA_RESTART the wait resumes and ends when data arrives |
+| aio-garbage | 3000 rounds of random SQEs (half plausible), random `sq_tail`/`cq_head` and kernel-owned header fields, random enter arguments; the process survives and a fresh ring works |
+| aio-bench | 20,000 64-byte I/Os to a file and a local socket: plain read/write vs the ring at 32 (and 1/2) per entry; system calls and context switches per I/O; fails unless the ring cuts system calls per I/O to <= 0.1 |
+
+Host suite `aio` (`tests/host/test_aio.c`): the portable ring core
+(`kernel/core/aio_ring.c`) with the user library (`<aurora_aio.h>`, compiled
+against a simulated `SYS_AIO_ENTER`): layout limits, 2^32 wraparound,
+corrupt `sq_tail`/`cq_head` and scribbled kernel-owned fields, the SQE
+snapshot, validation, ordered overflow, cancel, a randomized check of the
+admission bound (no completion lost or duplicated), and a two-thread run of
+the publish/consume protocol (200,000 operations, payload checked on both
+sides). `fs` gained `vfs_pread_pwrite`.
+
+The syscall fuzzer (`make syscall-fuzz`) also draws the 2.0d calls
+(320-329) and, every eighth iteration, drives each worker's own ring with
+garbage SQEs and corrupted indexes under coverage feedback
+(`ring_rounds=` in its progress lines).
+
 ## Manual checks
 
 | Check | Procedure | Observed |

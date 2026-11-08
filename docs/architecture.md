@@ -50,6 +50,7 @@ runs every 0.8 driver under those protections.
 | `kernel/drivers/` | serial, framebuffer, PIC, LAPIC + IOAPIC, PIT, PS/2 controller (+ Caps Lock LED), keyboard & mouse decoders, ACPI tables (portable parser) + power, PCI, VirtIO core, virtio-blk, virtio-net |
 | `kernel/drivers/` (0.8) | PCI MSI/MSI-X, block layer, AHCI, NVMe, xHCI + USB HID/mass storage (descriptors parsed in the portable `usb_desc.c`), e1000e, HDA, HPET; see [hardware.md](hardware.md) |
 | `kernel/drivers/` (2.0a) | Intel VT-d IOMMU (`vtd.c`) and the per-device DMA mapping API (`dma.c`) with its portable parts (`dmar.c`, `iova.c`, `iopt.c`); see [iommu.md](iommu.md) |
+| `kernel/core/` (2.0d) | asynchronous I/O rings: `aio.c` (ring descriptor, operations, waiting), `aio_ring.c` (portable SQ/CQ logic), `sysio` helpers in `syscall.c` shared by the system calls and the ring; see [async-io.md](async-io.md) |
 | `kernel/arch/x86_64/uaccess.S` (0.9) | the only code that runs `stac`/`clac`: every kernel access to user memory (`copy_to_user`, `copy_from_user`, string copies) goes through it; `make check` enforces it |
 | `kernel/core/` (0.9) | hardening status and self-tests, CSPRNG, clocks, rlimits/OOM killer, kcov, UBSan runtime; `fs/wlog.c` is the test-build block write log |
 | `kernel/fs/` | path rules, VFS core + open-file table, ramfs and read-only backends, initramfs parser, PFS (persistent, copy-on-write) |
