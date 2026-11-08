@@ -11,7 +11,7 @@ B := $(PYTHON) tools/build.py
 MEM ?= 256M
 SMP ?= 1
 
-.PHONY: all help deps run run-bios debug test smoke integration storage network smp stress posix desktop hardware observability media fuzz-media soak check clean dist release release-test repro perf hardening fuzz fuzz-run crashcheck tls syscall-fuzz power fuzz-power network2 netfuzz storage2 users
+.PHONY: all help deps run run-bios debug test conformance soak-long smoke integration storage network smp stress posix desktop hardware observability media fuzz-media soak check clean dist release release-test repro perf hardening fuzz fuzz-run crashcheck tls syscall-fuzz power fuzz-power network2 netfuzz storage2 users
 
 all:
 	$(B) build --variant release
@@ -164,3 +164,14 @@ storage2:
 users:
 	$(B) build --variant test
 	$(PYTHON) tools/users_test.py
+
+# 1.0h: the release soak at -smp 4 (HOURS=72 is the 1.0 requirement)
+HOURS ?= 6
+soak-long:
+	$(B) build --variant test
+	$(PYTHON) tools/soak_test.py --hours $(HOURS)
+
+# 1.0c: ABI conformance (frozen tables, every call and protocol message, the pinned 1.0 binaries)
+conformance:
+	$(B) build --variant test
+	$(PYTHON) tools/conformance_test.py
