@@ -305,7 +305,8 @@ static bool running(const char *name)
 static int settle(bool net)
 {
     uint64_t t0 = now_ms();
-    while (!running("welcome") && now_ms() - t0 < 120000)
+    /* release images show the login screen (1.3), test images Welcome */
+    while (!running("welcome") && !running("login") && now_ms() - t0 < 120000)
         usleep(100000);
     struct aurora_netinfo ni;
     while (net && now_ms() - t0 < 120000 && !(aurora_netinfo(&ni) == 0 && ni.configured))
