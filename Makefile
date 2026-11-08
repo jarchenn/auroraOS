@@ -11,7 +11,7 @@ B := $(PYTHON) tools/build.py
 MEM ?= 256M
 SMP ?= 1
 
-.PHONY: all help deps run run-bios debug test smoke integration storage network smp stress posix desktop hardware soak check clean dist iommu hardening fuzz fuzz-run crashcheck tls syscall-fuzz aio
+.PHONY: all help deps run run-bios debug test smoke integration storage network smp stress posix desktop hardware soak check clean dist iommu hardening fuzz fuzz-run crashcheck tls syscall-fuzz aio bt
 
 all:
 	$(B) build --variant release
@@ -74,6 +74,12 @@ hardware:
 iommu:
 	$(B) build --variant test
 	$(PYTHON) tools/iommu_test.py
+
+# 2.1 Bluetooth: the stack in QEMU against the simulated USB adapter
+# (tools/btsim.py over usb-redir) with scripted LE and classic HID devices
+bt:
+	$(B) build --variant test
+	$(PYTHON) tools/bt_test.py
 
 # 2.0d asynchronous I/O rings: acceptance, stress, leak checks, benchmarks
 aio:

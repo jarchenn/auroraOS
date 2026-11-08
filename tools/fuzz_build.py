@@ -48,7 +48,56 @@ TARGETS = {
     "wav": ("fuzz_wav.c", [], []),
     # 2.0a: the DMAR (VT-d remapping reporting) ACPI table parser.
     "dmar": ("fuzz_dmar.c", ["kernel/drivers/dmar.c", "kernel/lib/string.c"], []),
+    # 2.1: the Bluetooth host stack's parsers of radio and controller data
+    # (one harness, tools/fuzz/harness/fuzz_bt.c, six entry points).
+    "bthci": ("fuzz_bt.c", "BT", ["-DBT_TARGET=1"]),
+    "btl2cap": ("fuzz_bt.c", "BT", ["-DBT_TARGET=2"]),
+    "btatt": ("fuzz_bt.c", "BT", ["-DBT_TARGET=3"]),
+    "btsmp": ("fuzz_bt.c", "BT", ["-DBT_TARGET=4"]),
+    "btsdp": ("fuzz_bt.c", "BT", ["-DBT_TARGET=5"]),
+    "bthid": ("fuzz_bt.c", "BT", ["-DBT_TARGET=6"]),
 }
+
+BT_SOURCES = ["user/bt/hci.c", "user/bt/l2cap.c", "user/bt/att.c", "user/bt/smp.c", "user/bt/sdp.c",
+              "user/bt/hidmap.c", "user/bt/host.c", "user/bt/bond.c", "user/bt/btcrypto.c",
+              "kernel/drivers/hid_parse.c", "kernel/lib/string.c"]
+
+
+def bearssl_objects(cc) -> Path:
+    """BearSSL for the fuzz compiler (its own ABI), built once; returns a
+    response file listing the objects (Windows command lines are short)."""
+    import concurrent.futures
+    import fetch_deps
+    br = fetch_deps.source_dir("bearssl")
+    odir = BUILD / "bearssl"
+    odir.mkdir(parents=True, exist_ok=True)
+    jobs = [(s, odir / (s.stem + ".o")) for s in sorted((br / "src").rglob("*.c"))]
+    todo = [j for j in jobs if (not j[1].exists() or j[1].stat().st_mtime < j[0].stat().st_mtime)
+            and not j[1].with_suffix(".failed").exists()]  # x86-intrinsic files: tried once
+
+    def one(j):
+        r = subprocess.run([cc, "-O1", "-g", "-w", "-I", str(br / "inc"), "-I", str(br / "src"), "-c", str(j[0]),
+                            "-o", str(j[1])], capture_output=True, text=True)
+        if r.returncode:
+            j[1].with_suffix(".failed").write_text(r.stderr[:2000])
+        return r.returncode
+    if todo:
+        print(f"  BEARSSL (fuzz) compiling {len(todo)} sources")
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max(2, (os.cpu_count() or 4) // 2)) as ex:
+            list(ex.map(one, todo))
+    # An archive, so the linker takes only what the stack uses (a few
+    # x86-intrinsic files do not build with the MSVC-targeting clang and are
+    # not needed: the stack uses br_aes_ct and br_ec_p256_m31).
+    lib = BUILD / "bearssl.lib"
+    objs = [o for _, o in jobs if o.exists()]
+    if not lib.exists() or any(o.stat().st_mtime > lib.stat().st_mtime for o in objs):
+        ar = Path(cc).parent / ("llvm-ar" + env.EXE)
+        rsp = BUILD / "bearssl.rsp"
+        rsp.write_text("\n".join('"' + str(o).replace("\\", "/") + '"' for o in objs) + "\n")
+        if lib.exists():
+            lib.unlink()
+        subprocess.run([str(ar), "rcs", str(lib), "@" + str(rsp)], check=True)
+    return lib
 
 BASE = ["-g", "-O1", "-std=c11", "-DAURORA_HOST=1", "-DAURORA_FUZZ=1",
         '-DAURORA_VERSION="fuzz"', '-DAURORA_BUILD_ID="fuzz"', '-DAURORA_VARIANT="fuzz"',
@@ -92,11 +141,19 @@ def _san_env():
 def build_one(cc, name, libfuzzer, stb_inc):
     src, extra, defs = TARGETS[name]
     out = BUILD / (name + env.EXE)
+    bt = extra == "BT"
+    if bt:
+        extra = BT_SOURCES
     sources = [str(HARNESS / src)] + [str(ROOT / s) for s in extra]
     san = ["-fsanitize=fuzzer,address,undefined"] if libfuzzer else ["-fsanitize=address,undefined"]
     if not libfuzzer:
         sources.append(str(HARNESS / "driver_main.c"))
     inc = ["-I", str(ROOT / "kernel/include"), "-I", str(ROOT / "kernel")] + stb_inc
+    if bt:
+        import fetch_deps
+        inc += ["-I", str(ROOT / "user/bt"), "-I", str(ROOT / "tests/host"), "-I", str(ROOT / "kernel/include/abi"),
+                "-I", str(fetch_deps.source_dir("bearssl") / "inc")]
+        sources.append(str(bearssl_objects(cc)))
     cmd = [cc] + BASE + defs + san + inc + sources + ["-o", str(out)]
     r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode != 0:

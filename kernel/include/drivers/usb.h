@@ -47,6 +47,10 @@ struct usb_ep {
     uint8_t last_error;          /* completion code of the last failed transfer */
     volatile bool needs_recovery; /* interrupt IN failed: reset + re-arm (usb task) */
     uint64_t recoveries;
+    /* 2.1a */
+    dma_addr_t wait_trb;   /* control: the status-stage TRB that ends the transfer */
+    uint32_t ctl_residual; /* control: bytes not transferred in the data stage */
+    bool hold;             /* IN callback endpoint not re-armed until usb_ep_release */
 };
 
 struct usb_dev {
@@ -79,11 +83,19 @@ struct usb_dev {
 bool xhci_init(void);
 int usb_control(struct usb_dev *d, uint8_t reqtype, uint8_t req, uint16_t value, uint16_t index, void *data,
                 uint16_t len);
+/* 2.1a: like usb_control, with the IN length actually returned and a
+ * caller-chosen timeout (0 = 2 s). */
+int usb_control_ex(struct usb_dev *d, uint8_t reqtype, uint8_t req, uint16_t value, uint16_t index, void *data,
+                   uint16_t len, uint16_t *actual, uint32_t timeout_ms);
 int usb_bulk(struct usb_dev *d, struct usb_ep *ep, void *data, uint32_t len, uint32_t *actual, uint32_t timeout_ms);
 /* Adds the endpoints in d->eps[0..n) with a Configure Endpoint command. */
 int usb_configure_eps(struct usb_dev *d);
 /* Starts the interrupt IN transfer loop on ep; cb runs in the usb task. */
 int usb_irq_start(struct usb_dev *d, struct usb_ep *ep, uint32_t len, usb_irq_cb cb);
+/* 2.1a: re-arms an endpoint whose callback set ep->hold. */
+void usb_ep_release(struct usb_dev *d, struct usb_ep *ep);
+/* 2.1a: port reset + enumeration again; returns the new device. */
+struct usb_dev *usb_reset_device(struct usb_dev *d);
 int usb_dev_count(void);
 struct usb_dev *usb_dev_at(int i);
 /* DMA buffers for class drivers, granted to the xHCI controller (2.0a). */
@@ -98,5 +110,10 @@ void usb_hid_set_leds(uint8_t bits);
 bool usb_hid_has_wheel(void);
 size_t usb_hid_info(char *t, size_t cap);
 size_t usb_msc_info(char *t, size_t cap);
+/* 2.1a: the raw interface driver (drivers/usb_raw.c, /dev/usbraw<N>). */
+void usb_raw_init(void); /* registers the nodes; before xhci_init */
+bool usb_raw_probe(struct usb_dev *d, const struct usb_desc_config *cfg);
+void usb_raw_detach(struct usb_dev *d);
+size_t usb_raw_info(char *t, size_t cap);
 
 #endif

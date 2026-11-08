@@ -183,14 +183,26 @@ static int xhci_poll(void)
             int slot = (int)(ctl >> 24), dci = (int)((ctl >> 16) & 0x1F);
             struct usb_dev *d = slot_dev[slot];
             struct usb_ep *ep = d ? find_ep(d, dci) : NULL;
-            if (ep) {
+            if (ep && ep->wait_trb && e->param != ep->wait_trb) {
+                /* 2.1a: a short data stage of a control transfer (ISP);
+                 * the transfer ends with its status stage. */
+                ep->ctl_residual = e->status & 0xFFFFFF;
+                if (cc != CC_SUCCESS && cc != CC_SHORT) {
+                    ep->cc = cc;
+                    ep->done = true;
+                }
+            } else if (ep) {
                 ep->cc = cc;
                 ep->residual = e->status & 0xFFFFFF;
                 if (ep->cb) {
                     if (cc == CC_SUCCESS || cc == CC_SHORT) {
                         ep->completions++;
                         ep->cb(d, ep, ep->buf, ep->buf_len - ep->residual);
-                        requeue_irq(d, ep);
+                        /* 2.1a: a raw-interface reader that fell behind
+                         * holds the endpoint (the device NAKs) until it
+                         * drains its queue (usb_ep_release). */
+                        if (!ep->hold)
+                            requeue_irq(d, ep);
                     } else {
                         /* Merge 0.8+0.9 (usb-hid-no-ps2 at -smp 4 lost the
                          * keyboard mid-command): an interrupt transfer that
@@ -304,8 +316,8 @@ static void fill_ep_ctx(uint32_t *c, struct usb_ep *ep, int speed)
 static uint8_t *ctl_buf;
 static dma_addr_t ctl_dma;
 
-int usb_control(struct usb_dev *d, uint8_t reqtype, uint8_t req, uint16_t value, uint16_t index, void *data,
-                uint16_t len)
+int usb_control_ex(struct usb_dev *d, uint8_t reqtype, uint8_t req, uint16_t value, uint16_t index, void *data,
+                   uint16_t len, uint16_t *actual, uint32_t timeout_ms)
 {
     if (len > 4096)
         return -1;
@@ -314,22 +326,41 @@ int usb_control(struct usb_dev *d, uint8_t reqtype, uint8_t req, uint16_t value,
         memcpy(ctl_buf, data, len);
     struct usb_ep *ep = &d->ep0;
     ep->done = false;
+    ep->ctl_residual = 0;
     uint64_t setup = reqtype | (uint64_t)req << 8 | (uint64_t)value << 16 | (uint64_t)index << 32 | (uint64_t)len << 48;
     uint32_t trt = len ? (in ? 3u : 2u) : 0u;
     ring_push(&ep->ring, setup, 8, (TRB_SETUP << 10) | (1u << 6) | (trt << 16));
+    /* 2.1a: ISP on an IN data stage reports a short reply (its length is
+     * what a raw-interface caller gets back); the transfer is complete
+     * only when the status stage's event arrives (wait_trb). */
     if (len)
-        ring_push(&ep->ring, ctl_dma, len, (TRB_DATA << 10) | (in ? 1u << 16 : 0));
-    ring_push(&ep->ring, 0, 0, (TRB_STATUS << 10) | (1u << 5) | ((len && in) ? 0 : 1u << 16));
+        ring_push(&ep->ring, ctl_dma, len, (TRB_DATA << 10) | (in ? (1u << 16) | (1u << 2) : 0));
+    ep->wait_trb = ring_push(&ep->ring, 0, 0, (TRB_STATUS << 10) | (1u << 5) | ((len && in) ? 0 : 1u << 16));
     w32(db, 4u * (unsigned)d->slot, 1);
-    if (!wait_ep(ep, 2000)) {
+    bool ok = wait_ep(ep, timeout_ms ? timeout_ms : 2000);
+    ep->wait_trb = 0;
+    if (!ok) {
         klog("usb: slot %d: control request %x/%x timed out", d->slot, reqtype, req);
         return -1;
     }
     if (ep->cc != CC_SUCCESS && ep->cc != CC_SHORT)
         return -(int)ep->cc;
-    if (in && len)
-        memcpy(data, ctl_buf, len);
+    uint32_t got = len >= ep->ctl_residual ? len - ep->ctl_residual : 0;
+    if (in && got)
+        memcpy(data, ctl_buf, got);
+    if (actual)
+        *actual = (uint16_t)got;
     return 0;
+}
+
+int usb_control(struct usb_dev *d, uint8_t reqtype, uint8_t req, uint16_t value, uint16_t index, void *data,
+                uint16_t len)
+{
+    uint16_t got = 0;
+    int r = usb_control_ex(d, reqtype, req, value, index, data, len, &got, 2000);
+    if (!r && (reqtype & 0x80) && got < len)
+        memset((uint8_t *)data + got, 0, (size_t)(len - got)); /* the unread tail reads as zero */
+    return r;
 }
 
 int usb_bulk(struct usb_dev *d, struct usb_ep *ep, void *data, uint32_t len, uint32_t *actual, uint32_t timeout_ms)
@@ -380,6 +411,14 @@ int usb_configure_eps(struct usb_dev *d)
             s[2] &= ~(3u << 16); /* TT think time 8 FS bit times */
     }
     return command(d->in_dma, 0, (TRB_CONFIGURE_EP << 10) | ((uint32_t)d->slot << 24), 1000);
+}
+
+void usb_ep_release(struct usb_dev *d, struct usb_ep *ep)
+{
+    if (ep->hold && ep->cb) {
+        ep->hold = false;
+        requeue_irq(d, ep);
+    }
 }
 
 int usb_irq_start(struct usb_dev *d, struct usb_ep *ep, uint32_t len, usb_irq_cb cb)
@@ -531,6 +570,8 @@ static struct usb_dev *enumerate(int root_port, int speed, struct usb_dev *hub, 
         bound = usb_hid_probe(d, &cd);
     } else if (iclass == 8) {
         bound = usb_msc_probe(d, &cd);
+    } else {
+        bound = usb_raw_probe(d, &cd); /* 2.1a: Bluetooth HCI interfaces */
     }
     if (!bound)
         klog("usb: slot %d: no driver for class %02x/%02x", slot, d->dclass, iclass);
@@ -588,6 +629,16 @@ static void probe_hub(struct usb_dev *hub)
         uint32_t route = hub->route | ((uint32_t)(p > 15 ? 15 : p) << (4 * hub->depth));
         enumerate(hub->root_port, speed, hub, p, route, hub->depth + 1);
     }
+}
+
+/* Disables a device's slot and forgets it (unplug, reset). */
+static void forget(struct usb_dev *d)
+{
+    usb_raw_detach(d);
+    command(0, 0, (TRB_DISABLE_SLOT << 10) | ((uint32_t)d->slot << 24), 1000);
+    dcbaa[d->slot] = 0;
+    slot_dev[d->slot] = NULL;
+    d->used = false;
 }
 
 /* ---- root ports --------------------------------------------------------------- */
@@ -663,6 +714,7 @@ static size_t info(char *t, size_t cap_)
                                     speed_name(devs[i].speed), devs[i].driver_name ? devs[i].driver_name : "-");
     n += usb_hid_info(t + n, cap_ - n);
     n += usb_msc_info(t + n, cap_ - n);
+    n += usb_raw_info(t + n, cap_ - n);
     return n;
 }
 
@@ -697,6 +749,34 @@ static void recover_irq_eps(void)
     }
 }
 
+/* 2.1a: resets a device's root port and enumerates it again (recovery
+ * from a hung adapter, AURORA_USBRAW_RESET). Devices behind hubs are not
+ * supported. Returns the new device or NULL. */
+struct usb_dev *usb_reset_device(struct usb_dev *d)
+{
+    if (!d || !d->used || d->hub || d->is_hub)
+        return NULL;
+    int port = d->root_port;
+    klog("usb: port %d: resetting slot %d (%04x:%04x)", port, d->slot, d->vendor, d->product);
+    forget(d);
+    uint32_t ps = portsc(port);
+    if (!(ps & PS_CCS))
+        return NULL;
+    portsc_write(port, port_is_usb3[port] ? (1u << 31) : PS_PR); /* warm reset on USB3 ports */
+    uint64_t dl = time_ms() + 500;
+    while (!(portsc(port) & (PS_PRC | PS_WRC)) && time_ms() < dl)
+        cpu_pause();
+    portsc_write(port, PS_PRC | PS_WRC);
+    time_sleep_ms(10);
+    ps = portsc(port);
+    if (!(ps & PS_PED)) {
+        klog("usb: port %d: not enabled after reset (PORTSC %x)", port, ps);
+        return NULL;
+    }
+    port_dirty[port] = false;
+    return enumerate(port, port_speed(ps), NULL, 0, 0, 0);
+}
+
 static void usb_task(void *arg)
 {
     UNUSED(arg);
@@ -712,10 +792,7 @@ static void usb_task(void *arg)
                     for (int i = 0; i < USB_MAX_DEVICES; i++)
                         if (devs[i].used && devs[i].root_port == (int)p) {
                             klog("usb: port %u: device slot %d disconnected", p, devs[i].slot);
-                            command(0, 0, (TRB_DISABLE_SLOT << 10) | ((uint32_t)devs[i].slot << 24), 1000);
-                            dcbaa[devs[i].slot] = 0;
-                            slot_dev[devs[i].slot] = NULL;
-                            devs[i].used = false;
+                            forget(&devs[i]);
                         }
                     portsc_write((int)p, ps & PS_CHANGE);
                 } else {

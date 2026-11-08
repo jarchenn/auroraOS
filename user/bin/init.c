@@ -2,8 +2,10 @@
  * log) as standard input/output, starts the display server and restarts it
  * when it exits (0.7: the desktop is a user process), and waits for
  * orphaned processes the kernel re-parents to it so they do not stay
- * zombies. It sleeps in sigsuspend until SIGCHLD arrives. */
+ * zombies. It sleeps in sigsuspend until SIGCHLD arrives. 2.1: it also
+ * starts and restarts the Bluetooth service, btd (D-2.1-4). */
 #include <aurora.h>
+#include <stdbool.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -28,9 +30,24 @@ static uint64_t now_ms(void)
     return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
 }
 
-static pid_t start_display(void)
+struct service {
+    const char *path, *argv0, *label;
+    bool wanted;
+    pid_t pid;
+    uint64_t starts[RESTARTS_PER_MINUTE];
+    int nstarts;
+};
+
+#define BTD "/system/bin/btd"
+static struct service services[] = {
+    { DISPLAY, "display", "display server", true, -1, { 0 }, 0 },
+    { BTD, "btd", "Bluetooth service (btd)", false, -1, { 0 }, 0 },
+};
+#define NSERVICES ((int)(sizeof services / sizeof services[0]))
+
+static void start_service(struct service *sv)
 {
-    char *argv[] = { "display", NULL };
+    char *argv[] = { (char *)sv->argv0, NULL };
     pid_t pid;
     posix_spawnattr_t at;
     posix_spawnattr_init(&at);
@@ -38,13 +55,15 @@ static pid_t start_display(void)
     sigemptyset(&none);
     posix_spawnattr_setsigmask(&at, &none);
     posix_spawnattr_setflags(&at, POSIX_SPAWN_SETSIGMASK);
-    int r = posix_spawn(&pid, DISPLAY, NULL, &at, argv, environ);
+    int r = posix_spawn(&pid, sv->path, NULL, &at, argv, environ);
     posix_spawnattr_destroy(&at);
     if (r != 0) {
-        fprintf(stderr, "init: cannot start %s: %s\n", DISPLAY, strerror(r));
-        return -1;
+        fprintf(stderr, "init: cannot start %s: %s\n", sv->path, strerror(r));
+        sv->pid = -1;
+        return;
     }
-    return pid;
+    sv->pid = pid;
+    sv->starts[sv->nstarts++ % RESTARTS_PER_MINUTE] = now_ms();
 }
 
 static void start_program(const char *path, const char *arg)
@@ -106,32 +125,38 @@ int main(void)
     if (access("/dev/boot/autorun", F_OK) == 0)
         start_program("/system/bin/sh", "/dev/boot/autorun");
 
-    uint64_t starts[RESTARTS_PER_MINUTE] = { 0 };
-    int nstarts = 0;
-    pid_t display = start_display();
-    if (display > 0)
-        starts[nstarts++ % RESTARTS_PER_MINUTE] = now_ms();
+    /* 2.1: init supervises the long-running services (until 2.0c's driver
+     * supervisor): the display server and the Bluetooth host stack (btd).
+     * Each is restarted when it exits, at most RESTARTS_PER_MINUTE times a
+     * minute. */
+    if (access(BTD, X_OK) == 0)
+        services[1].wanted = true;
+    for (int i = 0; i < NSERVICES; i++)
+        if (services[i].wanted)
+            start_service(&services[i]);
     for (;;) {
         int st;
         pid_t pid;
         while ((pid = waitpid(-1, &st, WNOHANG)) > 0) {
-            if (pid != display)
-                continue;
-            display = -1;
-            if (WIFSIGNALED(st))
-                printf("init: display server killed by signal %d; restarting\n", WTERMSIG(st));
-            else
-                printf("init: display server exited with status %d; restarting\n", WEXITSTATUS(st));
-            aurora_test_event("DISPLAY_EXIT status=%d", st);
-            /* Give up after RESTARTS_PER_MINUTE starts within a minute. */
-            uint64_t oldest = starts[nstarts % RESTARTS_PER_MINUTE];
-            if (nstarts >= RESTARTS_PER_MINUTE && now_ms() - oldest < 60000) {
-                printf("init: display server keeps failing; not restarting it\n");
-                continue;
+            for (int i = 0; i < NSERVICES; i++) {
+                struct service *sv = &services[i];
+                if (pid != sv->pid)
+                    continue;
+                sv->pid = -1;
+                if (WIFSIGNALED(st))
+                    printf("init: %s killed by signal %d; restarting\n", sv->label, WTERMSIG(st));
+                else
+                    printf("init: %s exited with status %d; restarting\n", sv->label, WEXITSTATUS(st));
+                if (i == 0)
+                    aurora_test_event("DISPLAY_EXIT status=%d", st);
+                aurora_test_event("SERVICE_EXIT name=%s status=%d", sv->argv0, st);
+                uint64_t oldest = sv->starts[sv->nstarts % RESTARTS_PER_MINUTE];
+                if (sv->nstarts >= RESTARTS_PER_MINUTE && now_ms() - oldest < 60000) {
+                    printf("init: %s keeps failing; not restarting it\n", sv->label);
+                    continue;
+                }
+                start_service(sv);
             }
-            display = start_display();
-            if (display > 0)
-                starts[nstarts++ % RESTARTS_PER_MINUTE] = now_ms();
         }
         sigsuspend(&none); /* returns after the SIGCHLD handler ran */
     }

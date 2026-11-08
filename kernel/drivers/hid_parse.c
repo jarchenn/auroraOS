@@ -4,7 +4,9 @@
 #include "lib.h"
 
 #define MAX_USAGES 32
-#define MAX_IDS 16
+/* 2.1d: report IDs up to 255 (Logitech's HID++ reports use 0x10/0x11 next
+ * to the keyboard and mouse reports, so a real descriptor needs them). */
+#define MAX_IDS 256
 
 struct gstate {
     uint16_t page;
@@ -37,7 +39,7 @@ int hid_parse(const uint8_t *d, size_t len, struct hid_layout *out)
     int nusage = 0;
     uint32_t umin = 0, umax = 0;
     bool have_range = false;
-    uint32_t in_off[MAX_IDS], out_off[MAX_IDS];
+    uint16_t in_off[MAX_IDS], out_off[MAX_IDS]; /* bit offsets per report ID */
     memset(in_off, 0, sizeof in_off);
     memset(out_off, 0, sizeof out_off);
     int depth = 0;
@@ -99,7 +101,7 @@ int hid_parse(const uint8_t *d, size_t len, struct hid_layout *out)
                 depth--;
             } else if (tag == 8 || tag == 9) {
                 bool input = tag == 8;
-                uint32_t *offs = input ? in_off : out_off;
+                uint16_t *offs = input ? in_off : out_off;
                 uint32_t base = offs[g.rid];
                 bool constant = u & 1, variable = u & 2, rel = u & 4;
                 bool sign = g.lmin < 0;
@@ -143,7 +145,9 @@ int hid_parse(const uint8_t *d, size_t len, struct hid_layout *out)
                     if (pg == 8)
                         set_field(&out->leds, g.rid, base, g.rsize, g.rcount, false, false);
                 }
-                offs[g.rid] = base + g.rsize * g.rcount;
+                if (base + g.rsize * g.rcount > 0xFFFF)
+                    return HID_E_UNSUPPORTED;
+                offs[g.rid] = (uint16_t)(base + g.rsize * g.rcount);
             }
             nusage = 0;
             have_range = false;

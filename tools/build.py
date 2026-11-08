@@ -256,7 +256,8 @@ def build_user(variant: str) -> dict:
     script = ROOT / "user/linker.ld"
     libs = [userland.SYSROOT / "lib" / n for n in ("crt0.o", "libaurora.a", "libc.a", "libm.a")]
     out = {}
-    kflags = flags + ["-DAURORA_HOST=1", "-I", str(ROOT / "kernel/include"), "-I", str(ROOT / "kernel")]
+    kflags = flags + ["-DAURORA_HOST=1", "-I", str(ROOT / "kernel/include"), "-I", str(ROOT / "kernel"),
+                      "-I", str(ROOT / "user/bt")]
     for src in sorted((ROOT / "user/bin").glob("*.c")):
         shared = USER_SHARED.get(src.stem)
         obj = compile_obj(cc, kflags if shared else flags, src, objdir, force)
@@ -267,6 +268,18 @@ def build_user(variant: str) -> dict:
             print(f"  ULD {rel(elf)}")
             userland.link_program(objs, elf, script)
         out[src.stem] = elf
+    # 2.1: the Bluetooth host-stack service, from the portable library in
+    # user/bt plus 0.8e's HID report-descriptor parser (BearSSL is linked
+    # into every program by userland.link_program).
+    for name, srcs in BT_PROGRAMS.items():
+        objs = [compile_obj(cc, kflags + (["-DAURORA_TEST=1"] if variant == "test" else []), ROOT / s, objdir, force)
+                for s in srcs]
+        elf = udir / name
+        deps = objs + [script] + libs
+        if not elf.exists() or any(d.stat().st_mtime > elf.stat().st_mtime for d in deps):
+            print(f"  ULD {rel(elf)}")
+            userland.link_program(objs, elf, script)
+        out[name] = elf
     for name, elf in userland.build_ports(variant).items():
         out[name] = elf
     out.update(build_gui(variant, cc, flags, udir, force))
@@ -277,7 +290,15 @@ def build_user(variant: str) -> dict:
 # AURORA_HOST mode against newlib).
 USER_SHARED = {
     "install": ["kernel/fs/gpt.c", "kernel/fs/fat32.c"],
+    "bt": ["user/bt/btclient.c", "user/bt/bondstore.c", "user/bt/bond.c"],  # 2.1f
 }
+
+# 2.1: the portable Bluetooth library (also built for the host tests and
+# the fuzz targets) and the service around it.
+BT_LIB = ["user/bt/hci.c", "user/bt/l2cap.c", "user/bt/att.c", "user/bt/smp.c", "user/bt/sdp.c",
+          "user/bt/hidmap.c", "user/bt/host.c", "user/bt/bond.c", "user/bt/btcrypto.c",
+          "kernel/drivers/hid_parse.c"]
+BT_PROGRAMS = {"btd": ["user/bt/btd.c", "user/bt/bondstore.c"] + BT_LIB}
 
 
 # 0.7 desktop: the display server and the apps, all user processes. They
@@ -296,6 +317,7 @@ def build_gui(variant: str, cc, base_flags, udir: Path, force: bool) -> dict:
     asset_c = generate(gen)
     stb = fetch_deps.file_dir("stb_truetype")
     flags = base_flags + ["-DAURORA_HOST=1", "-DAURORA_GUI=1", "-I", str(ROOT / "user/gui/include"),
+                          "-I", str(ROOT / "user/bt"),
                           "-I", str(ROOT / "kernel/include"), "-I", str(gen), "-I", str(stb)]
     if variant == "test":
         flags.append("-DAURORA_TEST=1")
@@ -308,7 +330,8 @@ def build_gui(variant: str, cc, base_flags, udir: Path, force: bool) -> dict:
     def objs(paths):
         return [compile_obj(cc, flags, p, objdir, force) for p in paths]
 
-    common = objs([ROOT / p for p in GUI_SHARED] + [asset_c] + sorted((ROOT / "user/gui/common").glob("*.c")))
+    common = objs([ROOT / p for p in GUI_SHARED] + [asset_c] + sorted((ROOT / "user/gui/common").glob("*.c")) +
+                  [ROOT / "user/bt/btclient.c"])  # 2.1f: Settings page and menu-bar item talk to btd
     lib = objs(sorted((ROOT / "user/gui/lib").glob("*.c")))
     script = ROOT / "user/linker.ld"
     libs = [userland.SYSROOT / "lib" / n for n in ("crt0.o", "libaurora.a", "libc.a", "libm.a")]
@@ -331,6 +354,13 @@ def build_initramfs(variant: str, programs: dict) -> Path:
     extra = {f"system/bin/{name}": path.read_bytes() for name, path in programs.items()}
     extra.update(userland.port_data(with_tests=(variant == "test")))
     extra["system/share/sounds/test.wav"] = sounds.test_wav()  # 0.8h
+    # 2.1a: MediaTek MT7921 Bluetooth firmware from linux-firmware (pinned
+    # and hash-checked by `make deps`; optional: without it the RZ608 path
+    # reports "firmware missing" and the firmware-free adapters still work).
+    for rel_name, data in fetch_deps.firmware_files().items():
+        lic = "../licenses/"
+        extra[("system/licenses/" + rel_name[len(lic):]) if rel_name.startswith(lic) else
+              ("system/firmware/" + rel_name)] = data
     # 0.8f: the installer copies Limine's UEFI loader onto the new ESP.
     fetch_deps.fetch_limine()
     extra["system/boot/BOOTX64.EFI"] = (fetch_deps.LIMINE_DIR / "BOOTX64.EFI").read_bytes()
@@ -408,11 +438,40 @@ def vars_copy(dirpath: Path) -> Path:
     return dst
 
 
+def host_bearssl(cc, out: Path) -> list:
+    """2.1: BearSSL compiled for the host (the Bluetooth tests use its AES and
+    P-256), once, in parallel; no sanitizers (it is not the code under test)."""
+    import concurrent.futures
+    br = fetch_deps.source_dir("bearssl")
+    if not (br / ".verified").exists():
+        sys.exit("error: BearSSL sources missing; run `make deps`")
+    odir = out / "bearssl"
+    odir.mkdir(parents=True, exist_ok=True)
+    jobs = []
+    for src in sorted((br / "src").rglob("*.c")):
+        obj = odir / (src.stem + ".o")
+        if not obj.exists() or obj.stat().st_mtime < src.stat().st_mtime:
+            jobs.append((src, obj))
+
+    def one(j):
+        return subprocess.run([cc, "-O1", "-w", "-std=gnu99", "-I", str(br / "inc"), "-I", str(br / "src"), "-c",
+                               str(j[0]), "-o", str(j[1])], capture_output=True).returncode
+    if jobs:
+        print(f"  BEARSSL (host) compiling {len(jobs)} sources")
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max(2, (os.cpu_count() or 4) // 2)) as ex:
+            if any(ex.map(one, jobs)):
+                sys.exit("error: BearSSL host build failed")
+    return [str(o) for o in sorted(odir.glob("*.o"))]
+
+
 def cmd_test(args):
     cc = env.require("host-cc", env.host_cc())
     out = BUILD / "host-tests"
     out.mkdir(parents=True, exist_ok=True)
     tests = sorted((ROOT / "tests/host").glob("test_*.c"))
+    only = os.environ.get("AURORA_HOST_TEST_ONLY")  # e.g. "bt": just the suites whose name contains it
+    if only:
+        tests = [t for t in tests if only in t.stem]
     common = [str(ROOT / s) for s in HOST_TEST_SOURCES]
     flags = ["-std=c11", "-O1", "-g", "-Wall", "-Wextra", "-Wno-unused-parameter", "-DAURORA_HOST=1",
              '-DAURORA_VERSION="host"', '-DAURORA_BUILD_ID="host"', '-DAURORA_VARIANT="host"',
@@ -426,9 +485,19 @@ def cmd_test(args):
                              capture_output=True).returncode == 0
     print(f"host compiler: {cc}  sanitizers: {'address,undefined' if use_san else 'unavailable'}")
     failed = 0
+    bt_extra = None
     for t in tests:
         exe = out / (t.stem + env.EXE)
-        cmd = [cc] + flags + (san if use_san else []) + [str(t), str(ROOT / "tests/host/harness.c")] + common + ["-pthread", "-o", str(exe)]  # -pthread: 2.0d two-thread ring test
+        extra = []
+        if t.stem.startswith("test_bt"):  # 2.1: the Bluetooth library and BearSSL
+            if bt_extra is None:
+                # BearSSL's ~280 objects go through a response file (Windows
+                # limits a command line to 32 KiB).
+                rsp = out / "bearssl.rsp"
+                rsp.write_text("\n".join('"' + o.replace("\\", "/") + '"' for o in host_bearssl(cc, out)) + "\n")
+                bt_extra = [str(ROOT / s) for s in BT_LIB if s not in HOST_TEST_SOURCES] + ["@" + str(rsp)]
+            extra = ["-I" + str(ROOT / "user/bt"), "-I" + str(fetch_deps.source_dir("bearssl") / "inc")] + bt_extra
+        cmd = [cc] + flags + (san if use_san else []) + [str(t), str(ROOT / "tests/host/harness.c")] + common + extra + ["-pthread", "-o", str(exe)]  # -pthread: 2.0d two-thread ring test
         r = subprocess.run(cmd)
         if r.returncode != 0:
             print(f"FAIL (compile) {t.stem}")

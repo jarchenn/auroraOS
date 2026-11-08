@@ -565,6 +565,61 @@ struct aurora_input_event {
 #define AURORA_INPUT_SET_LEDS 0x4901   /* (uint32 bits): 1 scroll, 2 num, 4 caps */
 #define AURORA_INPUT_HAS_WHEEL 0x4902  /* -> 0 or 1 */
 
+/* 2.1 (D-2.1-2): /dev/inputinject (root only). A user-space input driver
+ * (the Bluetooth host stack) writes whole struct aurora_input_event
+ * records; they join the USB HID records on /dev/input. read() returns one
+ * byte, the keyboard LED bits (as AURORA_INPUT_SET_LEDS), whenever the
+ * display server changed them since the last read (poll: POLLIN). */
+#define AURORA_INJECT_STATS 0x4911     /* struct aurora_inject_stats * */
+struct aurora_inject_stats {
+    uint64_t events, rejected;
+    uint32_t leds, writers;
+};
+
+/* 2.1a (D-2.1-1): /dev/usbraw<N> (root only, one opener): a USB interface
+ * claimed by the kernel's "raw interface" driver and handed to a user-space
+ * driver (the Bluetooth HCI transport). Bound today: Bluetooth HCI
+ * interfaces (class E0/01/01) and the MediaTek 0e8d:0608 adapter.
+ *   read():  one record per completed IN transfer: struct aurora_usbraw_rec
+ *            then rec.len bytes (interrupt IN = HCI events, bulk IN = ACL
+ *            data). Short transfers keep their boundaries; HCI packets are
+ *            reassembled in user space by their headers.
+ *   write(): one record (header + data) per call: a bulk (or interrupt)
+ *            OUT transfer on endpoint rec.ep.
+ *   ioctl:   INFO, CONTROL (a control transfer on endpoint 0), RESET (reset
+ *            the device's port and enumerate it again), STATS.
+ * After the device is unplugged or reset by someone else every call
+ * returns -ENODEV until the node is opened again. 2.0c's driver framework
+ * replaces this node. */
+#define AURORA_USBRAW_INFO 0x5501      /* struct aurora_usbraw_info * */
+#define AURORA_USBRAW_CONTROL 0x5502   /* struct aurora_usbraw_control * */
+#define AURORA_USBRAW_RESET 0x5503     /* 0 */
+#define AURORA_USBRAW_MAX_DATA 4096
+struct aurora_usbraw_rec {
+    uint8_t ep;      /* endpoint address (bit 7 = IN) */
+    uint8_t status;  /* 0 = ok */
+    uint16_t len;    /* bytes that follow */
+};
+struct aurora_usbraw_info {
+    uint16_t vendor, product;
+    uint8_t cls, sub, proto, iface;
+    uint8_t speed;              /* 1 full, 2 low, 3 high, 4 super */
+    uint8_t ep_intr_in, ep_bulk_in, ep_bulk_out;
+    uint16_t mps_intr_in, mps_bulk_in, mps_bulk_out;
+    uint16_t reserved;
+    uint32_t generation;        /* changes on every (re)binding */
+    uint64_t in_records, in_bytes, out_records, out_bytes, ctl_requests, errors, held, resets;
+    char name[48];
+};
+struct aurora_usbraw_control {
+    uint8_t reqtype, request;
+    uint16_t value, index, length;
+    uint32_t timeout_ms;        /* 0 = 2000 */
+    uint64_t data;              /* user buffer of `length` bytes */
+    int32_t actual;             /* out: bytes transferred */
+    uint32_t reserved;
+};
+
 /* /dev/ptmx: opening it creates a pseudo-terminal whose master is the
  * returned descriptor (read: program output; write: keyboard input through
  * the line discipline). */

@@ -14,6 +14,8 @@
 #include "drivers/usb.h"
 #include "core/spinlock.h"
 #include "core/log.h"
+#include "core/devnode.h"
+#include "kerr.h"
 #include "lib.h"
 
 static struct {
@@ -44,6 +46,110 @@ void input_usb_event(const struct aurora_input_event *e)
                (e->flags & AURORA_INPUT_PRESSED) ? 1 : 0, e->dx, e->dy, e->wheel, e->buttons, (unsigned long long)usb_dropped);
     input_dev_wake();
 }
+
+/* 2.1 (D-2.1-2): /dev/inputinject. A user-space input driver (the
+ * Bluetooth host stack, root only) writes ready-made records; they take the
+ * USB HID path above, so the display server sees one input stream. Reading
+ * returns the keyboard LED bits whenever the display server changed them. */
+static struct {
+    uint64_t events, rejected;
+    uint8_t leds;
+    uint32_t leds_seq;
+    uint32_t writers;
+} J;
+static int inject_wq;
+
+static void inject_set_leds(uint8_t bits)
+{
+    J.leds = bits;
+    J.leds_seq++;
+    sched_wake_all(&inject_wq);
+    file_poll_wake();
+}
+
+static int inject_open(void *ctx, struct file *f)
+{
+    (void)ctx;
+    f->pos = J.leds_seq; /* DEV8_STREAM: the last LED state this reader saw */
+    J.writers++;
+    return 0;
+}
+
+static void inject_close(void *ctx, struct file *f)
+{
+    (void)ctx;
+    (void)f;
+    J.writers--;
+}
+
+static long inject_write(void *ctx, struct file *f, uint64_t pos, const void *buf, size_t len)
+{
+    (void)ctx;
+    (void)f;
+    (void)pos;
+    if (len % sizeof(struct aurora_input_event))
+        return AE_INVAL;
+    const struct aurora_input_event *e = buf;
+    for (size_t i = 0; i < len / sizeof *e; i++) {
+        struct aurora_input_event ev = e[i];
+        if ((ev.type != AURORA_INPUT_KEY && ev.type != AURORA_INPUT_MOUSE) ||
+            (ev.type == AURORA_INPUT_KEY && (ev.code == 0 || ev.code > 0x1FF))) {
+            J.rejected++;
+            continue;
+        }
+        ev.flags &= AURORA_INPUT_PRESSED;
+        ev.buttons &= 7;
+        ev.reserved = 0;
+        ev.time_ms = (uint32_t)time_ms();
+        input_usb_event(&ev);
+        J.events++;
+    }
+    return (long)len;
+}
+
+static long inject_read(void *ctx, struct file *f, uint64_t pos, void *buf, size_t len)
+{
+    (void)ctx;
+    (void)pos;
+    for (;;) {
+        if (f->pos != J.leds_seq) {
+            f->pos = J.leds_seq;
+            *(uint8_t *)buf = J.leds;
+            return len ? 1 : 0;
+        }
+        if (file_nonblock(f))
+            return AE_AGAIN;
+        if (task_interrupted(sched_current()))
+            return AE_INTR;
+        uint64_t fl = irq_save();
+        if (f->pos == J.leds_seq)
+            sched_wait_on(&inject_wq, 0);
+        irq_restore(fl);
+    }
+}
+
+static long inject_ioctl(void *ctx, struct file *f, struct process *p, uint64_t req, uint64_t arg)
+{
+    (void)ctx;
+    (void)f;
+    if (req != AURORA_INJECT_STATS)
+        return AE_NOTTY;
+    struct aurora_inject_stats st = { J.events, J.rejected, J.leds, J.writers };
+    return copy_to_user(p, arg, &st, sizeof st) ? AE_FAULT : 0;
+}
+
+static int inject_poll(void *ctx, struct file *f, int events)
+{
+    (void)ctx;
+    return ((f->pos != J.leds_seq ? AURORA_POLLIN : 0) | AURORA_POLLOUT) & events;
+}
+
+static const struct dev8_ops inject_ops = {
+    .open = inject_open, .close = inject_close, .read = inject_read, .write = inject_write,
+    .ioctl = inject_ioctl, .poll = inject_poll,
+};
+
+void input_inject_init(void) { dev8_register("/dev/inputinject", &inject_ops, NULL, DEV8_ROOT_ONLY | DEV8_STREAM); }
 
 static bool usb_pop(struct aurora_input_event *e)
 {
@@ -174,6 +280,7 @@ long input_dev_ioctl(struct process *p, struct file *f, uint64_t req, uint64_t a
     case AURORA_INPUT_SET_LEDS:
         ps2_set_led_bits((uint8_t)(arg & 7));
         usb_hid_set_leds((uint8_t)(arg & 7));
+        inject_set_leds((uint8_t)(arg & 7));
         return 0;
     case AURORA_INPUT_HAS_WHEEL:
         return ps2_mouse_has_wheel() || usb_hid_has_wheel() ? 1 : 0;

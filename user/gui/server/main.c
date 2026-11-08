@@ -58,7 +58,7 @@ enum { MENU_NONE = 0, MENU_AURORA, MENU_APP };
 static int menu_open;
 static int menu_hover = -1;
 static struct rect menu_rect;
-static struct rect mb_aurora_rect, mb_app_rect, mb_clock_rect;
+static struct rect mb_aurora_rect, mb_app_rect, mb_clock_rect, mb_bt_rect;
 
 struct menu_item {
     const char *label;
@@ -242,6 +242,9 @@ static void layout_menubar(void)
                             text_width(FONT_UI_BOLD, focused_app_name()) + 18, MENUBAR_H - 4);
     int32_t cw = text_width(FONT_UI, "Uptime 00:00:00") + 16;
     mb_clock_rect = rect_make(scr_w - cw - 4, 0, cw + 4, MENUBAR_H);
+    const char *bt = btstatus_text();
+    int32_t bw = bt[0] ? text_width(FONT_UI, bt) + 16 : 0;
+    mb_bt_rect = rect_make(mb_clock_rect.x - bw, 0, bw, MENUBAR_H);
 }
 
 static void paint_menubar(struct surface *s)
@@ -262,6 +265,8 @@ static void paint_menubar(struct surface *s)
     snprintf(up, sizeof up, "Uptime %u:%02u:%02u", (unsigned)(sec / 3600), (unsigned)(sec / 60 % 60),
              (unsigned)(sec % 60));
     text_draw(s, FONT_UI, mb_clock_rect.x + 8, ty, up, t->menubar_text);
+    if (btstatus_text()[0])
+        text_draw(s, FONT_UI, mb_bt_rect.x + 8, ty, btstatus_text(), t->menubar_text);
 }
 
 static void paint_dock(struct surface *s)
@@ -1208,8 +1213,8 @@ int main(int argc, char **argv)
     uint64_t last_frame = 0;
     struct rect old_app = mb_app_rect;
     for (;;) {
-        struct pollfd pfd[2 + MAX_CLIENTS];
-        struct client *who[2 + MAX_CLIENTS];
+        struct pollfd pfd[3 + MAX_CLIENTS];
+        struct client *who[3 + MAX_CLIENTS];
         int n = 0;
         pfd[n].fd = listen_fd;
         pfd[n].events = POLLIN;
@@ -1223,6 +1228,13 @@ int main(int argc, char **argv)
                 pfd[n].events = POLLIN;
                 who[n++] = &clients[i];
             }
+        int bt_slot = -1;
+        if (btstatus_fd() >= 0) {
+            bt_slot = n;
+            pfd[n].fd = btstatus_fd();
+            pfd[n].events = POLLIN;
+            who[n++] = NULL;
+        }
         uint64_t now = gui_now_ms();
         int timeout = (int)(1000 - now % 1000);
         if (compositor_pending())
@@ -1235,8 +1247,9 @@ int main(int argc, char **argv)
         if (pfd[1].revents)
             read_input();
         for (int i = 2; i < n; i++)
-            if (pfd[i].revents && who[i]->alive)
+            if (i != bt_slot && pfd[i].revents && who[i]->alive)
                 read_client(who[i]);
+        bool bt_changed = bt_slot >= 0 && pfd[bt_slot].revents && btstatus_poll(gui_now_ms(), true);
         for (int i = 0; i < MAX_CLIENTS; i++)
             if (!clients[i].alive && clients[i].fd >= 0)
                 drop_client(&clients[i]);
@@ -1245,6 +1258,12 @@ int main(int argc, char **argv)
         if (now / 1000 != last_second) {
             last_second = now / 1000;
             compositor_damage(mb_clock_rect);
+            bt_changed |= btstatus_poll(now, false);
+        }
+        if (bt_changed) { /* the item's width changes: redraw the right side */
+            struct rect old = mb_bt_rect;
+            layout_menubar();
+            compositor_damage(rect_make(MIN(old.x, mb_bt_rect.x), 0, scr_w - MIN(old.x, mb_bt_rect.x), MENUBAR_H));
         }
         layout_menubar();
         if (old_app.w != mb_app_rect.w) {
