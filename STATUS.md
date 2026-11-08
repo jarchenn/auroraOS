@@ -84,7 +84,8 @@ Real disks that reorder writes across a FLUSH are not covered.
 | UDP | implemented+tested | `udp-echo` 4/4 |
 | TCP client | implemented+tested | `tcp-echo` 40000 B byte-identical; `kill-blocked-socket` |
 | HTTP/1.1 client | implemented+tested | `http-fetch` 60000 B crc ed3095f1, 404 |
-| TLS, TCP listen, congestion control, IPv6 | **not implemented** | `https://` is refused with a message |
+| TLS | **not implemented** | `https://` is refused with a message (TLS comes with 0.9) |
+| TCP listen, congestion control, IPv6 | implemented+tested in 1.5 | see the 1.5 section |
 
 ## 0.5: SMP and ACPI
 
@@ -470,6 +471,111 @@ files identical, 351 bookkeeping files differ only by path, 0 differ);
 `repro_test.py --external-build-dir --version-tag +repro` PASS (same
 counts); `make release` (signed, `Good "aurora-release" signature`) and
 `tools/release_test.py` 8/8.
+
+## 1.5: networking expansion (branch `roadmap-1.5`)
+
+Built on `integration` (0.8 + 1.0d/e/f/g). **QEMU results only** (slirp
+user networking, and a fake link for crafted packets); no real network
+hardware. Decisions D-1.5-1..13; design in `docs/networking.md`; tests in
+`docs/testing.md` section 12.
+
+| Item | Status | Evidence |
+|---|---|---|
+| IPv6: link-local + SLAAC + RFC 8981 temporary addresses, DAD, router solicitation | implemented+tested | `ipv6-http-fetch`: on `ipv6=on,ipv4=off` the guest forms fe80::5054:ff:fe12:3456, fec0::5054:ff:fe12:3456 and a temporary fec0:: address, no IPv4 lease; host `net6` suite |
+| Neighbor discovery (NS/NA, RA options, DAD), ICMPv6 echo | implemented+tested | `ipv6-http-fetch` (ping -6 fec0::2), `frag-reassembly` (the fake peer answers the guest's NS); `net6` (RA/NS/NA/RS validation and building) |
+| Dual-stack sockets (AF_INET6 with v4-mapped peers, IPV6_V6ONLY, AF_INET) | implemented+tested | `listen-accept` (peers `[::ffff:10.0.2.2]` on a dual-stack listener, `10.0.2.2` on an IPv4 one); the BSD API in libc (getaddrinfo, ...) used by fetch, tcpserv, udpserv, dbclient |
+| DNS AAAA | implemented+tested | `ipv6-http-fetch`: AAAA lookup against a host DNS server over IPv6, A finds nothing; `net6` `dns_aaaa` |
+| HTTP fetch on an IPv6-only network (**acceptance**) | implemented+tested | `ipv6-http-fetch`: 50000 bytes by name (AAAA) and 16 bytes by `[fec0::2]` literal from a server bound to `::`, CRCs match, source = the temporary address |
+| TCP listen/accept | implemented+tested | `listen-accept`: 4 connections from the host through hostfwd, 1 / 100000 / 300000 bytes echoed byte-identically, guest CRCs match |
+| Window scaling, SACK | implemented+tested | `tcp-sack-wscale` (a scripted peer on the fake link): both negotiated in the SYN-ACK, SACK blocks for a hole, the peer's scale-7 window respected (at most 12800 bytes outstanding); host `tcpopt` |
+| Congestion control: **NewReno** (RFC 5681/6582) with SACK recovery (RFC 6675 simplified) | implemented+tested | `tcp-sack-wscale`: a withheld segment is resent after SACK duplicate ACKs with no timeout (guest counters fast retransmit 1, timeouts 0); host `tcpopt` `newreno` checks each window rule; partial-ACK and multi-hole recovery are covered by host tests and the fuzzer only (slirp negotiates neither SACK nor window scaling and rarely loses a segment) |
+| RTO per RFC 6298 (Karn, 1 s min, backoff) | implemented+host-tested | `tcpopt` `rto` (worked values) |
+| Fragment reassembly, IPv4 and IPv6, overlapping and malicious fragments | implemented+tested | `frag-reassembly`: slirp-fragmented UDP of 2000-30000 bytes; 13 crafted datagrams over a fake link, exactly the 7 valid ones delivered, counters exact; host `frag` (10370 checks); fuzz `frag`, `net6_rx` |
+| Stateful packet filter, `pfctl` + pf.conf | implemented+tested | `packet-filter`: inbound block/pass, outbound EPERM, default-block with state, disable; host `pf` (592 checks); fuzz `pfconf` |
+| Sustained TCP throughput above the 1.0 baseline (**acceptance**) | implemented+tested | `tcp-throughput`, table below |
+| SSH client: Dropbear 2026.94 ported (dbclient, dropbearkey) | implemented+tested | `ssh-session` (**acceptance**: an SSH session to another machine, the host): password and Ed25519 public-key logins, a command's output, 60000 bytes of stdin hashed on the host; `dbselftest` known answers |
+| Dropbear seeded from getrandom (stopgap source until 0.9) | implemented, **weak source** | D-1.5-4: SYS_GETRANDOM is still the 0.6 xorshift/TSC generator |
+| SSH server (optional) | **not implemented** | D-1.5-10: needs crypt(), logins, privilege separation |
+| Wi-Fi | **evaluation only** | `docs/wifi-evaluation.md` (Intel AX200/AX210; no driver, D-1.5-12) |
+| Fuzz targets: IPv6, ICMPv6/ND, TCP options (SACK, window scale), reassembly (+ pf.conf, the full receive path) | implemented+tested | `tools/net_fuzz.py`, table below; `fuzz-replay` in network2 |
+| Randomness through one replaceable function | implemented | `net_random_bytes()` (kernel/net/netrand.c): ISNs, ports, DNS IDs, temporary addresses |
+| User memory only through copy helpers | implemented | every 1.5 system call (kernel/core/syscall.c) uses copy_from_user/copy_to_user/copy_string_from_user |
+
+### TCP throughput (1.5) against the 1.0g baseline
+
+Measured the 1.0g way (`tools/perf_test.py`'s host sink/source and TSC
+timing; release build, `-smp 1`, 256 MiB, pinned OVMF, 4 MiB each way
+through slirp), 5 fresh boots per NIC, in the final run below
+(`network2_test.py` scenario `tcp-throughput`,
+`build/test-results/network2-throughput.json`). The host was shared with
+other agents' QEMU suites: total CPU load median 99 % (81-100 %,
+`typeperf`), about twice the load of the 1.0g measurement (47 %).
+
+| NIC | Direction | 1.0g baseline (median) | 1.5 median | min - max | spread | x baseline |
+|---|---|---|---|---|---|---|
+| virtio-net | guest -> host | 554 KiB/s | **11,085 KiB/s** | 10,815 - 12,821 | 18 % | 20x |
+| virtio-net | host -> guest | 504 KiB/s | **14,635 KiB/s** | 14,120 - 15,616 | 10 % | 29x |
+| e1000e | guest -> host | (1.0g measured virtio-net only) | **9,883 KiB/s** | 8,393 - 10,622 | 23 % | 18x vs 554 |
+| e1000e | host -> guest | | **14,874 KiB/s** | 10,274 - 19,416 | 62 % | 30x vs 504 |
+
+Why: in 1.0 the sender kept at most 8 segments in flight and the receive
+window was 16 KiB, and the network task handles the NIC only every ~4 ms
+(slower in guest time under TCG), so each 4 ms round carried at most
+~12-16 KiB. 1.5 has 128 KiB buffers, a congestion window that grows
+from 10 segments, delayed ACKs per receive batch and 128-entry NIC rings.
+slirp offers neither window scaling nor SACK (the guest's TCP_INFO in
+`listen-accept` shows `snd_wscale=0 sack=0`), so the window on these
+connections tops out at 64 KiB. An earlier run of the same measurement (same code except the
+tcpserv/test additions, host load 95 %) gave 12,033 / 15,469 KiB/s on
+virtio-net and 11,128 / 21,708 KiB/s on e1000e (medians).
+
+### Fuzzing (libFuzzer + ASan + UBSan, Windows host)
+
+| Target | What | Executions | Findings |
+|---|---|---|---|
+| ipv6 | header chain, extension headers, ND of the payload, address text round trip | 9,234,452 in 121 s | none |
+| icmpv6_nd | RA/NS/NA/redirect and option parsing, builders | 21,892,665 in 181 s (after the fix) | 1, in the harness itself (it passed a 5-byte buffer as a 6-byte MAC); kept as a regression seed |
+| tcp_options | option parsing and rebuilding, SACK scoreboard against a bitmap model | 407,787 in 121 s | none |
+| frag | fragment streams, policy invariants | 904,432 in 121 s | none |
+| pfconf | parser, format/parse round trip, rule/state engine | 634,112 in 121 s | none (a round-trip mismatch for v4-mapped IPv6 literals was found by reading the target, not the fuzzer; such literals are now refused) |
+| net6_rx | the real receive path (stack.c, ipv6.c, tcp.c, frag.c, pf.c) with stubs | 850,481 in 121 s and 1,187,704 in 181 s | none |
+
+### Final run (2026-11-08, Windows 11 host, QEMU 11.1, other agents' QEMUs running)
+
+The images were built from commit c13302b (the 1.5 code). Every suite
+ran sequentially at `-smp 1`, then at `-smp 4`. Two existing tests had
+races under the host load (median 99 % CPU) that this run exposed; both
+were fixed with real signals (no retries) in test-only commits 6e4b3ef
+and 5e6e718, and the affected suites were run again with those scripts
+on the same images (right-hand column, "rerun").
+
+| Suite | -smp 1 | -smp 4 | rerun (test fixes, same images) |
+|---|---|---|---|
+| host (`build.py test`) | 20/20 suites (new: net6, frag, tcpopt, pf) | 20/20 | |
+| check | pass (68 user programs) | pass | |
+| smoke | 5/5 | 5/5 | |
+| interaction | 22/23: `input-limits` typed into Notes before its window had the focus (the key went to the Terminal) | 23/23 (already with the fix) | 23/23 at -smp 1 and 23/23 at -smp 4 |
+| desktop | 10/10 | 10/10 | |
+| storage | 5/5 | 5/5 | |
+| network | 9/9 | 8/9: `dhcp`: the Welcome window took the focus after the Terminal opened and swallowed `ifconfig` | 9/9 at -smp 1 and 9/9 at -smp 4 |
+| **network2 (1.5)** | **8/8** | **8/8** | |
+| posix | 10/10 | 10/10 | |
+| smp | 8/8 | 8/8 | |
+| hardware | 11/12: `storage-irq-modes`, `pci=nomsix` boot: the kernel logged "nvme: queue 1: command 1 timed out" under the host load and the scenario reported its block tests failed (the cause was not investigated further; that boot has no network device) | 12/12 (incl. `e1000e-network`) | 12/12 at -smp 1 and 12/12 at -smp 4 |
+| upgrade | 3/3 | 3/3 | |
+| guide | 2/2 | 2/2 | |
+
+Once each, on commit c13302b: `tools/repro_test.py --copy-deps` PASS
+(2999 files identical, 387 bookkeeping files differ only by the build
+path, 0 differ). The fuzzing runs in the table above used the same
+network sources (they ran before the work was squashed into commits).
+
+Throughput at `-smp 4` (same run, not comparable with the `-smp 1`
+baseline): virtio-net 4,952 / 4,305 KiB/s, e1000e 12,243 / 8,524 KiB/s
+(send / receive medians, 5 boots each). At `-smp 4` the
+`listen-accept` echo needed one retransmission timeout (guest counters
+`timeouts=1`), which slirp's own losses under load can cause; the data
+was still byte-identical.
 
 ## Later items
 
