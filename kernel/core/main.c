@@ -34,6 +34,9 @@
 #include "lib.h"
 void panic_halt_ipi(void);
 #include "limine.h"
+#include "core/prof.h"
+#include "core/gdbstub.h"
+#include "core/crashdump.h"
 
 NORETURN void kmain_early(void);
 static NORETURN void kmain_stage2(void);
@@ -162,6 +165,8 @@ static NORETURN void kmain_stage2(void)
     acpi_setup_sci();
     klog("AURORA_MILESTONE interrupts");
     hpet_init(); /* 0.8i */
+    prof_init(); /* 1.8 */
+    gdbstub_init(); /* 1.8: gdb=com2 */
 
 #ifdef AURORA_PANIC_TEST
     klog("panic-test: dereferencing NULL to verify the page-fault diagnostic");
@@ -212,6 +217,8 @@ static NORETURN void kmain_stage2(void)
     display_init();
     sysnodes_init();
     hw_init_storage(); /* 0.8d: AHCI, NVMe (and partitions) */
+    crashdump_init(); /* 1.8 */
+    kdebug_init();
     if (vblk_init()) {
         bool formatted = false;
         int pr = vfs_attach_persistent(vblk_blockdev(), &formatted);

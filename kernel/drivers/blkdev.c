@@ -11,6 +11,7 @@
 #include "memory/heap.h"
 #include "abi/aurora_abi.h"
 #include "lib.h"
+#include "core/trace.h"
 
 static struct blkdev *devs[BLK_MAX];
 static int ndevs;
@@ -47,6 +48,7 @@ static int xfer(struct blkdev *d, uint64_t lba, uint64_t count, void *buf, bool 
         return -1;
     uint64_t rl = lba;
     struct blkdev *r = root_of(d, &rl);
+    TRACE(AURORA_TRC_BLOCK, AURORA_TR_BLOCK_IO, rl, count | ((uint64_t)write << 63));
     uint8_t *p = buf;
     while (count) {
         uint32_t n = (uint32_t)MIN(count, (uint64_t)(r->max_sectors ? r->max_sectors : 8));

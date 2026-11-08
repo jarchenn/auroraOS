@@ -19,7 +19,7 @@ Unknown numbers return `-ENOSYS`. Structures use fixed-width types only;
 their layouts are in `kernel/include/abi/aurora_abi.h` and are checked
 against the libc at compile time (`user/libc/src/abi_check.c`).
 
-## Calls (89)
+## Calls (92)
 
 Arguments and results are as written in the ABI header. "libc" lists the
 functions in Aurora's libc layer (`user/libc/src`) that issue the call. A "-"
@@ -144,6 +144,14 @@ takes and return 0 (actions) or the value asked for (getters), or -errno.
 | 109 | `SYS_CPUINFO` | (struct aurora_cpus *) | - |  | `aurora_cpuinfo` |
 | 110 | `SYS_PROCLIST` | (struct aurora_procs *) | - |  | `aurora_proclist` |
 | 111 | `SYS_TESTOP` | (op, arg, void *out) | - | test builds only (TLB shootdown test) | `aurora_testop` |
+
+### 1.8 observability (numbers from 180 on; see docs/observability.md)
+
+| No. | Call | Arguments | Result | Notes | libc |
+|---:|---|---|---|---|---|
+| 180 | `SYS_TRACE` | (op, arg, void *buf, len) | - | AURORA_TRACE_* below; root only | `aurora_trace` |
+| 181 | `SYS_TRACE_MARK` | (id, arg) | - | user tracepoint (compositor frames); no-op when disabled | `aurora_trace_mark` |
+| 182 | `SYS_PROF` | (op, arg, void *buf, len) | - | AURORA_PROF_* below; root only | `aurora_prof` |
 
 ## Error numbers (43)
 

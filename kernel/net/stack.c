@@ -9,6 +9,7 @@
 #include "abi/aurora_abi.h"
 #include "core/process.h"
 #include "lib.h"
+#include "core/trace.h"
 
 struct net_config g_net;
 static struct task *net_task_ptr;
@@ -56,6 +57,7 @@ static void eth_send(const uint8_t dst[6], uint16_t type, const void *payload, s
     txbuf[12] = (uint8_t)(type >> 8);
     txbuf[13] = (uint8_t)type;
     memcpy(txbuf + 14, payload, len);
+    TRACE(AURORA_TRC_NET, AURORA_TR_NET_TX, len + 14, 0);
     if (!ndev.send || ndev.send(txbuf, len + 14))
         g_net.tx_errors++;
     else
@@ -594,6 +596,7 @@ static void net_rx(const uint8_t *f, size_t len)
 {
     if (len < 14)
         return;
+    TRACE(AURORA_TRC_NET, AURORA_TR_NET_RX, len, 0);
     g_net.rx_packets++;
     if (memcmp(f, g_net.mac, 6) && memcmp(f, bcast_mac, 6))
         return;

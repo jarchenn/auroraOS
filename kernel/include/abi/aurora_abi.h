@@ -114,6 +114,10 @@ enum aurora_syscall {
     SYS_PROCLIST = 110,     /* (struct aurora_procs *) */
     SYS_TESTOP = 111,       /* (op, arg, void *out): test builds only (TLB shootdown test) */
     SYS_COUNT = 112,
+    /* 1.8 observability (numbers from 180 on; see docs/observability.md) */
+    SYS_TRACE = 180,        /* (op, arg, void *buf, len): AURORA_TRACE_* below; root only */
+    SYS_TRACE_MARK = 181,   /* (id, arg): user tracepoint (compositor frames); no-op when disabled */
+    SYS_PROF = 182,         /* (op, arg, void *buf, len): AURORA_PROF_* below; root only */
 };
 
 /* errno values (negated in system call results). Identical to newlib. */
@@ -596,6 +600,88 @@ struct aurora_audioinfo {
     uint64_t written, played;   /* bytes */
     uint64_t underruns, interrupts;
     char codec[48];
+};
+
+/* 1.8 tracing. Records come from static tracepoints into one lock-free
+ * ring per CPU; a full ring drops the new record and counts it. */
+enum aurora_trace_type {
+    AURORA_TR_SCHED_SWITCH = 1, /* a = prev tid | next tid << 32, b = next name (8 chars), pid = next pid */
+    AURORA_TR_SCHED_WAKE = 2,   /* a = woken tid */
+    AURORA_TR_SYS_ENTER = 3,    /* a = syscall number */
+    AURORA_TR_SYS_EXIT = 4,     /* a = syscall number, b = result */
+    AURORA_TR_IRQ_ENTER = 5,    /* a = vector */
+    AURORA_TR_IRQ_EXIT = 6,     /* a = vector */
+    AURORA_TR_PAGE_FAULT = 7,   /* a = address, b = rip */
+    AURORA_TR_BLOCK_IO = 8,     /* a = lba, b = sectors | (write << 63) */
+    AURORA_TR_NET_RX = 9,       /* a = frame length */
+    AURORA_TR_NET_TX = 10,      /* a = frame length */
+    AURORA_TR_USER_MARK = 11,   /* a = id, b = arg (SYS_TRACE_MARK) */
+    AURORA_TR_BENCH = 12,       /* AURORA_TRACE_BENCH only */
+};
+/* Categories (bits of the enable mask) */
+#define AURORA_TRC_SCHED 0x01u
+#define AURORA_TRC_SYSCALL 0x02u
+#define AURORA_TRC_IRQ 0x04u
+#define AURORA_TRC_FAULT 0x08u
+#define AURORA_TRC_BLOCK 0x10u
+#define AURORA_TRC_NET 0x20u
+#define AURORA_TRC_USER 0x40u
+#define AURORA_TRC_TEST 0x80u
+#define AURORA_TRC_ALL 0xFFu
+/* Marks of the display server (SYS_TRACE_MARK ids) */
+#define AURORA_MARK_FRAME_BEGIN 1
+#define AURORA_MARK_FRAME_END 2
+
+struct aurora_trace_rec {
+    uint64_t tsc;   /* TSC at the event (see aurora_trace_stats.tsc_hz) */
+    uint16_t type;  /* AURORA_TR_* */
+    uint8_t cpu;
+    uint8_t flags;
+    uint32_t pid;   /* process of the current task (0 = kernel task) */
+    uint64_t a, b;
+};
+/* SYS_TRACE ops */
+#define AURORA_TRACE_START 1  /* arg = category mask; clears the rings and counters */
+#define AURORA_TRACE_STOP 2
+#define AURORA_TRACE_READ 3   /* arg = cpu; buf/len: records (consumed) -> bytes */
+#define AURORA_TRACE_STATS 4  /* buf = struct aurora_trace_stats */
+#define AURORA_TRACE_BENCH 5  /* arg = iterations; buf = struct aurora_trace_bench */
+struct aurora_trace_stats {
+    uint32_t enabled_mask, ncpus;
+    uint32_t ring_records; /* capacity per CPU */
+    uint32_t pad;
+    uint64_t tsc_hz;
+    uint64_t written[16], lost[16], read[16];
+};
+/* Tasks without a process (kernel tasks, idle) have tid 0x10000 + task id. */
+#define AURORA_TRACE_KTID 0x10000u
+struct aurora_trace_bench {
+    uint64_t iterations;         /* empty and disabled loops */
+    uint64_t iterations_enabled; /* enabled loop (bounded by the ring size) */
+    uint64_t cycles_empty;    /* loop without a tracepoint */
+    uint64_t cycles_disabled; /* the same loop with a disabled tracepoint */
+    uint64_t cycles_enabled;  /* the same loop with an enabled tracepoint */
+};
+
+/* 1.8 sampling profiler (D-1.8-2): NMIs from an HPET comparator routed
+ * through the IOAPIC with NMI delivery to every CPU. */
+struct aurora_prof_sample {
+    uint64_t rip;
+    uint64_t load_bias; /* user samples: the program's load bias (0 without PIE) */
+    uint32_t pid;       /* 0 = kernel task */
+    uint8_t cpu, user, idle, pad;
+    char comm[16];      /* process name, "" for kernel tasks */
+};
+#define AURORA_PROF_START 1 /* arg = rate in Hz (0 = 1000); clears the buffers */
+#define AURORA_PROF_STOP 2
+#define AURORA_PROF_READ 3  /* arg = cpu; buf/len: samples (consumed) -> bytes */
+#define AURORA_PROF_STATS 4 /* buf = struct aurora_prof_stats */
+struct aurora_prof_stats {
+    uint32_t running, rate_hz;
+    uint32_t source;      /* 0 none, 1 HPET comparator -> IOAPIC NMI */
+    uint32_t pmu_version; /* CPUID 0xA EAX[7:0] (0 = no architectural PMU) */
+    uint32_t hpet_pin, pad;
+    uint64_t nmis[16], samples[16], lost[16];
 };
 
 /* User address space layout */

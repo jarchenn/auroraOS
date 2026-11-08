@@ -94,7 +94,10 @@ def esc(s):
 def render():
     abi = ABI.read_text()
     calls = parse_enum(abi)
-    dispatched = set(re.findall(r"\bcase (SYS_\w+):", DISPATCH.read_text()))
+    src = DISPATCH.read_text()
+    dispatched = set(re.findall(r"\bcase (SYS_\w+):", src))
+    # calls served before the BKL switch (1.8 SYS_TRACE_MARK): `if (nr == SYS_X)`
+    dispatched |= set(re.findall(r"\bif \(nr == (SYS_\w+)\)", src))
     names = {c["name"] for c in calls}
     missing = sorted(names - dispatched)
     unknown = sorted(dispatched - names)

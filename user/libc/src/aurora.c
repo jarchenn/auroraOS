@@ -104,3 +104,8 @@ void aurora_format_ipv4(uint32_t ip, char *buf, size_t cap)
 {
     snprintf(buf, cap, "%u.%u.%u.%u", ip & 0xff, (ip >> 8) & 0xff, (ip >> 16) & 0xff, ip >> 24);
 }
+
+/* 1.8 observability */
+long aurora_trace(int op, uint64_t arg, void *buf, size_t len) { return __ret(__sys4(SYS_TRACE, op, arg, buf, len)); }
+void aurora_trace_mark(uint64_t id, uint64_t arg) { __sys2(SYS_TRACE_MARK, id, arg); }
+long aurora_prof(int op, uint64_t arg, void *buf, size_t len) { return __ret(__sys4(SYS_PROF, op, arg, buf, len)); }

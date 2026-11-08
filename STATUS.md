@@ -25,6 +25,7 @@ the pinned OVMF. **All results are from QEMU; none from real hardware.**
 | Networking | `make network` | 9/9 at -smp 1 and 9/9 at -smp 4 |
 | SMP + ACPI | `make smp` | 8/8, run twice (boot at 1/2/4/8, per-CPU work, TLB, power button, 120 s stress) |
 | Hardware drivers in QEMU (0.8) | `make hardware` | 12/12 at -smp 1 and 12/12 at -smp 4 (emulated devices only) |
+| Observability (1.8, branch `roadmap-1.8`) | `make observability` | 6/6 at -smp 1 and 6/6 at -smp 4; the 1.8 regression run of every suite is in the 1.8 section |
 | SMP stress | `make stress` | (0.7 run, not repeated on 0.8) 1800 s at -smp 8: 552 fsstress runs, 62,983,200 bytes verified, 184 TCP transfers identical, 552 window open/close cycles, 0 panics, 0 lockdep reports |
 | POSIX userland | `make posix` | 10/10 at -smp 1 and 10/10 at -smp 4 (incl. the Lua 5.4.9 test suite) |
 | Soak | `make soak` | (0.7 run, not repeated on 0.8) 240 s at -smp 4, 1064 random actions, no panic or reset |
@@ -470,6 +471,68 @@ files identical, 351 bookkeeping files differ only by path, 0 differ);
 `repro_test.py --external-build-dir --version-tag +repro` PASS (same
 counts); `make release` (signed, `Good "aurora-release" signature`) and
 `tools/release_test.py` 8/8.
+
+## 1.8: Observability
+
+Branch `roadmap-1.8` (built on 0.8 in `integration`). Evidence is
+`make observability` (`tools/observability_test.py`) on QEMU 11.1.0 TCG,
+run at `-smp 1` and `-smp 4` on 2026-11-07: kernel and programs from
+commit a1344c8, the test script from 8bc5994 (the last code change; later
+commits are documentation). The host debugger is **LLDB 23.1.5**;
+GDB is not installed on the development host and **was not run**
+(D-1.8-5). Design: [docs/observability.md](docs/observability.md),
+D-1.8-1..9.
+
+| Item / acceptance criterion | Status | Evidence |
+|---|---|---|
+| Static tracepoints: scheduler, syscalls, IRQs, page faults, block I/O, network, compositor | implemented+tested | `trace-sched-smp4`: sched_switch/wake, sys_enter/exit, irq_enter/exit, page_fault, block_io and user_mark records in one trace; the display server marks frames (`AURORA_MARK_FRAME_*`). Network tracepoints exist (`net_rx`/`net_tx`) but no acceptance scenario enables them with traffic |
+| Per-CPU lock-free ring buffer | implemented+tested | CAS-reserved slots with publish sequence numbers, 16384 records per CPU (D-1.8-1) |
+| `trace record` / `trace view` | implemented+tested | `trace-sched-smp4`: guest `trace view` summary; records read back on the host from the scratch disk |
+| Trace record/view captures scheduler events at `-smp 4` | implemented+tested | `trace-sched-smp4` (always 4 CPUs): scheduler switches on every CPU (54/56/70/55 and 47/68/71/88 switches in the two final runs) |
+| Rings lose no records under a stated load, or losses are counted | implemented+tested | stated load: 4 threads x 20000 user tracepoints (yield every 64) plus sched/syscall/irq/fault/block tracepoints, reader every 2 ms: about 84000 records in 100-112 ms, **0 lost**, every mark exactly once. (In one -smp 4 run while other agents' QEMUs saturated the host, 7827 records were lost; the scenario now accepts losses only when every missing mark is covered by the lost counters.) `trace-overflow-counted`: 4 x 30000 tracepoints with the reader every 3 s: at -smp 1 16384 recorded + 103622 counted as lost; at -smp 4 65536 recorded + 54470 lost; recorded + lost covers every tracepoint, no duplicates |
+| Export a host-viewable format | implemented+tested | `tools/trace2chrome.py` -> Chrome Trace Event JSON (opens in chrome://tracing and ui.perfetto.dev); the test parses it and finds scheduler slices on 4 CPU tracks. Opening it in a viewer by eye was **not** done |
+| Tracepoint overhead when disabled is measured | implemented+tested | `tracepoint-overhead` (TSC method; the 1.0g baseline is not in `integration`): median **10.1 cycles per disabled tracepoint** at -smp 1 (11.2 at -smp 4; 10.5 and 10.7 in earlier runs) over an empty loop, 2,000,000 calls x 3; enabled: 433-599 cycles. TCG cycles at a 3.79 GHz TSC, not real-CPU numbers (D-1.8-7) |
+| Sampling profiler: performance counters + NMIs | implemented+tested, **NMI clock without counters** | No PMU on TCG (CPUID 0xA version 0) and `-accel whpx` unavailable on the host ("No accelerator found"), so samples come from HPET-driven NMIs (D-1.8-2); measured 775-837 NMIs/s per CPU for 1000 Hz requested, NMIs on every CPU, 0 lost. A PMU sampling path is **not implemented** |
+| Hot functions in kernel and user code, symbolized | implemented+tested | host-side symbols (`tools/aurora_prof.py`, D-1.8-3): user functions (`compositor_planted_hotspot`, `draw_shadow`, `memcpy`) and kernel functions (`memcpy`, `schedule`, `spin_lock`, `lapic_eoi`), 0 unsymbolized samples in the runs shown |
+| A profile of the compositor identifies its hottest function | implemented+tested | `profile-compositor`: with the planted function (test builds, D-1.8-8) the display server's hottest function is `compositor_planted_hotspot` (64 % of busy samples at -smp 1, 56 % at -smp 4); under the plain full-recompose workload the hottest are `memcpy` (kernel: the `/dev/display` PRESENT copy; or user), then `draw_shadow` |
+| GDB remote stub over serial | implemented+tested (with LLDB) | `gdb-stub-breakpoint-step`: COM2, `gdb=com2`; LLDB `gdb-remote` |
+| registers, memory | implemented+tested | `register read rip`, `p g_ncpus_online` and `memory read` through the stub; CPU 1's registers at -smp 4 |
+| breakpoints, single-step | implemented+tested | breakpoint on `gdbstub_test_target` hit, `thread step-inst` advanced RIP 0x...85 -> 0x...89 |
+| per-CPU threads | implemented+tested | `thread list` shows 1 / 4 threads at -smp 1 / -smp 4 |
+| Crash dumps to a reserved disk area | implemented+tested (NVMe) | `crash-dump-backtrace`: GPT partition type 6A5B3C2D-8E1F-4A7B-9C0D-43524153484B, header + ELF core (about 2.3 MB), CRC checked; next boot reports it and serves `/dev/crashdump`. AHCI, virtio-blk and USB disks cannot receive dumps (D-1.8-4) |
+| A forced panic's dump loads into the debugger with symbols and a correct backtrace | implemented+tested (LLDB, not GDB) | `bt`: `panic <- crashtest_level3(depth=3) <- crashtest_level2 <- crashtest_level1 <- kd_write <- dev8_write <- file_write <- syscall_dispatch`, arguments recovered, one thread per CPU, globals readable |
+
+### 1.8 regression run (all suites)
+
+Kernel and programs from a1344c8 for every suite; `observability` also on
+8bc5994 (test script only changed). The first -smp 4 pass ran while other
+agents' QEMU guests kept the host at 90-100 % CPU: `hardware` (8/12,
+keystroke and network timeouts), `smp` (4/8, timeouts) and `observability`
+(4/6: 7827 trace records lost, and a test bug that compared the planted
+function against the global rather than the display server's profile)
+failed; they were re-run on 8bc5994 with the same build and passed, as
+listed.
+
+| Suite | -smp 1 | -smp 4 |
+|---|---|---|
+| host (`make test`) | 14/14 suites | (host only) |
+| check | 27/27 | (image only) |
+| smoke | 5/5 | 5/5 |
+| interaction | 23/23 | 23/23 |
+| desktop | 10/10 | 10/10 |
+| storage | 5/5 | 5/5 |
+| network | 9/9 | 9/9 |
+| posix | 10/10 | 10/10 |
+| hardware | 12/12 | 12/12 (re-run) |
+| smp (own CPU counts) | 8/8 | 8/8 (re-run) |
+| observability | 6/6 (a1344c8 and 8bc5994) | 6/6 (8bc5994) |
+
+Not covered by tests: GDB itself (protocol-compatible target description,
+never run), `net_rx`/`net_tx` records under traffic, single-stepping a CPU
+other than the one that stopped (implemented, not exercised), panics from
+NMI/#DF context, dumps larger than the partition, the profiler on real
+hardware (HPET routing differs per chipset).
+
 
 ## Later items
 

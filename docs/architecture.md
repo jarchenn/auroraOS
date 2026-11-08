@@ -198,6 +198,7 @@ at 1 and 4 CPUs and fails on a panic or a lock-validator report. See
 | `kernel/fs/` | path rules, VFS, ramfs, initramfs parser, PFS, GPT, FAT32 writer, ESP install/upgrade (`espboot.c`) |
 | `kernel/drivers/` | serial, framebuffer, PS/2 + decoders, ACPI, LAPIC/IOAPIC, PIT, HPET, RTC, PCI (MSI/MSI-X), virtio, AHCI, NVMe, block layer, xHCI, USB HID and mass storage, e1000e, HDA, display and input devices |
 | `kernel/net/` | protocol parsing (portable), the IPv4 stack, TCP, netlog |
+| `kernel/core/` (1.8) | `trace.c` tracepoint rings, `prof.c` NMI profiler + NMI dispatch, `gdbstub.c` GDB remote stub on COM2, `crashdump.c` ELF core dumps and `/dev/kdebug`; see [observability.md](observability.md) |
 | `kernel/graphics/` | rect math, surfaces + primitives (shared with user space), diagnostic console |
 | `kernel/include/abi/` | the user/kernel ABI shared with `user/` |
 | `user/libc/` | Aurora's libc layer over newlib |

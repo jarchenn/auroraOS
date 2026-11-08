@@ -121,6 +121,40 @@ bool ioapic_route_gsi(uint32_t gsi, uint8_t vector, bool level, bool active_low)
     return false;
 }
 
+/* 1.8: a GSI delivered as an edge-triggered NMI to the boot CPU (the
+ * profiler forwards it to the others). masked = true disables it. */
+bool ioapic_route_gsi_nmi(uint32_t gsi, bool masked)
+{
+    if (!active)
+        return false;
+    for (int i = 0; i < nioapic; i++) {
+        struct ioapic *io = &ioapics[i];
+        if (gsi < io->gsi_base || gsi >= io->gsi_base + io->count)
+            continue;
+        uint32_t pin = gsi - io->gsi_base;
+        uint32_t lo = (4u << 8) | (masked ? LVT_MASKED : 0); /* NMI delivery, edge, active high */
+        uint64_t f = irq_save();
+        ioapic_write(io, 0x10 + 2 * pin, LVT_MASKED);
+        ioapic_write(io, 0x10 + 2 * pin + 1, bsp_apic_id << 24);
+        ioapic_write(io, 0x10 + 2 * pin, lo);
+        irq_restore(f);
+        return true;
+    }
+    return false;
+}
+
+/* 1.8: NMI to every other CPU from any context. Only ICR_LO is written
+ * (the shorthand ignores the destination), so an interrupted send_icr()
+ * on this CPU keeps its ICR_HI. */
+void lapic_broadcast_nmi(void)
+{
+    for (int i = 0; i < 1000000 && (lapic_read(LAPIC_ICR_LO) & ICR_PENDING); i++)
+        cpu_pause();
+    lapic_write(LAPIC_ICR_LO, (4u << 8) | (1u << 14) | (3u << 18));
+    for (int i = 0; i < 1000000 && (lapic_read(LAPIC_ICR_LO) & ICR_PENDING); i++)
+        cpu_pause();
+}
+
 uint32_t apic_bsp_id(void) { return bsp_apic_id; }
 
 bool apic_init(void)

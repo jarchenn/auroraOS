@@ -7,6 +7,7 @@
 #include "core/log.h"
 #include "fs/pfs.h"
 #include "lib.h"
+#include "core/trace.h"
 
 #define VIRTIO_BLK_T_IN 0
 #define VIRTIO_BLK_T_OUT 1
@@ -109,6 +110,7 @@ int vblk_read(uint64_t sector, uint32_t count, void *buf)
 {
     if (!present || count == 0 || count > MAX_SECTORS || sector + count > sectors)
         return -1;
+    TRACE(AURORA_TRC_BLOCK, AURORA_TR_BLOCK_IO, sector, count);
     int r = do_request(VIRTIO_BLK_T_IN, sector, count, false);
     if (r == 0)
         memcpy(buf, dma + 4096, count * 512u);
@@ -120,6 +122,7 @@ int vblk_write(uint64_t sector, uint32_t count, const void *buf)
     if (!present || vblk_readonly() || count == 0 || count > MAX_SECTORS || sector + count > sectors)
         return -1;
     memcpy(dma + 4096, buf, count * 512u);
+    TRACE(AURORA_TRC_BLOCK, AURORA_TR_BLOCK_IO, sector, count | (1ull << 63));
     return do_request(VIRTIO_BLK_T_OUT, sector, count, true);
 }
 
