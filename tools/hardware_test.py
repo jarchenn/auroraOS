@@ -435,8 +435,15 @@ def check_stream(runs, ref, what):
     Returns (exact frames, QEMU blocks needed, guest silences needed)."""
     check(runs, f"{what}: the test sound is not in QEMU's capture")
     blocks = silences = 0
-    if runs[0][1]:  # a drop took the start (and some of the silence before it)
-        blocks += -(-runs[0][1] // QEMU_HDA_BLOCK)
+    # Silence at the start or end of ref cannot be told apart from the
+    # capture's own silence around the sound, so only the sounding part
+    # counts as missing there (audio-mix: the mixed stream begins with
+    # 4097 silent frames; a run anchored at ref 4082 is not two dropped
+    # blocks).
+    first = next((j for j, f in enumerate(ref) if f != (0, 0)), len(ref))
+    last = next((j + 1 for j in range(len(ref) - 1, -1, -1) if ref[j] != (0, 0)), 0)
+    if runs[0][1] > first:  # a drop took the start (and some of the silence before it)
+        blocks += -(-(runs[0][1] - first) // QEMU_HDA_BLOCK)
     for (ia, ja, na), (ib, jb, nb) in zip(runs, runs[1:]):
         missing, inserted = jb - (ja + na), ib - (ia + na)
         k = -(-missing // QEMU_HDA_BLOCK)
@@ -444,8 +451,8 @@ def check_stream(runs, ref, what):
         if inserted or missing != k * QEMU_HDA_BLOCK:
             silences += 1
     end = runs[-1][1] + runs[-1][2]
-    if end < len(ref):
-        blocks += -(-(len(ref) - end) // QEMU_HDA_BLOCK)
+    if end < last:
+        blocks += -(-(last - end) // QEMU_HDA_BLOCK)
     return sum(r[2] for r in runs), blocks, silences
 
 
