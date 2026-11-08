@@ -37,6 +37,27 @@ int aurora_snapshot(int op, const char *name, const void *arg, unsigned len)
 int aurora_quota_get(unsigned uid, struct aurora_quota *out) { return (int)__ret(__sys3(SYS_QUOTA, AURORA_QUOTA_GET, uid, out)); }
 int aurora_quota_set(unsigned uid, uint64_t limit) { return (int)__ret(__sys3(SYS_QUOTA, AURORA_QUOTA_SET, uid, limit)); }
 
+/* 1.3 */
+int aurora_auth(int op, const char *user, const char *password, struct aurora_account *out)
+{
+    return (int)__ret(__sys4(SYS_AUTH, op, user, password, out));
+}
+int aurora_account_list(struct aurora_account *out, unsigned max) { return (int)__ret(__sys4(SYS_ACCOUNT, AURORA_ACCT_LIST, 0, out, max)); }
+int aurora_account_add(const struct aurora_account_req *req) { return (int)__ret(__sys4(SYS_ACCOUNT, AURORA_ACCT_ADD, req, 0, 0)); }
+int aurora_account_passwd(const struct aurora_account_req *req) { return (int)__ret(__sys4(SYS_ACCOUNT, AURORA_ACCT_PASSWD, req, 0, 0)); }
+int aurora_account_delete(const char *name) { return (int)__ret(__sys4(SYS_ACCOUNT, AURORA_ACCT_DELETE, name, 0, 0)); }
+int aurora_account_policy(void) { return (int)__ret(__sys4(SYS_ACCOUNT, AURORA_ACCT_POLICY, 0, 0, 0)); }
+int aurora_sandbox_apply(const struct aurora_sandbox *sb) { return (int)__ret(__sys2(SYS_SANDBOX, AURORA_SB_APPLY, sb)); }
+int aurora_sandbox_get(struct aurora_sandbox *sb) { return (int)__ret(__sys2(SYS_SANDBOX, AURORA_SB_GET, sb)); }
+int aurora_audit(const char *text)
+{
+    size_t n = 0;
+    while (text[n])
+        n++;
+    return (int)__ret(__sys3(SYS_AUDIT, AURORA_AUDIT_APPEND, text, n));
+}
+int aurora_audit_stats(struct aurora_audit_stats *out) { return (int)__ret(__sys3(SYS_AUDIT, AURORA_AUDIT_STATS, out, 0)); }
+
 int aurora_shm_create(size_t size, int flags) { return (int)__ret(__sys2(SYS_SHM_CREATE, size, flags)); }
 int aurora_socketpair(int fds[2], int flags) { return (int)__ret(__sys2(SYS_SOCKETPAIR, fds, flags)); }
 int aurora_local_listen(const char *name, int backlog, int flags)

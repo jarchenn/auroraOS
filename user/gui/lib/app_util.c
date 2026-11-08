@@ -4,6 +4,8 @@
 #include "lib.h"
 #include <aurora.h>
 #include <string.h>
+#include <stdio.h>
+#include <stdlib.h>
 
 const char *app_firmware_name(void)
 {
@@ -16,6 +18,19 @@ const char *app_firmware_name(void)
     case 3: return "UEFI (32-bit)";
     default: return "unknown";
     }
+}
+
+const char *app_home(void)
+{
+    const char *h = getenv("HOME");
+    return h && h[0] == '/' && strlen(h) < 64 ? h : "/home";
+}
+
+const char *app_notes_dir(void)
+{
+    static char dir[80];
+    snprintf(dir, sizeof dir, "%s/notes", strcmp(app_home(), "/") ? app_home() : "");
+    return dir;
 }
 
 const char *app_storage_note(void)

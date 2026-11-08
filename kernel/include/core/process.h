@@ -74,6 +74,7 @@ struct process {
     uint64_t dead_ticks;  /* CPU ticks of threads that already exited */
     uint64_t alarm_ms;    /* SIGALRM deadline, 0 = none */
     uint64_t user_pages_peak;
+    struct sandbox *sb;   /* 1.3: grants (core/users.h); NULL = not sandboxed */
 };
 
 /* Creation. argv/envp are NULL-terminated kernel arrays. A process with a

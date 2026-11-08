@@ -1,5 +1,6 @@
 /* Open and save dialogs (0.7f), as sheets built from toolkit widgets. */
 #include "gui/tk.h"
+#include "apps/app_util.h"
 #include "fs/vfs.h"
 #include "lib.h"
 #include <stdio.h>
@@ -409,7 +410,7 @@ void file_dialog(struct window *w, int mode, const char *dir, const char *name, 
     d->ctx = ctx;
     d->win = w;
     struct vfs_stat st;
-    str_copy(d->dir, dir && vfs_stat(dir, &st) == VFS_OK && st.type == VFS_DIR ? dir : "/home", sizeof d->dir);
+    str_copy(d->dir, dir && vfs_stat(dir, &st) == VFS_OK && st.type == VFS_DIR ? dir : app_home(), sizeof d->dir);
     layout(d);
     load(d);
     if (d->name) {

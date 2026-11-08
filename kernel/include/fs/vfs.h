@@ -43,6 +43,8 @@ enum vfs_err {
     VFS_EXDEV = -17,
     VFS_EDQUOT = -18,  /* 1.7: the owner's quota on /home is reached */
     VFS_ENOTSUP = -19, /* 1.7: not available here (e.g. snapshots without a data disk) */
+    VFS_EACCES = -20,  /* 1.3: permission denied (user-space messages; the kernel uses AE_ACCES) */
+    VFS_EPERM = -21,   /* 1.3: operation not permitted */
 };
 
 #define VFS_O_READ 1u

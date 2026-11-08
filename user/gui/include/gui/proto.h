@@ -46,6 +46,7 @@ enum msg_type {
     C_SET_REPEAT,    /* struct m_repeat */
     C_GET_SETTINGS,
     C_POWER,         /* struct m_op (op = 1 restart, 2 power off) */
+    C_LOGIN,         /* 1.3: struct m_login (the login screen; refused while a session runs) */
 
     /* server -> app */
     S_WELCOME = 64,  /* struct m_welcome */
@@ -62,6 +63,7 @@ enum msg_type {
     S_SETTINGS,      /* struct m_settings (reply to C_GET_SETTINGS, and on change) */
     S_ERROR,         /* struct m_name: what was refused */
     S_OPEN,          /* struct m_launch: a launch for a single-instance app that is running */
+    S_LOGIN_RESULT,  /* 1.3: struct m_login_result (reply to C_LOGIN) */
 };
 
 struct msg_hdr {
@@ -181,6 +183,20 @@ struct m_settings {
     uint8_t reserved[3];
 };
 
+/* 1.3: the login screen asks the server (root) to check a password with
+ * the kernel (SYS_AUTH login) and start the session; with `create` the
+ * first account is made first (only when no account can log in yet). */
+struct m_login {
+    char user[32];
+    char password[128];
+    uint32_t create;
+    uint32_t reserved;
+};
+struct m_login_result {
+    int32_t ok;
+    int32_t err;           /* errno: EACCES wrong password, EAGAIN rate limited */
+    char message[96];
+};
 /* Helpers (common/proto.c). send: -1 on error (peer gone). */
 int proto_send(int fd, uint16_t type, uint32_t win, const void *payload, size_t len, const int *fds, unsigned nfds);
 /* Receives one message into buf (>= PROTO_MAX_MSG); returns its length

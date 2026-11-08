@@ -3,6 +3,7 @@
  * tree and futexes. Signals live in core/signal.c. Everything runs under
  * the BKL. */
 #include "core/process.h"
+#include "core/users.h"
 #include "core/file.h"
 #include "core/pty.h"
 #include "core/sched.h"
@@ -323,6 +324,12 @@ static int load_image(const char *path, const struct argblock *a, const struct p
         return VFS_EISDIR;
     if (!exec_permitted(cred, &st))
         return AE_ACCES;
+    if (cred) {
+        /* 1.3: search permission on the directories, and the sandbox. */
+        r = users_check_exec(cred, path);
+        if (r)
+            return r;
+    }
     if (st.size > PROC_MAX_IMAGE)
         return AE_NOEXEC;
     uint8_t *file = kmalloc(st.size ? st.size : 1);
@@ -612,6 +619,7 @@ static int create_process(const char *path, const struct argblock *a, struct pro
         slot_release(p);
         return AE_PROCLIM;
     }
+    users_inherit(p, parent); /* 1.3: the sandbox follows */
     if (sa && (sa->flags & AURORA_SPAWN_SETSIGMASK))
         t->sigmask = sa->sigmask & ~((1ull << (AURORA_SIGKILL - 1)) | (1ull << (AURORA_SIGSTOP - 1)));
     else if (parent)
@@ -710,6 +718,7 @@ long proc_fork(struct process *p, const struct interrupt_frame *f)
         slot_release(c);
         return AE_PROCLIM;
     }
+    users_inherit(c, p); /* 1.3: the sandbox follows */
     fpu_save(t->fpu); /* the parent's live FPU/SSE registers */
     t->fs_base = self->fs_base;
     t->sigmask = self->sigmask;
@@ -824,6 +833,7 @@ static void teardown(struct process *p)
 {
     struct task *t = sched_current();
     close_all(p);
+    users_release(p);
     write_cr3(vmm_kernel_space());
     t->proc = NULL; /* from here on the task is a kernel task */
     mm_destroy(&p->mm);

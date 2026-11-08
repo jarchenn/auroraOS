@@ -251,6 +251,8 @@ const char *vfs_strerror(int err)
     case VFS_EXDEV: return "cannot move between file systems";
     case VFS_EDQUOT: return "disk quota exceeded";
     case VFS_ENOTSUP: return "not supported here";
+    case VFS_EACCES: return "permission denied";
+    case VFS_EPERM: return "operation not permitted";
     default: return "unknown error";
     }
 }

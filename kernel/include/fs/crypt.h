@@ -76,4 +76,13 @@ const char *crypt_strerror(int err);
 bool crypt_boot_pending(struct pfs_blockdev *raw, const char *name);
 void crypt_boot_unlock(void);
 
+/* 1.3 (core/sys_users.c) shares the Argon2 memory and the key-material
+ * pool: page-backed Argon2 memory of m_kib KiB (NULL when there is not
+ * enough; free with crypt_kdf_mem_free, which zeroes it), and random bytes
+ * for salts. */
+struct argon2_mem;
+void *crypt_kdf_mem_alloc(uint32_t m_kib, struct argon2_mem *am);
+void crypt_kdf_mem_free(void *handle);
+void crypt_random(uint8_t *out, size_t n);
+
 #endif

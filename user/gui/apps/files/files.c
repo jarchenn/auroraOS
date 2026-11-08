@@ -36,11 +36,11 @@ static struct {
     uint64_t msg_until;
 } F;
 
-static const struct {
+static struct {
     const char *label;
     const char *path;
 } places[] = {
-    { "Home", "/home" },
+    { "Home", "/home" }, /* 1.3: the session's home (set in main) */
     { "Notes", "/home/notes" },
     { "System", "/system" },
     { "Root", "/" },
@@ -315,7 +315,7 @@ static void mouse(struct window *w, const struct win_mouse *m)
         if (rect_contains(eject_rect(i), m->x, m->y)) {
             eject(i);
             if (!F.path[0])
-                navigate("/home");
+                navigate(app_home());
             else
                 reload();
             wm_invalidate(w);
@@ -362,7 +362,7 @@ static void tick(struct window *w, uint64_t now)
         /* a stick that went away takes the folder with it */
         struct vfs_stat st;
         if (str_starts_with(F.path, "/media/") && vfs_stat(F.path, &st) != VFS_OK)
-            navigate("/home");
+            navigate(app_home());
         wm_invalidate(w);
     }
     if (F.msg[0] && aurora_uptime_ms() >= F.msg_until) {
@@ -392,7 +392,9 @@ static struct window *files_open(const char *path)
             return NULL;
         F.win_id = w->id;
         F.hover_row = -1;
-        navigate(path ? path : "/home");
+        places[0].path = app_home();
+        places[1].path = app_notes_dir();
+        navigate(path ? path : app_home());
     } else if (path) {
         navigate(path);
     }

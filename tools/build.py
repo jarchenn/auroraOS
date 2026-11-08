@@ -92,6 +92,9 @@ HOST_TEST_SOURCES = [
     "kernel/fs/ext2.c",
     "kernel/fs/mediafs.c",
     "kernel/fs/media.c",
+    "kernel/core/accounts.c",  # 1.3
+    "kernel/core/sandbox.c",
+    "kernel/core/audit.c",
 ]
 
 
@@ -259,7 +262,7 @@ USER_SHARED = {
 # AURORA_HOST mode against newlib) and the generated bitmap fonts.
 GUI_SHARED = ["kernel/graphics/rect.c", "kernel/graphics/surface.c", "kernel/lib/format.c", "kernel/fs/path.c",
               "kernel/lib/string.c"]
-GUI_APPS = ["terminal", "notes", "files", "settings", "welcome", "greeter"]  # greeter: 1.0f developer-guide example
+GUI_APPS = ["terminal", "notes", "files", "settings", "welcome", "greeter", "login"]  # greeter: 1.0f developer-guide example
 
 
 def build_gui(variant: str, cc, base_flags, udir: Path, force: bool) -> dict:

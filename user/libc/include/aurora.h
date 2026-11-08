@@ -39,6 +39,24 @@ int aurora_snapshot(int op, const char *name, const void *arg, unsigned len);
 int aurora_quota_get(unsigned uid, struct aurora_quota *out);
 int aurora_quota_set(unsigned uid, uint64_t limit);
 
+/* 1.3 accounts, elevation, sandboxing, audit (aurora_abi.h, docs/security.md). */
+int aurora_auth(int op, const char *user, const char *password, struct aurora_account *out);
+int aurora_account_list(struct aurora_account *out, unsigned max); /* -> total count */
+int aurora_account_add(const struct aurora_account_req *req);       /* root -> uid */
+int aurora_account_passwd(const struct aurora_account_req *req);
+int aurora_account_delete(const char *name);
+int aurora_account_policy(void);                                    /* AURORA_POLICY_* */
+/* Looks an account up by name or uid (0 found, -1 with errno ENOENT). */
+int aurora_account_find(const char *name, uint32_t uid, struct aurora_account *out);
+int aurora_sandbox_apply(const struct aurora_sandbox *sb);
+int aurora_sandbox_get(struct aurora_sandbox *sb);
+int aurora_audit(const char *text);
+int aurora_audit_stats(struct aurora_audit_stats *out);
+/* Reads a password: from the controlling terminal with echo off, or from
+ * standard input when from_stdin (no prompt is shown then). Returns its
+ * length, or -1 (EOF, error, or longer than cap - 1). */
+int aurora_read_password(const char *prompt, char *buf, size_t cap, bool from_stdin);
+
 /* 0.7: shared memory and local message sockets (see aurora_abi.h). flags:
  * O_CLOEXEC / O_NONBLOCK for the new descriptors. */
 int aurora_shm_create(size_t size, int flags);

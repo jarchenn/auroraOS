@@ -30,6 +30,7 @@ struct tk_widget {
     bool has_sel;
     int32_t scroll_x;
     char placeholder[64];
+    bool secret;               /* 1.3: password field, drawn as bullets */
     /* list */
     tk_item_fn item;
     int count, selected, top;

@@ -78,6 +78,26 @@ static void mem_put(struct pagemem *m)
     m->pages = NULL;
 }
 
+void *crypt_kdf_mem_alloc(uint32_t m_kib, struct argon2_mem *am)
+{
+    struct pagemem *m = kzalloc(sizeof *m);
+    if (!m || !mem_get(m, m_kib)) {
+        kfree(m);
+        return NULL;
+    }
+    am->ctx = m;
+    am->block = page_block;
+    return m;
+}
+
+void crypt_kdf_mem_free(void *handle)
+{
+    if (!handle)
+        return;
+    mem_put(handle);
+    kfree(handle);
+}
+
 /* ---- key material ------------------------------------------------------------------ */
 
 static bool cpuid_bit(uint32_t leaf, int reg, int bit)
@@ -138,6 +158,8 @@ static void key_material(uint8_t *out, size_t n)
     secure_zero(blk, sizeof blk);
     TEST_EVENT("CRYPT_ENTROPY rdrand=%d", have_rdrand ? 1 : 0);
 }
+
+void crypt_random(uint8_t *out, size_t n) { key_material(out, n); }
 
 /* ---- the prompt -------------------------------------------------------------------- */
 

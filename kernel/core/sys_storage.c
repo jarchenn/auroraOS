@@ -2,6 +2,7 @@
  * 200-202, see abi/aurora_abi.h and docs/filesystem.md). */
 #include "core/process.h"
 #include "core/log.h"
+#include "core/users.h"
 #include "drivers/blkdev.h"
 #include "fs/media.h"
 #include "fs/vfs.h"
@@ -114,6 +115,12 @@ long sys_snapshot(struct process *p, uint64_t op, uint64_t uname, uint64_t arg, 
         int q = copy_string_from_user(p, arg, path, sizeof path);
         if (q < 0)
             return q;
+        /* 1.3: the account file and the audit log are the kernel's alone. */
+        char full[VFS_PATH_MAX + 1];
+        k_snprintf(full, sizeof full, "/home/%s", path[0] == '/' ? path + 1 : path);
+        char norm[VFS_PATH_MAX + 1];
+        if (vfs_normalize("/", full, norm, sizeof norm) != VFS_OK || audit_protected(norm))
+            return AE_PERM;
         r = vfs_snapshot_restore(name, path);
         TEST_EVENT("SNAPSHOT op=restore name=%s path=%s r=%d", name, path, r);
         return r;

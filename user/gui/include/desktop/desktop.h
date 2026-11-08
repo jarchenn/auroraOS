@@ -110,6 +110,9 @@ void ui_set_keymap(const char *name);
 void ui_set_repeat(uint32_t delay_ms, uint32_t rate_hz);
 void ui_power(int how);
 typedef void (*ui_settings_fn)(const struct m_settings *s);
+/* 1.3: the login screen (apps/login). fn gets the server's answer. */
+typedef void (*ui_login_fn)(const struct m_login_result *r);
+void ui_login(const char *user, const char *password, bool create, ui_login_fn fn);
 void ui_on_settings(ui_settings_fn fn); /* also requests the current values */
 
 /* Single-instance apps: called when the app is launched again (arg may be

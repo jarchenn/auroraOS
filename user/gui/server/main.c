@@ -67,7 +67,7 @@ struct menu_item {
     int action;
 };
 enum { ACT_NONE = 0, ACT_ABOUT, ACT_SETTINGS, ACT_THEME, ACT_REBOOT, ACT_MINIMIZE, ACT_CLOSE, ACT_CYCLE, ACT_WELCOME,
-       ACT_POWEROFF };
+       ACT_POWEROFF, ACT_LOGOUT };
 
 static struct menu_item aurora_items[] = {
     { "About Aurora", "", ACT_ABOUT },
@@ -75,6 +75,7 @@ static struct menu_item aurora_items[] = {
     { "Welcome Guide", "", ACT_WELCOME },
     { "Dark Appearance", "", ACT_THEME },
     { NULL, NULL, ACT_NONE },
+    { "Log Out", "", ACT_LOGOUT },
     { "Restart", "", ACT_REBOOT },
     { "Shut Down", "", ACT_POWEROFF },
 };
@@ -150,11 +151,17 @@ static void report_mem(const char *why)
                    (unsigned long long)k.heap_allocs, (unsigned long long)k.heap_mapped);
 }
 
+static void show_login(void);
+static bool session_active(void);
+
 static void drop_client(struct client *c)
 {
     wm_destroy_client(c);
     close(c->fd);
     TEST_EVENT("CLIENT_GONE app=%s pid=%d", c->name[0] ? c->name : "?", c->pid);
+    /* 1.3: without a session the login screen must stay up. */
+    if (!session_active() && !strcmp(c->name, "Login"))
+        show_login();
     memset(c, 0, sizeof *c);
     c->fd = -1;
     report_mem("close");
@@ -392,7 +399,8 @@ static void compose(struct surface *s, struct rect clip)
         wm_paint(s, w, w == focused);
     }
     paint_menubar(s);
-    paint_dock(s);
+    if (session_active())
+        paint_dock(s); /* 1.3: no dock on the login screen */
     if (resize_id) {
         draw_blend(s, resize_ghost, g_theme->accent, 28);
         draw_frame(s, resize_ghost, g_theme->accent);
@@ -415,10 +423,48 @@ static bool program_name_ok(const char *p)
 
 static uint64_t launching[APP_COUNT]; /* spawn time, until the app connects */
 
+/* 1.3: the session. The server stays root (it owns the display and input
+ * devices); apps run as the logged-in user (through /system/bin/runas).
+ * Until someone logs in only the login screen (as uid 65534) runs. */
+static struct {
+    bool active;
+    uint32_t uid, gid;
+    char name[32], home[64];
+} session;
+static void launch_app(int app, const char *arg);
+
+static int spawn_as(uint32_t uid, uint32_t gid, const char *home, const char *program, const char *arg, pid_t *pid)
+{
+    if (uid == 0) {
+        char path[64];
+        snprintf(path, sizeof path, "/system/bin/%s", program);
+        char *argv[3] = { (char *)program, arg && arg[0] ? (char *)arg : NULL, NULL };
+        return posix_spawn(pid, path, NULL, NULL, argv, environ);
+    }
+    char u[16], g[16];
+    snprintf(u, sizeof u, "%u", uid);
+    snprintf(g, sizeof g, "%u", gid);
+    char *argv[7] = { "runas", u, g, (char *)home, (char *)program, arg && arg[0] ? (char *)arg : NULL, NULL };
+    return posix_spawn(pid, "/system/bin/runas", NULL, NULL, argv, environ);
+}
+
+static bool session_active(void) { return session.active; }
+
+static void show_login(void)
+{
+    pid_t pid;
+    int r = spawn_as(65534, 65534, "/", "login", NULL, &pid);
+    TEST_EVENT("LAUNCH program=login arg= result=%d pid=%d", r, r == 0 ? (int)pid : -1);
+}
+
 static int launch(const char *program, const char *arg)
 {
     if (!program_name_ok(program))
         return -1;
+    if (!session.active) {
+        TEST_EVENT("LAUNCH program=%s arg=%s result=refused pid=-1 reason=no-session", program, arg ? arg : "");
+        return -1;
+    }
     /* Apps are single-instance: a running one gets the request instead. */
     int app = app_from_name(program);
     if (app != APP_OTHER) {
@@ -437,13 +483,104 @@ static int launch(const char *program, const char *arg)
             return 0; /* already starting */
         launching[app] = gui_now_ms();
     }
-    char path[64];
-    snprintf(path, sizeof path, "/system/bin/%s", program);
-    char *argv[3] = { (char *)program, arg && arg[0] ? (char *)arg : NULL, NULL };
     pid_t pid;
-    int r = posix_spawn(&pid, path, NULL, NULL, argv, environ);
+    int r = spawn_as(session.uid, session.gid, session.home, program, arg, &pid);
     TEST_EVENT("LAUNCH program=%s arg=%s result=%d pid=%d", program, arg ? arg : "", r, r == 0 ? (int)pid : -1);
     return r == 0 ? (int)pid : -1;
+}
+
+static void start_session(const struct aurora_account *a, const char *method)
+{
+    session.active = true;
+    session.uid = a->uid;
+    session.gid = a->gid;
+    str_copy(session.name, a->name, sizeof session.name);
+    str_copy(session.home, a->home[0] ? a->home : "/home", sizeof session.home);
+    setenv("HOME", session.home, 1);
+    setenv("USER", session.name, 1);
+    printf("display: session of %s (uid %u) started (%s)\n", session.name, session.uid, method);
+    fflush(stdout);
+    TEST_EVENT("SESSION user=%s uid=%u home=%s method=%s", session.name, session.uid, session.home, method);
+    compositor_damage_all(); /* the dock appears */
+    launch_app(APP_WELCOME, NULL);
+}
+
+static void end_session(void)
+{
+    if (!session.active)
+        return;
+    char note[96];
+    snprintf(note, sizeof note, "logout user=%s uid=%u", session.name, session.uid);
+    aurora_audit(note);
+    /* Every process of the session's user goes (a user session); a root
+     * session closes its apps. Pids reported by clients are only trusted
+     * when the kernel's process list shows them owned by the session. */
+    static struct aurora_procs procs;
+    if (aurora_proclist(&procs) == 0) {
+        for (uint32_t i = 0; i < procs.n; i++) {
+            int pid = procs.p[i].pid;
+            if (procs.p[i].state != 1 || procs.p[i].uid != session.uid || pid <= 1 || pid == (int)getpid())
+                continue;
+            bool client = false;
+            for (int k = 0; k < MAX_CLIENTS && !client; k++)
+                client = clients[k].alive && clients[k].pid == pid;
+            if (session.uid != 0 || client)
+                kill(pid, SIGKILL);
+        }
+    }
+    TEST_EVENT("SESSION_END user=%s uid=%u", session.name, session.uid);
+    memset(&session, 0, sizeof session);
+    compositor_damage_all();
+    setenv("HOME", "/home", 1);
+    setenv("USER", "root", 1);
+    show_login();
+}
+
+/* C_LOGIN from the login screen: create the first account if asked (only
+ * while no account can log in), then check the password with the kernel. */
+static void handle_login(struct client *c, struct m_login *m)
+{
+    struct m_login_result res;
+    memset(&res, 0, sizeof res);
+    m->user[sizeof m->user - 1] = 0;
+    m->password[sizeof m->password - 1] = 0;
+    if (session.active) {
+        res.err = EBUSY;
+        str_copy(res.message, "A session is already running.", sizeof res.message);
+    } else if (m->create) {
+        int pol = aurora_account_policy();
+        struct aurora_account_req req;
+        memset(&req, 0, sizeof req);
+        str_copy(req.name, m->user, sizeof req.name);
+        str_copy(req.password, m->password, sizeof req.password);
+        req.flags = AURORA_ACCT_ADMIN;
+        if (pol < 0 || (pol & AURORA_POLICY_HAVE_USERS)) {
+            res.err = EPERM;
+            str_copy(res.message, "An account exists already. Log in with it.", sizeof res.message);
+        } else if (aurora_account_add(&req) < 0) {
+            res.err = errno;
+            str_copy(res.message, errno == EINVAL ? "Use lower-case letters and digits for the name." : strerror(errno),
+                     sizeof res.message);
+        }
+        memset(&req, 0, sizeof req);
+    }
+    struct aurora_account a;
+    if (!res.err) {
+        if (aurora_auth(AURORA_AUTH_LOGIN, m->user, m->password, &a) == 0) {
+            res.ok = 1;
+        } else {
+            res.err = errno;
+            str_copy(res.message,
+                     errno == EAGAIN ? "Too many attempts. Wait a few seconds and try again."
+                                     : "The user name or password is wrong.",
+                     sizeof res.message);
+        }
+    }
+    memset(m->password, 0, sizeof m->password);
+    TEST_EVENT("LOGIN user=%s ok=%d err=%d", m->user, res.ok, res.err);
+    send_to(c, S_LOGIN_RESULT, 0, &res, sizeof res);
+    if (res.ok)
+        start_session(&a, m->create ? "first-account" : "password");
 }
 
 static void launch_app(int app, const char *arg)
@@ -474,6 +611,7 @@ static void run_action(int act)
     case ACT_THEME: set_theme(!g_theme->dark); break;
     case ACT_REBOOT: aurora_power(1); break;
     case ACT_POWEROFF: aurora_power(2); break;
+    case ACT_LOGOUT: end_session(); break;
     case ACT_MINIMIZE: if (f) wm_minimize(f); break;
     case ACT_CLOSE: if (f) wm_request_close(f); break;
     case ACT_CYCLE: wm_cycle(); break;
@@ -1076,6 +1214,14 @@ static void handle_message(struct client *c, uint8_t *buf, long n, int *fds, uns
         send_to(c, S_SETTINGS, 0, &s, sizeof s);
         break;
     }
+    case C_LOGIN: {
+        NEED(struct m_login);
+        struct m_login m;
+        memcpy(&m, p, sizeof m);
+        memset(p, 0, sizeof m);
+        handle_login(c, &m);
+        break;
+    }
     case C_POWER: {
         NEED(struct m_op);
         struct m_op m;
@@ -1204,7 +1350,17 @@ int main(int argc, char **argv)
     fflush(stdout);
     TEST_EVENT("DISPLAY_READY w=%d h=%d pid=%d", scr_w, scr_h, (int)getpid());
     report_mem("startup");
-    launch_app(APP_WELCOME, NULL);
+    int pol = aurora_account_policy();
+    if (pol >= 0 && (pol & AURORA_POLICY_AUTOLOGIN)) {
+        /* Test builds only (the kernel decides): a root session, as before 1.3. */
+        struct aurora_account root;
+        memset(&root, 0, sizeof root);
+        str_copy(root.name, "root", sizeof root.name);
+        str_copy(root.home, "/home", sizeof root.home);
+        start_session(&root, "autologin");
+    } else {
+        show_login();
+    }
 
     uint64_t last_frame = 0;
     struct rect old_app = mb_app_rect;

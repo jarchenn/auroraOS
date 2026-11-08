@@ -381,14 +381,14 @@ static void cmd_touch_mkdir(int argc, char **argv, bool dir)
 static void cmd_cd(int argc, char **argv)
 {
     char path[VFS_PATH_MAX + 1];
-    int r = resolve(argc > 1 ? argv[1] : "/home", path);
+    int r = resolve(argc > 1 ? argv[1] : app_home(), path);
     struct vfs_stat st;
     if (r == VFS_OK)
         r = vfs_stat(path, &st);
     if (r == VFS_OK && st.type != VFS_DIR)
         r = VFS_ENOTDIR;
     if (r) {
-        outf(C_ERROR, "cd: %s: %s", argc > 1 ? argv[1] : "/home", vfs_strerror(r));
+        outf(C_ERROR, "cd: %s: %s", argc > 1 ? argv[1] : app_home(), vfs_strerror(r));
         return;
     }
     str_copy(T.cwd, path, sizeof T.cwd);
@@ -786,7 +786,12 @@ static void run_program(int argc, char **argv, int first)
     av[n] = NULL;
     char pwd[VFS_PATH_MAX + 8];
     snprintf(pwd, sizeof pwd, "PWD=%s", T.cwd);
-    char *envp[] = { "PATH=/system/bin", "HOME=/home", "TERM=vt100", "USER=root", "SHELL=/system/bin/sh", pwd, NULL };
+    /* 1.3: the session's user and home (the display server sets them). */
+    char home[80], user[48];
+    snprintf(home, sizeof home, "HOME=%s", app_home());
+    const char *u = getenv("USER");
+    snprintf(user, sizeof user, "USER=%s", u && u[0] ? u : (getuid() == 0 ? "root" : "user"));
+    char *envp[] = { "PATH=/system/bin", home, "TERM=vt100", user, "SHELL=/system/bin/sh", pwd, NULL };
     struct aurora_spawn sa;
     memset(&sa, 0, sizeof sa);
     sa.flags = AURORA_SPAWN_SETSID | AURORA_SPAWN_SETSIGMASK | AURORA_SPAWN_SETSIGDEF |
@@ -1489,7 +1494,7 @@ static struct window *terminal_open(const char *arg)
         return NULL;
     T.win_id = w->id;
     if (!T.cwd[0])
-        str_copy(T.cwd, "/home", sizeof T.cwd);
+        str_copy(T.cwd, app_home(), sizeof T.cwd);
     chdir(T.cwd);
     T.hist_pos = -1;
     T.scroll = 0;
