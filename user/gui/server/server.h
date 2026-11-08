@@ -95,6 +95,11 @@ struct rect dock_rect(void);
 void send_to(struct client *c, uint16_t type, uint32_t win, const void *p, size_t n);
 void send_focus_change(struct window *old, struct window *now);
 
+/* btstatus.c (2.1): the menu-bar Bluetooth item */
+int btstatus_fd(void);
+bool btstatus_poll(uint64_t now, bool readable);
+const char *btstatus_text(void);
+
 /* keymap.c: scan codes to keys and text */
 struct key_out {
     struct key_event key;    /* key, ascii, mods, pressed */

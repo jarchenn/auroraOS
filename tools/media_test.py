@@ -153,7 +153,7 @@ def save_as(d, name):
 
 def settings_page(d, name):
     ctrl(d, "4", "Settings")
-    order = ["Appearance", "Display", "Keyboard", "Language", "Accessibility", "Shortcuts", "About"]
+    order = ["Appearance", "Display", "Keyboard", "Language", "Accessibility", "Shortcuts", "Bluetooth", "About"]
     text = d.g.serial()
     cur = re.findall(r"@@SETTINGS tab=(\w+)", text)[-1]
     steps = order.index(name) - order.index(cur)

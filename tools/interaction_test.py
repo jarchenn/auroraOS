@@ -407,7 +407,7 @@ def s_theme_switch(d):
     d.dock_click("Settings")
     d.wait_focus("Settings", since)
     s = d.window("Settings")
-    tab_x = (s["w"] - 7 * 84) // 2 + 42  # 1.6: seven 84 px tabs (0.7: five of 100 px), Appearance first
+    tab_x = (s["w"] - 8 * 84) // 2 + 42  # eight 84 px tabs (1.6 + 2.1's Bluetooth; 0.7: five of 100 px), Appearance first
     d.click(*d.content_point("Settings", tab_x, 25))
     since = d.g.mark()
     d.click(*d.content_point("Settings", 24 + 90, 96 + 60))

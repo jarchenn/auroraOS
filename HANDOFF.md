@@ -1,5 +1,60 @@
 # Handoff
 
+## 2.1 (Bluetooth: adapter and input devices) — branch `roadmap-2.1`, built on `roadmap-2.0d`
+
+A user-space Bluetooth stack for keyboards and mice: the kernel exposes the
+adapter's USB interface as `/dev/usbraw<N>` (`kernel/drivers/usb_raw.c`,
+D-2.1-1) and takes input back through `/dev/inputinject` (D-2.1-2); `btd`
+(`user/bt/btd.c`, supervised by init) runs the portable host stack in
+`user/bt/` (HCI, L2CAP incl. LE credit-based channels, ATT/GATT + HID over
+GATT, SMP with LE Secure Connections and legacy fallback, SDP, classic HID,
+MediaTek MT7921 firmware download), keeps bonds in a root-only system store
+(D-2.1-5), and serves `bt`, Settings > Bluetooth and the menu-bar item on
+the local socket "bt". Design: `docs/bluetooth.md`; decisions D-2.1-1..10;
+evidence and the suite matrix in the 2.1 section of `STATUS.md`. `make bt`
+runs the CI suite against the simulated adapter (`tools/btsim.py` over
+QEMU's usb-redir); `make test` gains host suites `btcrypto`, `bthost`,
+`btpair`; `make fuzz` gains `bthci`, `btl2cap`, `btatt`, `btsmp`, `btsdp`,
+`bthid`. `make deps` also fetches the pinned MediaTek firmware. No new
+system calls (340-359 stay free). Nothing has run on radio hardware; the
+manual procedure is in `docs/bluetooth.md`.
+
+**Merge notes for the integration branch:**
+
+- **1.3 accounts / per-user bonds:** input devices stay in the system
+  store `/home/.system/bluetooth/bonds` (root 0700/0600) so they work at the
+  login screen; implement `bt_store_user_home(uid)` in
+  `user/bt/bondstore.c` from the account database to enable
+  `BT_STORE_USER` (`<home>/.bluetooth/bonds`) for future per-user devices
+  (2.2 audio), and route by `bt_store_scope_for()`. If 1.3 moves system
+  state out of `/home` (e.g. a `/var`-like volume), change
+  `BT_SYSTEM_STORE_DIR` only. 1.3's sandbox: btd needs `/dev/usbraw*`,
+  `/dev/inputinject` (both root-only device nodes), the bond store and the
+  local socket "bt"; the `bt` command and Settings only need the socket.
+  `bt checkperm` uses `setuid(1000)`: adjust if 1.3 assigns uid 1000.
+  The login screen gets Bluetooth keyboards for free (they feed
+  `/dev/input` like USB HID).
+- **2.0c driver framework:** replace `/dev/usbraw<N>` with a device handle
+  for the claimed interface; btd's transport is the five callbacks in
+  `btd.c` (`pf_control`, `pf_bulk_out`, `pf_reset`, the record read loop),
+  and the record format (`struct aurora_usbraw_rec`) can stay. Move btd
+  from init's service table (`user/bin/init.c`, `services[]`) to the 2.0c
+  supervisor; btd is already restart-safe (it resets the controller and
+  reloads the bonds on start). The xHCI changes (control transfers report
+  the actual IN length via `usb_control_ex`; `ep->hold`; `usb_reset_device`)
+  are generic and stay.
+- **1.6 display / menu bar:** the item is `user/gui/server/btstatus.c`
+  (non-blocking subscription, refreshed on events); 1.6's menu bar should
+  call `btstatus_poll()`/`btstatus_text()` and place the text left of the
+  clock. Settings gained a sixth tab (tabs are 86 px now); the desktop
+  suite's golden `settings-appearance.png` was regenerated and its tab
+  click arithmetic updated (`tools/desktop_test.py`).
+- **1.5 net:** unaffected (no shared code). **1.4 power / S3:** the adapter
+  is a USB device; after resume btd sees the node change generation (or the
+  port reset) and re-initialises like after `kill-btd-recover`.
+- `kernel/drivers/hid_parse.c` now accepts report IDs up to 255 (D-2.1-10);
+  the USB HID driver gets that too.
+
 ## 2.0d (asynchronous I/O rings) — branch `roadmap-2.0d`, built on `roadmap-2.0a`
 
 A submission/completion ring pair shared between a process and the kernel
@@ -179,6 +234,7 @@ make storage2            # 1.7 sticks (FAT32/exFAT/ext2 interop, eject, hot-pull
 make users               # 1.3 login screen, home isolation, sandboxes, elevation, audit log
 make syscall-fuzz SECONDS=1800   # coverage-guided syscall fuzzer at -smp 4 (2.0d: also ring garbage)
 make aio                 # 2.0d asynchronous I/O rings (9 scenarios incl. benchmarks)
+make bt                  # 2.1 Bluetooth against the simulated adapter (14 scenarios)
 AURORA_TEST_NIC=e1000e make network   # any suite on the e1000e NIC model
 python tools/desktop_test.py --update-goldens   # regenerate tests/golden (inspect them!)
 python tools/aurora_cc.py prog.c -o prog   # cross-compile a program

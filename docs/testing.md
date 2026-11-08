@@ -441,6 +441,47 @@ The syscall fuzzer (`make syscall-fuzz`) also draws the 2.0d calls
 garbage SQEs and corrupted indexes under coverage feedback
 (`ring_rounds=` in its progress lines).
 
+## 13. Bluetooth (2.1): `make bt`
+
+QEMU has no Bluetooth controller, so `tools/bt_test.py` attaches a
+simulated one: `-device qemu-xhci -device usb-redir,chardev=...` with the
+chardev connected to `tools/btsim.py`, which speaks the usbredir protocol
+and emulates a USB Bluetooth adapter (CSR8510 A10 or MediaTek RZ608
+personality) with an LE HID keyboard (Secure Connections, passkey entry),
+an LE mouse (legacy Just Works) and a classic HID keyboard (SSP) behind it
+(design and decisions: [bluetooth.md](bluetooth.md), D-2.1-9). The
+simulator's pairing crypto is a separate pure-Python implementation
+(`tools/bt_crypto.py`) checked against the specification's sample data, and
+the simulator records any HCI command-credit or ACL-buffer violation by the
+host (every scenario that pairs or transfers checks there are none). PS/2
+is off (`-machine i8042=off`) and no USB keyboard is attached: every key
+reaches the guest over Bluetooth. **These are simulator results, not radio
+hardware.**
+
+| Scenario | What it checks |
+|---|---|
+| sim-crypto | the simulator's AES/CMAC/P-256/SMP functions against FIPS-197, RFC 4493 and the Core spec samples |
+| mt7921-firmware | RZ608 personality: chip id over vendor requests, the pinned firmware downloaded with WMT commands, every section byte-identical to the file (checked by the simulator), then HCI up (manufacturer 70) |
+| le-pair-and-type | `bt pair` (autorun) pairs the LE keyboard: the guest shows a passkey, "the user" types it on the device, LE Secure Connections authenticated; HOGP discovery; Enter, Ctrl+1 and `echo bt-keyboard-OK` typed over Bluetooth reach the Terminal |
+| menubar-battery | the menu bar shows `BT  Keyboard 87%` (read at connect), then 42% after a Battery Level notification |
+| mouse-legacy-pair | `bt pair "Aurora Sim Mouse"` typed in the Terminal: legacy Just Works; 12-bit X/Y with report IDs move the cursor; the wheel reaches `/dev/input` |
+| l2cap-credit-channel | `bt l2test`: an LE credit-based channel, three 300-byte SDUs segmented to the device's 64-byte MPS, echoed and verified, credits flowing both ways |
+| disconnect-reconnect | the keyboard disconnects (sleep), advertises again (wake); the background scan reconnects and re-encrypts; typing works |
+| settings-pair-classic | Settings > Bluetooth driven with the Bluetooth keyboard: Scan, select the classic keyboard, Pair; the passkey appears in Settings; SSP, SDP (with continuation states), HID channels; typing with the classic keyboard |
+| classic-reconnect | the classic keyboard pages the host, authenticates with the stored link key, opens its HID channels; typing works |
+| bond-permissions | `bt checkperm`: the bond file is root 0600 in a root 0700 directory; a child at uid 1000 can neither read it nor create a file there |
+| reboot-reconnect | QMP `system_reset`: btd loads 3 bonds from the PFS data disk and all three devices reconnect; typing in a new Terminal |
+| kill-btd-recover | `kill -9` of btd typed in the Terminal: no kernel failure, init restarts btd, all devices reconnect, typing works |
+| adapter-hang-recovery | the simulated controller stops answering commands: btd's 4 s command timeout, `AURORA_USBRAW_RESET` resets the port, the device re-enumerates, the stack re-initialises, the keyboard reconnects |
+| wrong-passkey | `bt forget` removes the bond (and its line in the file); re-pairing with a wrong passkey fails and is logged; the right passkey pairs again |
+
+Host suites (part of `make test`): `btcrypto`, `bthost`, `btpair` (see
+bluetooth.md). Fuzz targets (part of `make fuzz`): `bthci`, `btl2cap`,
+`btatt`, `btsmp`, `btsdp`, `bthid` (`tools/fuzz/harness/fuzz_bt.c`; seeds
+written by `tools/fuzz/bt_seeds.py`). Results: `build/test-results/bt.json`,
+the guests' serial logs and the simulator logs under
+`build/test-results/bt*/`.
+
 ## Manual checks
 
 | Check | Procedure | Observed |
@@ -489,7 +530,7 @@ and `otfont` with libFuzzer (LLVM clang on Windows; otherwise 0.9's
 deterministic driver) and ASan/UBSan, from generated seeds; `ci` replays
 the seeds and any regression corpus in `tools/fuzz/corpus/`.
 Linux/Docker builds (not executed), real hardware (0.8: every driver ran
-only on QEMU models), an actual overflow of an IST stack (its guard page is
+only on QEMU models; 2.1: Bluetooth only against the simulator), an actual overflow of an IST stack (its guard page is
 checked structurally and by a probing read; a task-stack overflow into its
 guard page is a 0.9 self-test), and the right mouse button (not used by any
 app).

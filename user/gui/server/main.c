@@ -61,7 +61,7 @@ enum { MENU_NONE = 0, MENU_AURORA, MENU_APP };
 static int menu_open;
 static int menu_hover = -1;
 static struct rect menu_rect;
-static struct rect mb_aurora_rect, mb_app_rect, mb_clock_rect, mb_power_rect;
+static struct rect mb_aurora_rect, mb_app_rect, mb_clock_rect, mb_power_rect, mb_bt_rect;
 /* 1.4: power status shown in the menu bar (only on machines with a battery
  * or an AC adapter), refreshed on /dev/power events. */
 static int power_fd = -1;
@@ -348,6 +348,10 @@ static void layout_menubar(void)
     mb_clock_rect = rect_make(desktop_primary().w - cw - 4, 0, cw + 4, MENUBAR_H);
     int32_t pw = (pstat_valid && (pstat.have_battery || pstat.have_ac)) ? text_width(FONT_UI, "AC 100%") + 34 : 0;
     mb_power_rect = rect_make(mb_clock_rect.x - pw, 0, pw, MENUBAR_H);
+    /* 2.1: the Bluetooth item, left of the power indicator */
+    const char *bt = btstatus_text();
+    int32_t btw = bt[0] ? text_width(FONT_UI, bt) + 16 : 0;
+    mb_bt_rect = rect_make(mb_power_rect.x - btw, 0, btw, MENUBAR_H);
 }
 
 static void paint_menubar(struct surface *s)
@@ -372,7 +376,7 @@ static void paint_menubar(struct surface *s)
     /* 1.6: input method indicator, left of the clock (and of 1.4's power indicator). */
     const char *badge = ime_badge();
     int32_t bw = MAX(text_width(FONT_UI_BOLD, badge) + 10, 22);
-    struct rect br = rect_make(mb_power_rect.x - bw - 6, 4, bw, MENUBAR_H - 8);
+    struct rect br = rect_make(mb_bt_rect.x - bw - 6, 4, bw, MENUBAR_H - 8); /* left of 2.1's Bluetooth item */
     draw_round_rect(s, br, 4, ime_on() ? t->accent : t->menubar_text, ime_on() ? 255 : 40, 0xF);
     text_draw(s, FONT_UI_BOLD, br.x + (bw - text_width(FONT_UI_BOLD, badge)) / 2, ty, badge,
               ime_on() ? t->accent_text : t->menubar_text);
@@ -393,6 +397,9 @@ static void paint_menubar(struct surface *s)
             snprintf(lbl, sizeof lbl, "%s", pstat.ac_online ? "AC" : "-");
         text_draw(s, FONT_UI, bx + 26, ty, lbl, t->menubar_text);
     }
+    /* 2.1: Bluetooth status, left of the power indicator */
+    if (btstatus_text()[0])
+        text_draw(s, FONT_UI, mb_bt_rect.x + 8, ty, btstatus_text(), t->menubar_text);
 }
 
 static void power_refresh(void)
@@ -1882,8 +1889,8 @@ int main(int argc, char **argv)
     struct rect old_app = mb_app_rect;
     perf_init();
     for (;;) {
-        struct pollfd pfd[3 + MAX_CLIENTS];
-        struct client *who[3 + MAX_CLIENTS];
+        struct pollfd pfd[4 + MAX_CLIENTS]; /* listen, input, power, clients, 2.1's btd */
+        struct client *who[4 + MAX_CLIENTS];
         int n = 0;
         pfd[n].fd = listen_fd;
         pfd[n].events = POLLIN;
@@ -1900,6 +1907,13 @@ int main(int argc, char **argv)
                 pfd[n].events = POLLIN;
                 who[n++] = &clients[i];
             }
+        int bt_slot = -1;
+        if (btstatus_fd() >= 0) {
+            bt_slot = n;
+            pfd[n].fd = btstatus_fd();
+            pfd[n].events = POLLIN;
+            who[n++] = NULL;
+        }
         uint64_t now = gui_now_ms();
         int timeout = (int)(1000 - now % 1000);
         if (compositor_pending() || perf_busy())
@@ -1918,8 +1932,9 @@ int main(int argc, char **argv)
         if (pfd[2].revents && power_fd >= 0)
             power_events();
         for (int i = 3; i < n; i++)
-            if (pfd[i].revents && who[i]->alive)
+            if (i != bt_slot && pfd[i].revents && who[i]->alive)
                 read_client(who[i]);
+        bool bt_changed = bt_slot >= 0 && pfd[bt_slot].revents && btstatus_poll(gui_now_ms(), true);
         for (int i = 0; i < MAX_CLIENTS; i++)
             if (!clients[i].alive && clients[i].fd >= 0)
                 drop_client(&clients[i]);
@@ -1936,6 +1951,12 @@ int main(int argc, char **argv)
                 TEST_EVENT("PROF_MODE %d", mode);
             prof_mode = mode;
 #endif
+            bt_changed |= btstatus_poll(now, false);
+        }
+        if (bt_changed) { /* the item's width changes: redraw the right side */
+            struct rect old = mb_bt_rect;
+            layout_menubar();
+            compositor_damage(rect_make(MIN(old.x, mb_bt_rect.x), 0, scr_w - MIN(old.x, mb_bt_rect.x), MENUBAR_H));
         }
 #ifdef AURORA_TEST
         if (prof_mode) {

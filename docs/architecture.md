@@ -80,6 +80,7 @@ runs every 0.8 driver under those protections.
         HDA (/dev/audio), xHCI (usb task: HID, hubs, mass storage)
         init (pid 1) ─► AURORA_BOOT_OK ─► power_main (task 0: restart/power-off)
         init ─► /system/bin/display (restarted if it exits) ─► welcome, apps
+        init ─► /system/bin/btd (2.1, restarted if it exits) ─► /dev/usbraw0, /dev/inputinject
 ```
 
 Two boot media exist. The **live image** (`build/aurora.img`) is an MBR
@@ -225,6 +226,8 @@ at 1 and 4 CPUs and fails on a panic or a lock-validator report. See
 | `kernel/core/` (2.0d) | asynchronous I/O rings: `aio.c` (ring descriptor, operations, waiting), `aio_ring.c` (portable SQ/CQ logic), `sysio` helpers in `syscall.c` shared by the system calls and the ring; see [async-io.md](async-io.md) |
 | `kernel/arch/x86_64/uaccess.S` (0.9) | the only code that runs `stac`/`clac`: every kernel access to user memory (`copy_to_user`, `copy_from_user`, string copies) goes through it; `make check` enforces it |
 | `kernel/core/` (0.9) | hardening status and self-tests, CSPRNG, clocks, rlimits/OOM killer, kcov, UBSan runtime; `fs/wlog.c` is the test-build block write log |
+| `kernel/drivers/usb_raw.c` (2.1) | the USB raw interface node `/dev/usbraw<N>` (Bluetooth HCI transport for user space) and, in `input_dev.c`, `/dev/inputinject`; see [bluetooth.md](bluetooth.md) |
+| `user/bt/` (2.1) | the Bluetooth host stack: portable protocol library (HCI, L2CAP, ATT/GATT, SMP, SDP, HID) + `btd`, the service; see [bluetooth.md](bluetooth.md) |
 
 Modules marked portable (decoders, event queues, rect math, VFS, initramfs,
 cmdline, textbuf, heap core, pmm core, formatter, ELF validator,

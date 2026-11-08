@@ -9,6 +9,7 @@
 #include "drivers/hwinfo.h"
 #include "drivers/hda.h"
 #include "drivers/usb.h"
+#include "drivers/input_dev.h"
 #include "core/devnode.h"
 #include "core/boot.h"
 #include "core/log.h"
@@ -155,6 +156,8 @@ void hw_init_late(void)
 {
     dev8_register("/dev/hwinfo", &hwinfo_ops, NULL, 0);
     hda_init();
+    input_inject_init(); /* 2.1: /dev/inputinject (Bluetooth HID) */
+    usb_raw_init(); /* 2.1a: /dev/usbraw<N> before the USB devices bind */
     xhci_init();
 #ifdef AURORA_TEST
     uint64_t pit, hp, tsc;

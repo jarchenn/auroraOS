@@ -389,7 +389,7 @@ def s_relayout(d):
     d.wait_focus("Settings", since)
     w = window(d, "Settings")
     # Settings > Display, first mode (800x600), Apply.
-    tab_x = w["x"] + (w["w"] - 7 * 84) // 2 + 1 * 84 + 42  # 1.6: seven 84-px tabs (was five of 100 px)
+    tab_x = w["x"] + (w["w"] - 8 * 84) // 2 + 1 * 84 + 42  # eight 84-px tabs (1.6: seven; 2.1: Bluetooth)
     since = d.g.mark()
     d.click(tab_x, w["y"] + TITLE_H + 25)
     d.g.wait_for(r"@@SETTINGS tab=Display", timeout=10, since=since)

@@ -19,5 +19,7 @@ void input_usb_event(const struct aurora_input_event *e);
 /* 1.7: takes one queued USB record (the boot passphrase prompt, before
  * the display server owns /dev/input). */
 bool input_usb_take(struct aurora_input_event *e);
+/* 2.1: registers /dev/inputinject (user-space input drivers). */
+void input_inject_init(void);
 
 #endif

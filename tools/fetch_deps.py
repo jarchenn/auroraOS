@@ -448,6 +448,69 @@ def fetch_source(name: str) -> None:
     print(f"{name} {s['version']}: verified {s['algo']} {digest[:16]}..." + (f", {n} local fix(es) applied" if n else ""))
 
 
+# 2.1a: Bluetooth firmware for the MediaTek MT7921 family (the reference
+# candidate's RZ608, USB 0e8d:0608), from linux-firmware, pinned to the
+# commit of tag 20261019 and to each file's SHA-256 (downloaded and
+# inspected on 2026-11-08; DEPENDENCIES.md). LICENCE.mediatek allows
+# redistribution for use with MediaTek chipsets. Shipped in the image under
+# /system/firmware; the MT7961 "1a" file is the variant some modules report.
+LINUX_FIRMWARE_COMMIT = "a2dcb924f0897368b0b4f305cbf9808cdda90ce0"
+LINUX_FIRMWARE_URL = ("https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/"
+                      "{path}?id=" + LINUX_FIRMWARE_COMMIT)
+FIRMWARE = {
+    "mediatek/BT_RAM_CODE_MT7961_1_2_hdr.bin":
+        ("mediatek/BT_RAM_CODE_MT7961_1_2_hdr.bin",
+         "7a440a0f7404c73a2f03d8cc0475ac9f7fdc931b494dce37705e7d578153dbae", 533870),
+    "mediatek/BT_RAM_CODE_MT7961_1a_2_hdr.bin":
+        ("mediatek/BT_RAM_CODE_MT7961_1a_2_hdr.bin",
+         "671d18fd594a73bc4747c1922b17271878c8bb26fa8fd122238e797d52e337e9", 494705),
+    "LICENCE.mediatek":
+        ("LICENSES/LICENCE.mediatek", "a90d3f66704d85889945fec5525ea77622549da83aced1aac99828383f8f1805", 561),
+}
+FIRMWARE_DIR = THIRD_PARTY / ("linux-firmware-" + LINUX_FIRMWARE_COMMIT[:12])
+
+
+def fetch_firmware() -> None:
+    for name, (path, digest, size) in FIRMWARE.items():
+        dest = FIRMWARE_DIR / name
+        if dest.exists() and hashlib.sha256(dest.read_bytes()).hexdigest() == digest:
+            continue
+        url = LINUX_FIRMWARE_URL.format(path=path)
+        print(f"linux-firmware {LINUX_FIRMWARE_COMMIT[:12]}: downloading {path}")
+        try:
+            data = fetch(url)
+        except Exception as exc:
+            sys.exit(f"error: could not download {path}: {exc}")
+        got = hashlib.sha256(data).hexdigest()
+        if got != digest or len(data) != size:
+            sys.exit(f"error: {path} SHA-256 mismatch: got {got} ({len(data)} bytes), expected {digest}")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(data)
+    print(f"linux-firmware {LINUX_FIRMWARE_COMMIT[:12]}: {len(FIRMWARE)} files verified in "
+          f"{FIRMWARE_DIR.relative_to(ROOT)}")
+
+
+def firmware_path(name: str):
+    """The verified local copy of a pinned firmware file, or None."""
+    spec = FIRMWARE.get(name)
+    f = FIRMWARE_DIR / name
+    if spec and f.exists() and hashlib.sha256(f.read_bytes()).hexdigest() == spec[1]:
+        return f
+    return None
+
+
+def firmware_files() -> dict:
+    """Verified firmware files present locally, as {path under /system/firmware:
+    bytes} (the licence goes to /system/licenses). Missing or altered files are
+    left out."""
+    out = {}
+    for name in FIRMWARE:
+        f = firmware_path(name)
+        if f:
+            out[name if name.endswith(".bin") else "../licenses/linux-firmware-" + name] = f.read_bytes()
+    return out
+
+
 def main() -> int:
     fetch_limine()
     for name in SOURCES:
@@ -455,6 +518,7 @@ def main() -> int:
     for name in FILES:
         fetch_file(name)
     fetch_wheels()
+    fetch_firmware()
     return 0
 
 

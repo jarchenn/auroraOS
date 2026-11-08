@@ -13,10 +13,14 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/utsname.h>
+#include <unistd.h>
+#include "btproto.h"
 
-enum { TAB_APPEARANCE = 0, TAB_DISPLAY, TAB_KEYBOARD, TAB_LANGUAGE, TAB_ACCESS, TAB_SHORTCUTS, TAB_ABOUT, NTABS };
+/* Merge of 2.1 with 1.6: 1.6's seven tabs plus 2.1's Bluetooth, eight of
+ * 84 px (672 px; the window is at least 680 px wide). */
+enum { TAB_APPEARANCE = 0, TAB_DISPLAY, TAB_KEYBOARD, TAB_LANGUAGE, TAB_ACCESS, TAB_SHORTCUTS, TAB_BLUETOOTH, TAB_ABOUT, NTABS };
 static const char *const tab_names[NTABS] = { "Appearance", "Display", "Keyboard", "Language", "Accessibility",
-                                              "Shortcuts", "About" };
+                                              "Shortcuts", "Bluetooth", "About" };
 #define TAB_W 84
 #define NCARDS 3
 
@@ -62,6 +66,8 @@ static struct rect tab_rect(struct surface *s, int i)
     int32_t w = TAB_W, total = w * NTABS;
     return rect_make((s->w - total) / 2 + i * w, 12, w, 26);
 }
+
+static void render_bluetooth(struct surface *s); /* 2.1f, below */
 
 static struct rect theme_card(int mode) { return rect_make(24 + mode * 196, 96, 180, 130); }
 
@@ -127,7 +133,8 @@ static void render_about(struct surface *s)
     draw_round_rect(s, rect_make(20, y - 4, s->w - 40, 60), 6, t->warning_bg, 255, 0xF);
     app_draw_wrapped(s, FONT_UI, 30, y + 2, s->w - 60, 17,
                      "Software rendering only. Text shaping covers the scripts of the shipped fonts "
-                     "(Latin, Greek, Cyrillic, Arabic, Hebrew, Japanese). Tested only in QEMU.",
+                     "(Latin, Greek, Cyrillic, Arabic, Hebrew, Japanese). Bluetooth: keyboards and mice only. "
+                     "Tested only in QEMU.",
                      t->warning_text);
 }
 
@@ -317,8 +324,241 @@ static void render(struct window *w, struct surface *s)
     case TAB_LANGUAGE: render_language(s); break;
     case TAB_ACCESS: render_access(s); break;
     case TAB_SHORTCUTS: render_shortcuts(s); break;
+    case TAB_BLUETOOTH: render_bluetooth(s); break;
     default: render_about(s); break;
     }
+}
+
+
+/* ---- Bluetooth (2.1f) --------------------------------------------------------------
+ * On/off, nearby devices (Scan), pairing with the passkey shown large, and
+ * forgetting a device. Everything goes through btd's control socket; events
+ * arrive on a subscribed, non-blocking connection read from tick(). */
+#define BT_ROWS 12
+static struct {
+    struct tk_panel p;
+    struct tk_widget *state, *power, *scan, *list, *pair, *forget, *note, *passkey;
+    int fd;
+    char buf[1024];
+    size_t len;
+    bool on, present;
+    int n;
+    char addr[BT_ROWS][18];
+    char rows[BT_ROWS][96];
+    bool bonded[BT_ROWS];
+    char pairing[18];
+    uint64_t next_try;
+    bool dirty;
+} B = { .fd = -1 };
+
+static const char *bt_item(void *ctx, int i, int *icon)
+{
+    (void)ctx;
+    *icon = 0;
+    return B.rows[i];
+}
+
+static void bt_refresh(void)
+{
+    static char st[4096];
+    B.dirty = false;
+    if (bt_request("status", st, sizeof st, 500) || !st[0]) {
+        B.present = false;
+        tk_set_text(B.state, "The Bluetooth service is not running.");
+        tk_list_set(B.list, 0, bt_item, NULL);
+        return;
+    }
+    B.present = strncmp(st, "adapter state=absent", 20) != 0;
+    B.on = strstr(st, "adapter state=on") != NULL;
+    char line[128];
+    if (!B.present) {
+        snprintf(line, sizeof line, "No Bluetooth adapter found.");
+    } else {
+        char *a = strstr(st, "addr="), *u = strstr(st, "usb=");
+        snprintf(line, sizeof line, "%s  -  adapter %.17s (USB %.9s)", B.on ? "On" : strstr(st, "state=failed") ? "Failed" : "Off",
+                 a ? a + 5 : "?", u ? u + 4 : "?");
+    }
+    tk_set_text(B.state, line);
+    tk_set_text(B.power, B.on ? "Turn Off" : "Turn On");
+    B.power->enabled = B.present;
+    B.scan->enabled = B.on;
+    int n = 0;
+    for (char *l = st; l && *l && n < BT_ROWS; l = strchr(l, '\n') ? strchr(l, '\n') + 1 : NULL) {
+        if (strncmp(l, "device ", 7))
+            continue;
+        char addr[18] = "", link[4] = "", kind[12] = "", name[48] = "-";
+        int bonded = 0, connected = 0, battery = -1;
+        sscanf(l, "device addr=%17s link=%3s kind=%11s bonded=%d connected=%d", addr, link, kind, &bonded, &connected);
+        char *b = strstr(l, "battery="), *nm = strstr(l, "name=");
+        if (b)
+            battery = atoi(b + 8);
+        if (nm) {
+            snprintf(name, sizeof name, "%s", nm + 5);
+            name[strcspn(name, "\r\n")] = 0;
+        }
+        snprintf(B.addr[n], sizeof B.addr[n], "%s", addr);
+        B.bonded[n] = bonded;
+        char bat[16] = "";
+        if (battery >= 0)
+            snprintf(bat, sizeof bat, ", %d%%", battery);
+        snprintf(B.rows[n], sizeof B.rows[n], "%s  (%s %s)  %s%s", name, link, kind,
+                 connected ? "connected" : bonded ? "paired" : "not paired", bat);
+        n++;
+    }
+    B.n = n;
+    tk_list_set(B.list, n, bt_item, NULL);
+    static char shown[BT_ROWS * 18 + 1];
+    char now[BT_ROWS * 18 + 1] = "";
+    for (int i = 0; i < n; i++)
+        strcat(now, B.addr[i]);
+    if (strcmp(now, shown)) { /* the rows changed: report them (test builds) */
+        strcpy(shown, now);
+        for (int i = 0; i < n; i++)
+            TEST_EVENT("SETTINGS_BT_ROW i=%d addr=%s", i, B.addr[i]);
+    }
+    TEST_EVENT("SETTINGS_BT state=%s devices=%d", B.on ? "on" : B.present ? "off" : "absent", n);
+}
+
+static void bt_send(const char *req)
+{
+    char out[256];
+    if (bt_request(req, out, sizeof out, 3000) == 0 && !strncmp(out, "error", 5)) {
+        out[strcspn(out, "\n")] = 0;
+        tk_set_text(B.note, out + 6);
+    }
+    B.dirty = true;
+}
+
+static void bt_power(struct tk_widget *w, void *ctx)
+{
+    (void)w;
+    (void)ctx;
+    bt_send(B.on ? "power off" : "power on");
+}
+
+static void bt_scan(struct tk_widget *w, void *ctx)
+{
+    (void)w;
+    (void)ctx;
+    tk_set_text(B.note, "Scanning for 20 seconds. Put the device in pairing mode.");
+    bt_send("discover on");
+}
+
+static int bt_sel(void) { return B.list->selected >= 0 && B.list->selected < B.n ? B.list->selected : -1; }
+
+static void bt_pair(struct tk_widget *w, void *ctx)
+{
+    (void)w;
+    (void)ctx;
+    int i = bt_sel();
+    if (i < 0)
+        return;
+    char req[48];
+    snprintf(req, sizeof req, "pair %s", B.addr[i]);
+    snprintf(B.pairing, sizeof B.pairing, "%s", B.addr[i]);
+    tk_set_text(B.note, "Pairing...");
+    TEST_EVENT("SETTINGS_BT_PAIR addr=%s", B.addr[i]);
+    bt_send(req);
+}
+
+static void bt_forget(struct tk_widget *w, void *ctx)
+{
+    (void)w;
+    (void)ctx;
+    int i = bt_sel();
+    if (i < 0 || !B.bonded[i])
+        return;
+    char req[48];
+    snprintf(req, sizeof req, "forget %s", B.addr[i]);
+    tk_set_text(B.note, "Forgotten. Its keys were removed.");
+    bt_send(req);
+}
+
+static void bt_event(const char *l)
+{
+    char kw[24], a[18];
+    if (sscanf(l, "%23s %17s", kw, a) < 1)
+        return;
+    char m[160];
+    if (!strcmp(kw, "passkey") && strlen(l) > 26) {
+        snprintf(m, sizeof m, "Type %s on the keyboard, then press Enter", l + 26);
+        tk_set_text(B.passkey, m);
+        TEST_EVENT("SETTINGS_BT_PASSKEY addr=%s passkey=%s", a, l + 26);
+    } else if (!strcmp(kw, "paired")) {
+        tk_set_text(B.passkey, "");
+        snprintf(m, sizeof m, "Paired: %s", l + 25);
+        tk_set_text(B.note, m);
+    } else if (!strcmp(kw, "pair-failed")) {
+        tk_set_text(B.passkey, "");
+        snprintf(m, sizeof m, "Pairing failed: %s", strlen(l) > 30 ? l + 30 : "");
+        tk_set_text(B.note, m);
+        TEST_EVENT("SETTINGS_BT_FAILED addr=%s", a);
+    } else if (!strcmp(kw, "connected")) {
+        snprintf(m, sizeof m, "Connected: %s", a);
+        tk_set_text(B.note, m);
+    }
+    B.dirty = true;
+}
+
+static void bt_tick(uint64_t now)
+{
+    if (B.fd < 0 && now >= B.next_try) {
+        B.fd = bt_subscribe();
+        B.next_try = now + 2000;
+        B.dirty = true;
+    }
+    if (B.fd >= 0) {
+        ssize_t n = read(B.fd, B.buf + B.len, sizeof B.buf - 1 - B.len);
+        if (n == 0) {
+            close(B.fd);
+            B.fd = -1;
+            B.dirty = true;
+        } else if (n > 0) {
+            B.len += (size_t)n;
+            B.buf[B.len] = 0;
+            char *nl;
+            while ((nl = strchr(B.buf, '\n'))) {
+                *nl = 0;
+                if (!strncmp(B.buf, "event ", 6))
+                    bt_event(B.buf + 6);
+                size_t used = (size_t)(nl - B.buf) + 1;
+                memmove(B.buf, nl + 1, B.len - used + 1);
+                B.len -= used;
+            }
+            if (B.len >= sizeof B.buf - 1)
+                B.len = 0;
+        }
+    }
+    if (B.dirty)
+        bt_refresh();
+}
+
+static void build_bt(struct window *w)
+{
+    tk_init(&B.p, w);
+    B.state = tk_add(&B.p, TK_LABEL, rect_make(24, 84, 500, 22), "");
+    B.state->style = 1;
+    B.power = tk_add(&B.p, TK_BUTTON, rect_make(24, 112, 110, 28), "Turn On");
+    B.power->on_activate = bt_power;
+    B.scan = tk_add(&B.p, TK_BUTTON, rect_make(144, 112, 110, 28), "Scan");
+    B.scan->on_activate = bt_scan;
+    B.list = tk_add(&B.p, TK_LIST, rect_make(24, 150, 500, 170), NULL);
+    B.list->on_activate = bt_pair;
+    B.pair = tk_add(&B.p, TK_BUTTON, rect_make(24, 330, 110, 28), "Pair");
+    B.pair->style = BTN_PRIMARY;
+    B.pair->on_activate = bt_pair;
+    B.forget = tk_add(&B.p, TK_BUTTON, rect_make(144, 330, 110, 28), "Forget");
+    B.forget->on_activate = bt_forget;
+    B.passkey = tk_add(&B.p, TK_LABEL, rect_make(24, 368, 500, 30), "");
+    B.passkey->style = 3;
+    B.note = tk_add(&B.p, TK_LABEL, rect_make(24, 404, 500, 22), "");
+    B.note->style = 1;
+}
+
+static void render_bluetooth(struct surface *s)
+{
+    text_draw(s, FONT_UI_BOLD, 24, 62, "Bluetooth", g_theme->text);
+    tk_render(&B.p, s);
 }
 
 /* ---- toolkit pages ------------------------------------------------------------- */
@@ -512,6 +752,7 @@ static void build_pages(struct window *w)
     S.hc_note = tk_add(&S.access, TK_LABEL, rect_make(24, 122, 560, 22),
                        "White on black, yellow focus rings, opaque menu bar and dock.");
     S.hc_note->style = 1;
+    build_bt(w);
 }
 
 static struct tk_panel *page(void)
@@ -521,6 +762,7 @@ static struct tk_panel *page(void)
     case TAB_KEYBOARD: return &S.kbd;
     case TAB_LANGUAGE: return &S.lang;
     case TAB_ACCESS: return &S.access;
+    case TAB_BLUETOOTH: return &B.p; /* 2.1 */
     default: return NULL;
     }
 }
@@ -629,6 +871,18 @@ static void tick(struct window *w, uint64_t now)
     struct tk_panel *p = page();
     if (p)
         tk_tick(p, now);
+    if (S.tab == TAB_BLUETOOTH) {
+        bool was = B.dirty;
+        bt_tick(now);
+        if (was || B.dirty)
+            wm_invalidate(w);
+        static uint64_t lastbt;
+        if (now / 1000 != lastbt) { /* keep the list fresh (scan results, battery) */
+            lastbt = now / 1000;
+            B.dirty = true;
+            wm_invalidate(w);
+        }
+    }
     if (S.tab == TAB_ABOUT && now / 1000 != last) {
         last = now / 1000;
         wm_invalidate(w);
@@ -685,9 +939,11 @@ static struct window *settings_open(const char *arg)
         tab = TAB_LANGUAGE;
     else if (arg && !strcmp(arg, "accessibility"))
         tab = TAB_ACCESS;
+    else if (arg && !strcmp(arg, "bluetooth"))
+        tab = TAB_BLUETOOTH;
     struct window *w = wm_get(S.win_id);
     if (!w) {
-        w = wm_create_ex(APP_SETTINGS, "Settings", 640, 520, WINF_RESIZABLE, 610, 480, 0, 0, &ops, NULL);
+        w = wm_create_ex(APP_SETTINGS, "Settings", 700, 520, WINF_RESIZABLE, 680, 480, 0, 0, &ops, NULL);
         S.card_focus = -1;
         if (!w)
             return NULL;
