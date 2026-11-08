@@ -240,9 +240,9 @@ def build_kernel(variant: str) -> Path:
     # kernels (repro_test after the 0.9 merge). These variants compile from
     # ROOT with tree-relative source and include paths, which clang keeps
     # as given; the other variants are unchanged.
-    # The generated font file (in the build directory, outside the tree
-    # when AURORA_BUILD_DIR is set) is compiled as before and not
-    # instrumented (instrument_flags).
+    # The generated font file (in the build directory, which may be outside
+    # the tree) is compiled as before, absolute path and all, whichever the
+    # build directory, and not instrumented (instrument_flags).
     ubsan = "-DAURORA_UBSAN=1" in VARIANTS[variant]
 
     def in_tree(path: Path) -> bool:
@@ -264,7 +264,7 @@ def build_kernel(variant: str) -> Path:
     objs = []
     stamp = vdir / "flags.txt"
     flagline = " ".join(KERNEL_CFLAGS + env.repro_flags() + defines + UACPI_DEFINES + UACPI_CFLAGS + UBSAN_FLAGS
-                        + ["ubsan-relative-tree-sources"] + KCOV_FLAGS + sorted(NO_INSTRUMENT) + sorted(KCOV_FILES)) + " " + env.toolchain_id()
+                        + ["ubsan-relative-tree-sources-2"] + KCOV_FLAGS + sorted(NO_INSTRUMENT) + sorted(KCOV_FILES)) + " " + env.toolchain_id()
     flags_changed = not stamp.exists() or stamp.read_text() != flagline
     vdir.mkdir(parents=True, exist_ok=True)
     if flags_changed:
@@ -279,7 +279,7 @@ def build_kernel(variant: str) -> Path:
         obj.parent.mkdir(parents=True, exist_ok=True)
         print(f"  CC  {rel(src)}")
         extra = UACPI_CFLAGS if src in third else []
-        relmode = ubsan and in_tree(src)
+        relmode = ubsan and in_tree(src) and src != asset_c
         run([cc] + KERNEL_CFLAGS + env.repro_flags() + instrument_flags(variant, src) + defines + UACPI_DEFINES + extra
             + (incs_rel if relmode else incs)
             + ["-MMD", "-MF", str(dep), "-c", src.relative_to(ROOT).as_posix() if relmode else src.as_posix(),
