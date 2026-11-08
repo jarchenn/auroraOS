@@ -372,28 +372,50 @@ QEMU_HDA_BLOCK = 2048  # frames in hda-codec's transfer buffer (B_SIZE, 8 KiB of
 
 def match_stream(frames, start, ref, probe=16):
     """Runs (capture index, ref index, length) of `ref` in `frames` from
-    `start` on, in capture order, each bit-exact. Every frame of the test
-    sound is unique (sounds.test_samples), so a 16-frame window names its
-    position in `ref`. Stops at the first window that is not a later part
-    of `ref`."""
-    idx = {tuple(ref[j:j + probe]): j for j in range(len(ref) - probe + 1)}
+    `start` on, in capture order, each bit-exact. A 16-frame window of the
+    capture names its position in `ref`: the earliest place at or after
+    the end of the previous run where `ref` has that window. Every frame of
+    the test sound is unique (sounds.test_samples); the mixed stream of
+    media's audio-mix is not (silent stretches where a client has not
+    started or has ended, and the other file alone). Stops at the first
+    window that is not a later part of `ref`.
+
+    A run is never anchored on an all-silent window: such a window names
+    no position (the capture's leading silence was taken for ref frame
+    12272, and the real start, ref 0, then looked out of order: audio-mix,
+    merge run at -smp 4). Runs still extend through silence that matches
+    exactly."""
+    import bisect
+    silent = ((0, 0),) * probe
+    idx = {}
+    for j in range(len(ref) - probe + 1):
+        w = tuple(ref[j:j + probe])
+        if w != silent:
+            idx.setdefault(w, []).append(j)
+
+    def find(i, after):
+        js = idx.get(tuple(frames[i:i + probe]))
+        if not js:
+            return None
+        k = bisect.bisect_left(js, after)
+        return js[k] if k < len(js) else None
+
     i = start
-    while i <= len(frames) - probe and tuple(frames[i:i + probe]) not in idx:
+    while i <= len(frames) - probe and find(i, 0) is None:
         i += 1
     runs = []
     while i <= len(frames) - probe:
-        j = idx.get(tuple(frames[i:i + probe]))
+        after = runs[-1][1] + runs[-1][2] if runs else 0
+        j = find(i, after)
         if j is None:
             # silence the guest inserted (underrun), then the sound resumes
             k = i
             while k < len(frames) and frames[k] == (0, 0):
                 k += 1
-            if k == i or k > len(frames) - probe or idx.get(tuple(frames[k:k + probe])) is None:
+            if k == i or k > len(frames) - probe or find(k, after) is None:
                 break
             i = k
             continue
-        if runs and j < runs[-1][1] + runs[-1][2]:
-            break
         n = 0
         while i + n < len(frames) and j + n < len(ref) and frames[i + n] == ref[j + n]:
             n += 1
