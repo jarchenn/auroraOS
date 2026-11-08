@@ -36,6 +36,11 @@ uint32_t apic_bsp_id(void);
  * stop, panic), safe from NMI context. */
 bool ioapic_route_gsi_nmi(uint32_t gsi, bool masked);
 void lapic_broadcast_nmi(void);
+/* 2.0a: interrupt remapping. The hook rewrites a compatibility-format RTE
+ * (lo, hi) into the remappable format; false = cannot (the pin stays
+ * masked). Installing it converts every unmasked RTE immediately. */
+typedef bool (*ioapic_remap_fn)(int ioapic_index, uint8_t ioapic_id, uint32_t pin, uint32_t *lo, uint32_t *hi);
+void ioapic_set_remap(ioapic_remap_fn fn);
 uint32_t apic_timer_initial_count(void);
 void apic_timer_tick(void); /* LAPIC timer vector handler */
 

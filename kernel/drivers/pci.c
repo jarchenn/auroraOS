@@ -4,6 +4,7 @@
 #include "drivers/apic.h"
 #include "drivers/acpi.h"
 #include "drivers/acpi_tables.h"
+#include "drivers/iommu.h"
 #include "arch/cpu.h"
 #include "arch/x86_64/io.h"
 #include "memory/virtual.h"
@@ -286,7 +287,26 @@ static void intx_entry(void *ctx)
     }
 }
 
-static uint32_t msi_addr(void) { return 0xFEE00000u | (apic_bsp_id() << 12); }
+/* The MSI address/data pair for one vector. 2.0a: with VT-d interrupt
+ * remapping on, a remappable-format message whose IRTE accepts it only
+ * from this requester (source-id verification); otherwise the classic
+ * compatibility format (physical destination = the boot CPU). */
+static bool msi_message(const struct pci_dev *d, uint8_t vector, uint32_t *addr, uint32_t *data)
+{
+    if (vtd_ir_active()) {
+        int h = vtd_ir_alloc((uint16_t)(d->bus << 8 | d->dev << 3 | d->fn), vector, (uint8_t)apic_bsp_id(), false);
+        if (h < 0) {
+            klog("pci %02x:%02x.%x: no interrupt-remapping entry left", d->bus, d->dev, d->fn);
+            return false;
+        }
+        *addr = vtd_ir_msi_addr(h);
+        *data = 0;
+        return true;
+    }
+    *addr = 0xFEE00000u | (apic_bsp_id() << 12);
+    *data = vector;
+    return true;
+}
 
 static bool setup_msix(const struct pci_dev *d, int want, struct pci_irq *irq)
 {
@@ -316,10 +336,17 @@ static bool setup_msix(const struct pci_dev *d, int want, struct pci_irq *irq)
     for (int i = 0; i < size; i++)
         t[i * 4 + 3] |= 1; /* mask every entry */
     for (int i = 0; i < n; i++) {
+        uint32_t addr, data;
+        if (!msi_message(d, irq->vector[i], &addr, &data)) {
+            pci_write16(d, (uint8_t)(c + 2), ctl); /* leave MSI-X off */
+            return false;
+        }
         vec_owner[irq->vector[i]] = irq;
-        t[i * 4 + 0] = msi_addr();
+        irq->msg_addr[i] = addr;
+        irq->msg_data[i] = data;
+        t[i * 4 + 0] = addr;
         t[i * 4 + 1] = 0;
-        t[i * 4 + 2] = irq->vector[i];
+        t[i * 4 + 2] = data;
         t[i * 4 + 3] &= ~1u;
     }
     pci_write16(d, (uint8_t)(c + 2), (uint16_t)((ctl | 0x8000) & ~0x4000));
@@ -336,12 +363,15 @@ static bool setup_msi(const struct pci_dev *d, struct pci_irq *irq)
     irq->vector[0] = (uint8_t)v;
     irq->nvec = 1;
     bool is64 = ctl & 0x80;
-    pci_write32(d, (uint8_t)(c + 4), msi_addr());
+    uint32_t addr, data;
+    if (!msi_message(d, (uint8_t)v, &addr, &data))
+        return false;
+    pci_write32(d, (uint8_t)(c + 4), addr);
     if (is64) {
         pci_write32(d, (uint8_t)(c + 8), 0);
-        pci_write16(d, (uint8_t)(c + 12), (uint16_t)v);
+        pci_write16(d, (uint8_t)(c + 12), (uint16_t)data);
     } else {
-        pci_write16(d, (uint8_t)(c + 8), (uint16_t)v);
+        pci_write16(d, (uint8_t)(c + 8), (uint16_t)data);
     }
     if (ctl & 0x100) /* per-vector masking: unmask vector 0 */
         pci_write32(d, (uint8_t)(c + (is64 ? 16 : 12)), 0);
@@ -495,9 +525,11 @@ static void restore_msix_table(struct pci_irq *irq)
     for (int i = 0; i < size; i++)
         t[i * 4 + 3] |= 1;
     for (int i = 0; i < irq->nvec; i++) {
-        t[i * 4 + 0] = msi_addr();
+        /* merge of 1.4 with 2.0a: the message as programmed (with interrupt
+         * remapping it names the device's IRTE, which is still in place) */
+        t[i * 4 + 0] = irq->msg_addr[i];
         t[i * 4 + 1] = 0;
-        t[i * 4 + 2] = irq->vector[i];
+        t[i * 4 + 2] = irq->msg_data[i];
         t[i * 4 + 3] &= ~1u;
     }
     pci_write16(d, (uint8_t)(d->msix_cap + 2), (uint16_t)((ctl | 0x8000) & ~0x4000));

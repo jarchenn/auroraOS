@@ -73,7 +73,9 @@ SeaBIOS) jumps to the waking vector. `bsp_resume64` restores the control
 registers and MTRRs, a fresh GDT/TSS and GS base, the IDT, and returns into
 `suspend_enter` through `wake_restore`. In order: HPET (monotonic time does
 not count the time asleep), SLP_TYP back to S0 and SCI_EN, PIC, PIT,
-LAPIC and IOAPIC, interrupts on, APs restarted through the trampoline
+the IOMMU (2.0a, `vtd_resume`: root table, queued invalidation, fault
+interrupt, translation, interrupt remapping; before the IOAPIC, whose saved
+entries are in remappable format, and before any device), LAPIC and IOAPIC, interrupts on, APs restarted through the trampoline
 (INIT-SIPI-SIPI; each restores the same control state and re-enters its
 idle loop), PCI configuration and MSI-X tables, `_SRS` for the link
 devices, `_WAK(3)`, runtime GPEs and the power button, P-state policy,
@@ -92,6 +94,12 @@ What each resume hook does:
 | xHCI | controller reset and programming, then **every known device enumerated again** on the same port (root ports first, then hub ports by depth): Enable Slot, Address Device, descriptors checked against the old vendor/product, SET_CONFIGURATION, then the class driver's hook (hub: endpoints, port power; HID: protocol, idle rate, interrupt transfers; mass storage: endpoints, TEST UNIT READY). `/dev/disk/usb0` and the input path keep their identity; a device that is gone or replaced is dropped |
 | NVMe | controller disabled and enabled again with the same queue memory, I/O queue pairs created again |
 | AHCI | AHCI mode, interrupts, each port restarted (spin-up, PHY, FIS/command list) |
+
+Asynchronous I/O rings (2.0d) are memory only and need nothing across S3.
+Their TIMEOUT operations and `SYS_AIO_ENTER` timeouts use the kernel's
+millisecond clock (`time_ms()`, PIT/HPET based), which does not advance
+while the machine is asleep: a deadline is pushed back by the time spent in
+S3 (a 5 s timeout armed before a 1 h sleep expires 5 s of awake time later).
 
 User space: `/dev/power` delivers `suspend` and `resume cycle=N`; the
 mixer stops feeding the device while suspended, the display server forgets

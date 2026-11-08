@@ -62,7 +62,7 @@ static volatile uint8_t *regs;
 static struct rxd *rx;
 static struct txd *tx;
 static uint8_t *rxbuf, *txbuf;
-static phys_addr_t rx_phys, tx_phys, rxbuf_phys, txbuf_phys;
+static dma_addr_t rx_dma, tx_dma, rxbuf_dma, txbuf_dma;
 static uint32_t rx_next, tx_next;
 static struct pci_irq irq;
 static volatile uint64_t irq_events;
@@ -95,7 +95,7 @@ static int e_send(const void *frame, size_t len)
         return -1;
     }
     memcpy(txbuf + (size_t)tx_next * BUFSZ, frame, len);
-    d->addr = txbuf_phys + (phys_addr_t)tx_next * BUFSZ;
+    d->addr = txbuf_dma + (dma_addr_t)tx_next * BUFSZ;
     d->len = (uint16_t)(len < 60 ? 60 : len); /* pad runts (buffer is zeroed beyond) */
     if (len < 60)
         memset(txbuf + (size_t)tx_next * BUFSZ + len, 0, 60 - len);
@@ -172,15 +172,15 @@ static void program_hw(void)
     memset(rx, 0, 4096);
     memset(tx, 0, 4096);
     for (int i = 0; i < NRX; i++)
-        rx[i].addr = rxbuf_phys + (phys_addr_t)i * BUFSZ;
+        rx[i].addr = rxbuf_dma + (dma_addr_t)i * BUFSZ;
     rx_next = tx_next = 0;
-    wr(RDBAL, (uint32_t)rx_phys);
-    wr(RDBAH, (uint32_t)(rx_phys >> 32));
+    wr(RDBAL, (uint32_t)rx_dma);
+    wr(RDBAH, (uint32_t)(rx_dma >> 32));
     wr(RDLEN, NRX * sizeof(struct rxd));
     wr(RDH, 0);
     wr(RDT, NRX - 1);
-    wr(TDBAL, (uint32_t)tx_phys);
-    wr(TDBAH, (uint32_t)(tx_phys >> 32));
+    wr(TDBAL, (uint32_t)tx_dma);
+    wr(TDBAH, (uint32_t)(tx_dma >> 32));
     wr(TDLEN, NTX * sizeof(struct txd));
     wr(TDH, 0);
     wr(TDT, 0);
@@ -265,10 +265,10 @@ bool e1000e_init(uint8_t mac[6], struct netdev *out)
         wr(RAH0, (uint32_t)mac[4] | mac[5] << 8 | (1u << 31));
     }
     memcpy(mac_saved, mac, 6);
-    rx = dma_alloc(1, &rx_phys);
-    tx = dma_alloc(1, &tx_phys);
-    rxbuf = dma_alloc(NRX * BUFSZ / 4096, &rxbuf_phys);
-    txbuf = dma_alloc(NTX * BUFSZ / 4096, &txbuf_phys);
+    rx = dma_alloc(p, 1, &rx_dma);
+    tx = dma_alloc(p, 1, &tx_dma);
+    rxbuf = dma_alloc(p, NRX * BUFSZ / 4096, &rxbuf_dma);
+    txbuf = dma_alloc(p, NTX * BUFSZ / 4096, &txbuf_dma);
     if (!rx || !tx || !rxbuf || !txbuf)
         return false;
     program_hw();

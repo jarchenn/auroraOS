@@ -112,6 +112,10 @@ int vfs_open(const char *path, unsigned flags);
 int vfs_close(int fd);
 int vfs_read(int fd, void *buf, size_t n);   /* bytes read or error */
 int vfs_write(int fd, const void *buf, size_t n);
+/* 2.0d: at an explicit offset; the handle's offset does not move and
+ * VFS_O_APPEND is not applied (the offset is used as given). */
+int vfs_pread(int fd, void *buf, size_t n, uint32_t offset);
+int vfs_pwrite(int fd, const void *buf, size_t n, uint32_t offset);
 int vfs_seek(int fd, uint32_t offset);
 int vfs_mkdir(const char *path);
 int vfs_create(const char *path);            /* empty file; EEXIST if present */
@@ -122,6 +126,8 @@ int vfs_remove(const char *path);
 int vfs_rename(const char *from, const char *to);
 /* Flushes persistent storage; returns 0 when everything is durable. */
 int vfs_sync(void);
+/* Makes one open file durable now (fsync; merge of 2.0d with 1.7). */
+int vfs_fsync(int fd);
 /* index-th entry (sorted by name) of a directory; ENOENT past the end. */
 int vfs_readdir(const char *path, uint32_t index, struct vfs_dirent *out);
 /* Whole-file helpers. vfs_write_file replaces content atomically: on any

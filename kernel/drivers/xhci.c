@@ -72,13 +72,14 @@ struct trb {
 static volatile uint8_t *cap, *op, *rt, *db;
 static uint32_t max_slots, max_ports, ctx_size;
 static uint64_t *dcbaa;
-static phys_addr_t dcbaa_phys;
+static dma_addr_t dcbaa_dma;
 static struct ring cmd_ring;
 static struct trb *ev_ring;
-static phys_addr_t ev_phys;
+static dma_addr_t ev_dma;
 static uint32_t ev_deq;
 static uint8_t ev_cycle;
 static struct pci_irq irq;
+static const struct pci_dev *pdev; /* 2.0a: every USB device's DMA is the controller's */
 static volatile uint64_t irq_events;
 static int usb_wq;
 
@@ -108,7 +109,8 @@ static void portsc_write(int port, uint32_t set)
     w32(op, portsc_off(port), v | set);
 }
 
-void *usb_dma_page(phys_addr_t *phys) { return dma_alloc(1, phys); }
+void *usb_dma_alloc(size_t pages, dma_addr_t *addr) { return dma_alloc(pdev, pages, addr); }
+void *usb_dma_page(dma_addr_t *addr) { return usb_dma_alloc(1, addr); }
 
 /* ---- rings ------------------------------------------------------------------- */
 
@@ -116,7 +118,7 @@ void usb_ring_reset(struct ring *r)
 {
     struct trb *t = r->trbs;
     memset(t, 0, RING_TRBS * sizeof *t);
-    t[RING_TRBS - 1].param = r->phys;
+    t[RING_TRBS - 1].param = r->dma;
     t[RING_TRBS - 1].control = (TRB_LINK << 10) | (1u << 1);
     r->enq = 0;
     r->cycle = 1;
@@ -124,18 +126,18 @@ void usb_ring_reset(struct ring *r)
 
 static bool ring_init(struct ring *r)
 {
-    r->trbs = dma_alloc(1, &r->phys);
+    r->trbs = dma_alloc(pdev, 1, &r->dma);
     if (!r->trbs)
         return false;
     struct trb *t = r->trbs;
-    t[RING_TRBS - 1].param = r->phys;
+    t[RING_TRBS - 1].param = r->dma;
     t[RING_TRBS - 1].control = (TRB_LINK << 10) | (1u << 1); /* toggle cycle */
     r->enq = 0;
     r->cycle = 1;
     return true;
 }
 
-static phys_addr_t ring_push(struct ring *r, uint64_t param, uint32_t status, uint32_t control)
+static dma_addr_t ring_push(struct ring *r, uint64_t param, uint32_t status, uint32_t control)
 {
     struct trb *t = r->trbs;
     struct trb *e = &t[r->enq];
@@ -143,7 +145,7 @@ static phys_addr_t ring_push(struct ring *r, uint64_t param, uint32_t status, ui
     e->status = status;
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
     e->control = (control & ~1u) | r->cycle;
-    phys_addr_t at = r->phys + (phys_addr_t)r->enq * sizeof(struct trb);
+    dma_addr_t at = r->dma + (dma_addr_t)r->enq * sizeof(struct trb);
     if (++r->enq == RING_TRBS - 1) {
         struct trb *l = &t[RING_TRBS - 1];
         l->control = (l->control & ~1u) | r->cycle;
@@ -167,7 +169,7 @@ static struct usb_ep *find_ep(struct usb_dev *d, int dci)
 
 static void requeue_irq(struct usb_dev *d, struct usb_ep *ep)
 {
-    ring_push(&ep->ring, ep->buf_phys, ep->buf_len, (TRB_NORMAL << 10) | (1u << 5) | (1u << 2)); /* IOC, ISP */
+    ring_push(&ep->ring, ep->buf_dma, ep->buf_len, (TRB_NORMAL << 10) | (1u << 5) | (1u << 2)); /* IOC, ISP */
     w32(db, 4u * (unsigned)d->slot, (uint32_t)ep->dci);
 }
 
@@ -227,7 +229,7 @@ static int xhci_poll(void)
         n++;
     }
     if (n)
-        w64(rt, 0x20 + 0x18, (ev_phys + (uint64_t)ev_deq * sizeof(struct trb)) | (1u << 3)); /* ERDP, clear EHB */
+        w64(rt, 0x20 + 0x18, (ev_dma + (uint64_t)ev_deq * sizeof(struct trb)) | (1u << 3)); /* ERDP, clear EHB */
     return n;
 }
 
@@ -317,16 +319,16 @@ static void fill_ep_ctx(uint32_t *c, struct usb_ep *ep, int speed)
     c[1] = (3u << 1) | ((uint32_t)ep->type << 3) | ((uint32_t)ep->mps << 16); /* CErr 3 */
     if (ep->type == 4) /* control */
         c[1] = (3u << 1) | (4u << 3) | ((uint32_t)ep->mps << 16);
-    c[2] = (uint32_t)ep->ring.phys | 1u; /* DCS */
-    c[3] = (uint32_t)(ep->ring.phys >> 32);
+    c[2] = (uint32_t)ep->ring.dma | 1u; /* DCS */
+    c[3] = (uint32_t)(ep->ring.dma >> 32);
     c[4] = (ep->type == 4 ? 8u : (uint32_t)ep->mps) | ((ep->type == 7 || ep->type == 3) ? (uint32_t)ep->mps << 16 : 0);
 }
 
 /* ---- transfers ---------------------------------------------------------------- */
 
 static uint8_t *ctl_buf;
-static phys_addr_t ctl_phys;
-static phys_addr_t erst_phys_saved;
+static dma_addr_t ctl_dma;
+static dma_addr_t erst_dma_saved;
 static uint32_t hcc1_saved;
 static int xhci_suspend(void);
 static int xhci_resume(void);
@@ -345,7 +347,7 @@ int usb_control(struct usb_dev *d, uint8_t reqtype, uint8_t req, uint16_t value,
     uint32_t trt = len ? (in ? 3u : 2u) : 0u;
     ring_push(&ep->ring, setup, 8, (TRB_SETUP << 10) | (1u << 6) | (trt << 16));
     if (len)
-        ring_push(&ep->ring, ctl_phys, len, (TRB_DATA << 10) | (in ? 1u << 16 : 0));
+        ring_push(&ep->ring, ctl_dma, len, (TRB_DATA << 10) | (in ? 1u << 16 : 0));
     ring_push(&ep->ring, 0, 0, (TRB_STATUS << 10) | (1u << 5) | ((len && in) ? 0 : 1u << 16));
     w32(db, 4u * (unsigned)d->slot, 1);
     if (!wait_ep(d, ep, 2000)) {
@@ -369,7 +371,7 @@ int usb_bulk(struct usb_dev *d, struct usb_ep *ep, void *data, uint32_t len, uin
     if (!in && len)
         memcpy(ep->buf, data, len);
     ep->done = false;
-    ring_push(&ep->ring, ep->buf_phys, len, (TRB_NORMAL << 10) | (1u << 5) | (1u << 2));
+    ring_push(&ep->ring, ep->buf_dma, len, (TRB_NORMAL << 10) | (1u << 5) | (1u << 2));
     w32(db, 4u * (unsigned)d->slot, (uint32_t)ep->dci);
     if (!wait_ep(d, ep, timeout_ms))
         return d->gone ? -1 : -2;
@@ -406,13 +408,13 @@ int usb_configure_eps(struct usb_dev *d)
         if (d->speed == USB_SPEED_HIGH)
             s[2] &= ~(3u << 16); /* TT think time 8 FS bit times */
     }
-    return command(d->in_phys, 0, (TRB_CONFIGURE_EP << 10) | ((uint32_t)d->slot << 24), 1000);
+    return command(d->in_dma, 0, (TRB_CONFIGURE_EP << 10) | ((uint32_t)d->slot << 24), 1000);
 }
 
 int usb_irq_start(struct usb_dev *d, struct usb_ep *ep, uint32_t len, usb_irq_cb cb)
 {
     if (!ep->buf)
-        ep->buf = dma_alloc(1, &ep->buf_phys);
+        ep->buf = dma_alloc(pdev, 1, &ep->buf_dma);
     if (!ep->buf || len > 4096)
         return -1;
     ep->buf_len = len;
@@ -464,13 +466,13 @@ static struct usb_dev *enumerate(int root_port, int speed, struct usb_dev *hub, 
     d->hub_port = hub_port;
     d->route = route;
     d->depth = depth;
-    d->ctx = dma_alloc(1, &d->ctx_phys);
-    d->in = dma_alloc(1, &d->in_phys);
+    d->ctx = dma_alloc(pdev, 1, &d->ctx_dma);
+    d->in = dma_alloc(pdev, 1, &d->in_dma);
     if (!d->ctx || !d->in || !ring_init(&d->ep0.ring)) {
         d->used = false;
         return NULL;
     }
-    dcbaa[slot] = d->ctx_phys;
+    dcbaa[slot] = d->ctx_dma;
     slot_dev[slot] = d;
     d->ep0.dci = 1;
     d->ep0.type = 4;
@@ -486,7 +488,7 @@ static struct usb_dev *enumerate(int root_port, int speed, struct usb_dev *hub, 
     else if (hub && hub->hub && (s[2] = out_slot(hub)[2] & 0xFFFF)) /* inherit the TT */
         ;
     fill_ep_ctx(in_ep(d, 1), &d->ep0, speed);
-    int r = command(d->in_phys, 0, (TRB_ADDRESS_DEVICE << 10) | ((uint32_t)slot << 24), 2000);
+    int r = command(d->in_dma, 0, (TRB_ADDRESS_DEVICE << 10) | ((uint32_t)slot << 24), 2000);
     if (r) {
         klog("usb: port %d: Address Device failed (%d)", root_port, r);
         goto fail;
@@ -504,10 +506,10 @@ static struct usb_dev *enumerate(int root_port, int speed, struct usb_dev *hub, 
         fill_ep_ctx(in_ep(d, 1), &d->ep0, speed);
         /* The ring keeps its position: point the context at the dequeue. */
         uint32_t *c = in_ep(d, 1);
-        phys_addr_t deq = d->ep0.ring.phys + (phys_addr_t)d->ep0.ring.enq * sizeof(struct trb);
+        dma_addr_t deq = d->ep0.ring.dma + (dma_addr_t)d->ep0.ring.enq * sizeof(struct trb);
         c[2] = (uint32_t)deq | d->ep0.ring.cycle;
         c[3] = (uint32_t)(deq >> 32);
-        if (command(d->in_phys, 0, (TRB_EVALUATE_CTX << 10) | ((uint32_t)slot << 24), 1000))
+        if (command(d->in_dma, 0, (TRB_EVALUATE_CTX << 10) | ((uint32_t)slot << 24), 1000))
             klog("usb: slot %d: Evaluate Context failed", slot);
     }
     if (usb_control(d, 0x80, 6, 0x0100, 0, dd, 18))
@@ -741,7 +743,7 @@ static void recover_irq_eps(void)
                      ep->last_error);
             uint32_t sel = ((uint32_t)ep->dci << 16) | ((uint32_t)d->slot << 24);
             if (command(0, 0, (TRB_RESET_EP << 10) | sel, 1000) == 0) {
-                phys_addr_t deq = ep->ring.phys + (phys_addr_t)ep->ring.enq * sizeof(struct trb);
+                dma_addr_t deq = ep->ring.dma + (dma_addr_t)ep->ring.enq * sizeof(struct trb);
                 command(deq | ep->ring.cycle, 0, (TRB_SET_TR_DEQ << 10) | sel, 1000);
             }
             requeue_irq(d, ep);
@@ -787,6 +789,7 @@ static void usb_task(void *arg)
 bool xhci_init(void)
 {
     const struct pci_dev *p = pci_find_class(0x0C, 0x03, 0x30, 0);
+    pdev = p;
     if (!p)
         return false;
     pci_enable_mmio(p);
@@ -824,43 +827,43 @@ bool xhci_init(void)
     if (max_slots > 64)
         max_slots = 64;
     w32(op, 0x38, max_slots);
-    dcbaa = dma_alloc(1, &dcbaa_phys);
+    dcbaa = dma_alloc(pdev, 1, &dcbaa_dma);
     if (!dcbaa)
         return false;
     uint32_t nscratch = ((hcs2 >> 27) & 0x1F) | (((hcs2 >> 21) & 0x1F) << 5);
     if (nscratch) {
-        phys_addr_t arr_phys;
-        uint64_t *arr = dma_alloc(1, &arr_phys);
+        dma_addr_t arr_dma;
+        uint64_t *arr = dma_alloc(pdev, 1, &arr_dma);
         if (!arr || nscratch > 512)
             return false;
         for (uint32_t i = 0; i < nscratch; i++) {
-            phys_addr_t pg;
-            if (!dma_alloc(1, &pg))
+            dma_addr_t pg;
+            if (!dma_alloc(pdev, 1, &pg))
                 return false;
             arr[i] = pg;
         }
-        dcbaa[0] = arr_phys;
+        dcbaa[0] = arr_dma;
     }
-    w64(op, 0x30, dcbaa_phys);
+    w64(op, 0x30, dcbaa_dma);
     if (!ring_init(&cmd_ring))
         return false;
-    w64(op, 0x18, cmd_ring.phys | 1); /* RCS */
+    w64(op, 0x18, cmd_ring.dma | 1); /* RCS */
     /* Event ring + segment table */
-    ev_ring = dma_alloc(1, &ev_phys);
-    phys_addr_t erst_phys;
-    uint64_t *erst = dma_alloc(1, &erst_phys);
-    erst_phys_saved = erst_phys;
+    ev_ring = dma_alloc(pdev, 1, &ev_dma);
+    dma_addr_t erst_dma;
+    uint64_t *erst = dma_alloc(pdev, 1, &erst_dma);
+    erst_dma_saved = erst_dma;
     hcc1_saved = hcc1;
-    ctl_buf = dma_alloc(1, &ctl_phys);
+    ctl_buf = dma_alloc(pdev, 1, &ctl_dma);
     if (!ev_ring || !erst || !ctl_buf)
         return false;
-    erst[0] = ev_phys;
+    erst[0] = ev_dma;
     erst[1] = RING_TRBS;
     ev_deq = 0;
     ev_cycle = 1;
     w32(rt, 0x20 + 0x08, 1);         /* ERSTSZ */
-    w64(rt, 0x20 + 0x18, ev_phys);   /* ERDP */
-    w64(rt, 0x20 + 0x10, erst_phys); /* ERSTBA */
+    w64(rt, 0x20 + 0x18, ev_dma);   /* ERDP */
+    w64(rt, 0x20 + 0x10, erst_dma); /* ERSTBA */
     w32(rt, 0x20 + 0x04, 4000);      /* IMOD: 1 ms */
     pci_irq_setup(p, 1, on_irq, NULL, &irq);
     w32(rt, 0x20, 2 | 1);            /* IMAN: IE, clear IP */
@@ -916,15 +919,15 @@ static bool controller_start(void)
     w32(op, 0x38, max_slots);
     for (uint32_t i = 1; i < 256 && i <= max_slots; i++)
         dcbaa[i] = 0;
-    w64(op, 0x30, dcbaa_phys);
+    w64(op, 0x30, dcbaa_dma);
     usb_ring_reset(&cmd_ring);
-    w64(op, 0x18, cmd_ring.phys | 1);
+    w64(op, 0x18, cmd_ring.dma | 1);
     memset(ev_ring, 0, RING_TRBS * sizeof(struct trb));
     ev_deq = 0;
     ev_cycle = 1;
     w32(rt, 0x20 + 0x08, 1);
-    w64(rt, 0x20 + 0x18, ev_phys);
-    w64(rt, 0x20 + 0x10, erst_phys_saved);
+    w64(rt, 0x20 + 0x18, ev_dma);
+    w64(rt, 0x20 + 0x10, erst_dma_saved);
     w32(rt, 0x20 + 0x04, 4000);
     w32(rt, 0x20, 2 | 1);
     w32(op, 0x00, (1u << 2) | 1u);
@@ -947,7 +950,7 @@ static int readdress(struct usb_dev *d)
     if (slot < 1 || slot > (int)max_slots)
         return -1;
     d->slot = slot;
-    dcbaa[slot] = d->ctx_phys;
+    dcbaa[slot] = d->ctx_dma;
     slot_dev[slot] = d;
     memset(d->ctx, 0, 4096);
     usb_ring_reset(&d->ep0.ring);
@@ -963,7 +966,7 @@ static int readdress(struct usb_dev *d)
     else if (hub && hub->hub)
         s[2] = out_slot(hub)[2] & 0xFFFF;
     fill_ep_ctx(in_ep(d, 1), &d->ep0, d->speed);
-    if (command(d->in_phys, 0, (TRB_ADDRESS_DEVICE << 10) | ((uint32_t)slot << 24), 2000))
+    if (command(d->in_dma, 0, (TRB_ADDRESS_DEVICE << 10) | ((uint32_t)slot << 24), 2000))
         return -2;
     d->addr = (uint8_t)(out_slot(d)[3] & 0xFF);
     uint8_t dd[18];
@@ -975,10 +978,10 @@ static int readdress(struct usb_dev *d)
         in_ctrl(d)[1] = 2;
         fill_ep_ctx(in_ep(d, 1), &d->ep0, d->speed);
         uint32_t *c = in_ep(d, 1);
-        phys_addr_t deq = d->ep0.ring.phys + (phys_addr_t)d->ep0.ring.enq * sizeof(struct trb);
+        dma_addr_t deq = d->ep0.ring.dma + (dma_addr_t)d->ep0.ring.enq * sizeof(struct trb);
         c[2] = (uint32_t)deq | d->ep0.ring.cycle;
         c[3] = (uint32_t)(deq >> 32);
-        command(d->in_phys, 0, (TRB_EVALUATE_CTX << 10) | ((uint32_t)slot << 24), 1000);
+        command(d->in_dma, 0, (TRB_EVALUATE_CTX << 10) | ((uint32_t)slot << 24), 1000);
     }
     if (usb_control(d, 0x80, 6, 0x0100, 0, dd, 18))
         return -3;

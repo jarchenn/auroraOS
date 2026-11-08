@@ -16,9 +16,11 @@
 #include "memory/uvm.h"
 #include "kalloc.h"
 #include "core/devnode.h"
+#include "core/aio.h"
 #include "lib.h"
 
 #define IO_CHUNK 4096
+#define SMALL_IO 512 /* 2.0d: transfers up to this size use a stack buffer */
 
 int g_poll_wq;
 void file_poll_wake(void) { sched_wake_all(&g_poll_wq); }
@@ -87,6 +89,9 @@ void file_put(struct file *f)
     case FK_DEV8:
         dev8_close(f);
         break;
+    case FK_AIO:
+        aio_ring_release(f->aio); /* cancels what is parked (2.0d) */
+        break;
     default:
         break;
     }
@@ -95,6 +100,16 @@ void file_put(struct file *f)
 }
 
 bool file_is_socket(const struct file *f) { return f && f->kind == FK_SOCKET; }
+
+bool file_nonblock(const struct file *f)
+{
+    if (f->flags & AURORA_O_NONBLOCK)
+        return true;
+    struct task *t = sched_current();
+    return t && t->aio_nowait;
+}
+
+bool file_inheritable(const struct file *f) { return f && f->kind != FK_AIO; }
 
 struct file *file_shm_create(uint64_t bytes, int *err)
 {
@@ -248,7 +263,7 @@ static long pipe_read(struct process *p, struct file *f, uint64_t ubuf, uint64_t
         }
         if (pp->writers == 0)
             return 0; /* EOF: every writer has closed its end */
-        if (f->flags & AURORA_O_NONBLOCK)
+        if (file_nonblock(f))
             return AE_AGAIN;
         if (task_interrupted(sched_current()))
             return AE_INTR;
@@ -289,7 +304,7 @@ static long pipe_write(struct process *p, struct file *f, uint64_t ubuf, uint64_
             file_poll_wake();
             continue;
         }
-        if (f->flags & AURORA_O_NONBLOCK)
+        if (file_nonblock(f))
             return done ? (long)done : AE_AGAIN;
         if (task_interrupted(sched_current()))
             return done ? (long)done : AE_INTR;
@@ -305,7 +320,8 @@ static long vfs_read_user(struct process *p, struct file *f, uint64_t ubuf, uint
 {
     if (!user_range_ok(p, ubuf, len, true))
         return AE_FAULT;
-    char *tmp = kmalloc(IO_CHUNK);
+    char small[SMALL_IO]; /* 2.0d: small transfers need no heap block */
+    char *tmp = len <= SMALL_IO ? small : kmalloc(IO_CHUNK);
     if (!tmp)
         return AE_NOMEM;
     uint64_t done = 0;
@@ -320,7 +336,8 @@ static long vfs_read_user(struct process *p, struct file *f, uint64_t ubuf, uint
         if ((uint64_t)r < n)
             break;
     }
-    kfree(tmp);
+    if (tmp != small)
+        kfree(tmp);
     return done ? (long)done : r;
 }
 
@@ -328,7 +345,8 @@ static long vfs_write_user(struct process *p, struct file *f, uint64_t ubuf, uin
 {
     if (!user_range_ok(p, ubuf, len, false))
         return AE_FAULT;
-    char *tmp = kmalloc(IO_CHUNK);
+    char small[SMALL_IO];
+    char *tmp = len <= SMALL_IO ? small : kmalloc(IO_CHUNK);
     if (!tmp)
         return AE_NOMEM;
     uint64_t done = 0;
@@ -341,7 +359,8 @@ static long vfs_write_user(struct process *p, struct file *f, uint64_t ubuf, uin
             break;
         done += (uint64_t)r;
     }
-    kfree(tmp);
+    if (tmp != small)
+        kfree(tmp);
     return done ? (long)done : r;
 }
 
@@ -351,6 +370,9 @@ static long sock_read_user(struct process *p, struct file *f, uint64_t ubuf, uin
      * buffer is only validated once it returns. */
     /* 1.5: up to 64 KiB per call, and O_NONBLOCK is honoured. */
     uint64_t n = MIN(len, (uint64_t)IO_CHUNK * 16);
+    /* 2.0d: a ring operation does not wait for data. */
+    if (sched_current()->aio_nowait && !(sock_poll(f->handle) & 5))
+        return AE_AGAIN;
     char *tmp = kmalloc(n ? n : 1);
     if (!tmp)
         return AE_NOMEM;
@@ -388,7 +410,7 @@ long file_read(struct process *p, struct file *f, uint64_t ubuf, uint64_t len)
         }
         return (long)len;
     }
-    case FK_TTY: return pty_read(p, f->pty, ubuf, len, (f->flags & AURORA_O_NONBLOCK) != 0);
+    case FK_TTY: return pty_read(p, f->pty, ubuf, len, file_nonblock(f));
     case FK_PTM: return ptm_read(p, f, ubuf, len);
     case FK_LOCAL: return local_recv(p, f, ubuf, len, 0, NULL, NULL, false);
     case FK_INPUT: return input_dev_read(p, f, ubuf, len);
@@ -406,6 +428,8 @@ long file_write(struct process *p, struct file *f, uint64_t ubuf, uint64_t len)
     case FK_PIPE_W: return pipe_write(p, f, ubuf, len);
     case FK_SOCKET: {
         uint64_t n = MIN(len, (uint64_t)IO_CHUNK * 16);
+        if (sched_current()->aio_nowait && !(sock_poll(f->handle) & 6))
+            return AE_AGAIN; /* 2.0d: see sock_read_user */
         char *tmp = kmalloc(n ? n : 1);
         if (!tmp)
             return AE_NOMEM;
@@ -439,6 +463,68 @@ long file_write(struct process *p, struct file *f, uint64_t ubuf, uint64_t len)
     case FK_DEV8: return dev8_write(p, f, ubuf, len);
     default: return AE_BADF;
     }
+}
+
+/* 2.0d: pread/pwrite for the ring's READ/WRITE with an offset. Regular
+ * files live in memory (VFS node data), so these never sleep. */
+long file_pread(struct process *p, struct file *f, uint64_t ubuf, uint64_t len, uint64_t off)
+{
+    if (!can_read(f))
+        return AE_BADF;
+    if (f->kind != FK_VFS)
+        return f->kind == FK_DIR ? VFS_EISDIR : AE_SPIPE;
+    if (off > UINT32_MAX)
+        return AE_INVAL;
+    if (!user_range_ok(p, ubuf, len, true))
+        return AE_FAULT;
+    char small[SMALL_IO];
+    char *tmp = len <= SMALL_IO ? small : kmalloc(IO_CHUNK);
+    if (!tmp)
+        return AE_NOMEM;
+    uint64_t done = 0;
+    long r = 0;
+    while (done < len) {
+        uint64_t n = MIN(len - done, (uint64_t)IO_CHUNK);
+        r = vfs_pread(f->handle, tmp, n, (uint32_t)MIN(off + done, (uint64_t)UINT32_MAX));
+        if (r <= 0)
+            break;
+        uaccess_copy_to(ubuf + done, tmp, (size_t)r);
+        done += (uint64_t)r;
+        if ((uint64_t)r < n)
+            break;
+    }
+    if (tmp != small)
+        kfree(tmp);
+    return done ? (long)done : r;
+}
+
+long file_pwrite(struct process *p, struct file *f, uint64_t ubuf, uint64_t len, uint64_t off)
+{
+    if (!can_write(f))
+        return AE_BADF;
+    if (f->kind != FK_VFS)
+        return AE_SPIPE;
+    if (off > UINT32_MAX || len > UINT32_MAX - off)
+        return VFS_EFBIG;
+    if (!user_range_ok(p, ubuf, len, false))
+        return AE_FAULT;
+    char small[SMALL_IO];
+    char *tmp = len <= SMALL_IO ? small : kmalloc(IO_CHUNK);
+    if (!tmp)
+        return AE_NOMEM;
+    uint64_t done = 0;
+    long r = 0;
+    while (done < len) {
+        uint64_t n = MIN(len - done, (uint64_t)IO_CHUNK);
+        uaccess_copy_from(tmp, ubuf + done, n);
+        r = vfs_pwrite(f->handle, tmp, n, (uint32_t)(off + done));
+        if (r < 0)
+            break;
+        done += (uint64_t)r;
+    }
+    if (tmp != small)
+        kfree(tmp);
+    return done ? (long)done : r;
 }
 
 long file_lseek(struct file *f, int64_t off, int whence)
@@ -652,6 +738,9 @@ int file_poll(struct file *f, int events)
         break;
     case FK_DEV8:
         r = dev8_poll(f, events);
+        break;
+    case FK_AIO:
+        r = aio_ring_poll(f->aio, events);
         break;
     case FK_SOCKET: {
         int s = sock_poll(f->handle);

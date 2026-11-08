@@ -11,7 +11,7 @@ B := $(PYTHON) tools/build.py
 MEM ?= 256M
 SMP ?= 1
 
-.PHONY: all help deps run run-bios debug test smoke integration storage network smp stress posix desktop hardware observability media fuzz-media soak check clean dist release release-test repro perf hardening fuzz fuzz-run crashcheck tls syscall-fuzz power fuzz-power network2 netfuzz storage2 users
+.PHONY: all help deps run run-bios debug test smoke integration storage network smp stress posix desktop hardware observability media fuzz-media soak check clean dist release release-test repro perf hardening fuzz fuzz-run crashcheck tls syscall-fuzz power fuzz-power network2 netfuzz storage2 users iommu aio
 
 all:
 	$(B) build --variant release
@@ -99,6 +99,16 @@ power:
 # 1.4: host fuzzers for the AML interpreter and the ACPI table parser
 fuzz-power:
 	$(PYTHON) tools/fuzz_power.py run --seconds 600
+
+# 2.0a IOMMU (Intel VT-d): DMA remapping acceptance
+iommu:
+	$(B) build --variant test
+	$(PYTHON) tools/iommu_test.py
+
+# 2.0d asynchronous I/O rings: acceptance, stress, leak checks, benchmarks
+aio:
+	$(B) build --variant test
+	$(PYTHON) tools/aio_test.py
 
 soak:
 	$(B) build --variant test

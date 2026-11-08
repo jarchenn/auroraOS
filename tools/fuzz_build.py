@@ -57,6 +57,8 @@ TARGETS = {
                "kernel/fs/path.c", "kernel/lib/string.c", "kernel/lib/crc32.c", "kernel/lib/format.c",
                "tools/fuzz/harness/media_stubs.c"],
               ["-DMEDIA_LIBFUZZER", "-I", "tests/host"]),
+    # 2.0a: the DMAR (VT-d remapping reporting) ACPI table parser.
+    "dmar": ("fuzz_dmar.c", ["kernel/drivers/dmar.c", "kernel/lib/string.c"], []),
 }
 
 BASE = ["-g", "-O1", "-std=c11", "-DAURORA_HOST=1", "-DAURORA_FUZZ=1",

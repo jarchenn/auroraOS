@@ -47,4 +47,6 @@
 #define AE_NOPROTOOPT (-157)
 #define AE_NETUNREACH (-158)
 #define AE_ALREADY (-159)
+#define AE_TIME (-133)         /* 2.0d: a ring timeout expired */
+#define AE_CANCELED (-134)     /* 2.0d: a ring operation was cancelled */
 #endif

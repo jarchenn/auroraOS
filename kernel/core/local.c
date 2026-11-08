@@ -173,7 +173,7 @@ int local_accept(struct file *lf, bool nonblock, struct file **out)
             l->npending--;
             return 0;
         }
-        if (nonblock || (lf->flags & AURORA_O_NONBLOCK))
+        if (nonblock || file_nonblock(lf))
             return AE_AGAIN;
         if (task_interrupted(sched_current()))
             return AE_INTR;
@@ -200,6 +200,8 @@ long local_send(struct process *p, struct file *f, uint64_t ubuf, uint64_t len, 
             return AE_BADF;
         if (pass[i]->kind == FK_LOCAL || pass[i]->kind == FK_LISTEN)
             return AE_INVAL; /* no socket-in-socket cycles */
+        if (!file_inheritable(pass[i]))
+            return AE_INVAL; /* 2.0d: rings stay in their process (and could form a cycle) */
     }
     struct local_msg *m = kmalloc(sizeof *m + (len ? len : 1));
     if (!m)
@@ -244,7 +246,7 @@ long local_send(struct process *p, struct file *f, uint64_t ubuf, uint64_t len, 
             wake(peer);
             return (long)len;
         }
-        if (nonblock || (f->flags & AURORA_O_NONBLOCK)) {
+        if (nonblock || file_nonblock(f)) {
             kfree(m);
             return AE_AGAIN;
         }
@@ -313,7 +315,7 @@ long local_recv(struct process *p, struct file *f, uint64_t ubuf, uint64_t len, 
         }
         if (!e->peer)
             return 0; /* peer closed and the queue is drained */
-        if (nonblock || (f->flags & AURORA_O_NONBLOCK))
+        if (nonblock || file_nonblock(f))
             return AE_AGAIN;
         if (task_interrupted(sched_current()))
             return AE_INTR;

@@ -299,6 +299,8 @@ long pty_write(struct process *p, struct pty *t, uint64_t ubuf, uint64_t len)
         /* A user-space master: wait until it can take the chunk (ONLCR may
          * double it). */
         while (t->master_open && t->master.room && t->master.room(t->master.ctx) < 2 * n) {
+            if (sched_current()->aio_nowait)
+                return done ? (long)done : AE_AGAIN; /* 2.0d: a ring write parks */
             if (task_interrupted(sched_current()))
                 return done ? (long)done : AE_INTR;
             uint64_t f = irq_save();
@@ -466,7 +468,7 @@ long ptm_read(struct process *p, struct file *f, uint64_t ubuf, uint64_t len)
             file_poll_wake();
             return (long)n;
         }
-        if (f->flags & AURORA_O_NONBLOCK)
+        if (file_nonblock(f))
             return AE_AGAIN;
         if (task_interrupted(sched_current()))
             return AE_INTR;

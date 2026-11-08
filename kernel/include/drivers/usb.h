@@ -1,6 +1,7 @@
 #ifndef AURORA_USB_H
 #define AURORA_USB_H
 #include "types.h"
+#include "drivers/dma.h"
 
 /* USB core over xHCI (0.8e). One controller; devices on root ports and
  * behind hubs; class drivers for HID (keyboard, mouse) and mass storage
@@ -21,7 +22,7 @@ typedef void (*usb_irq_cb)(struct usb_dev *d, struct usb_ep *ep, const uint8_t *
 
 struct ring {
     void *trbs; /* 256 TRBs, the last one a link back */
-    phys_addr_t phys;
+    dma_addr_t dma;
     uint32_t enq;
     uint8_t cycle;
 };
@@ -39,7 +40,7 @@ struct usb_ep {
     uint32_t residual;
     /* interrupt IN: buffer and callback */
     uint8_t *buf;
-    phys_addr_t buf_phys;
+    dma_addr_t buf_dma;
     uint32_t buf_len;
     usb_irq_cb cb;
     uint64_t completions, errors;
@@ -65,9 +66,9 @@ struct usb_dev {
     struct usb_ep eps[4];
     int neps;
     void *ctx;          /* device context (output) */
-    phys_addr_t ctx_phys;
+    dma_addr_t ctx_dma;
     void *in;           /* input context */
-    phys_addr_t in_phys;
+    dma_addr_t in_dma;
     bool is_hub;
     int hub_ports;
     void *driver;       /* class driver state */
@@ -89,8 +90,9 @@ int usb_configure_eps(struct usb_dev *d);
 int usb_irq_start(struct usb_dev *d, struct usb_ep *ep, uint32_t len, usb_irq_cb cb);
 int usb_dev_count(void);
 struct usb_dev *usb_dev_at(int i);
-/* DMA buffer (one page) for class drivers. */
-void *usb_dma_page(phys_addr_t *phys);
+/* DMA buffers for class drivers, granted to the xHCI controller (2.0a). */
+void *usb_dma_page(dma_addr_t *addr);
+void *usb_dma_alloc(size_t pages, dma_addr_t *addr);
 
 /* Class drivers */
 struct usb_desc_config;

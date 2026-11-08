@@ -19,7 +19,7 @@ Unknown numbers return `-ENOSYS`. Structures use fixed-width types only;
 their layouts are in `kernel/include/abi/aurora_abi.h` and are checked
 against the libc at compile time (`user/libc/src/abi_check.c`).
 
-## Calls (120)
+## Calls (123)
 
 Arguments and results are as written in the ABI header. "libc" lists the
 functions in Aurora's libc layer (`user/libc/src`) that issue the call. A "-"
@@ -206,7 +206,15 @@ takes and return 0 (actions) or the value asked for (getters), or -errno.
 | 262 | `SYS_SANDBOX` | (op AURORA_SB_*, struct aurora_sandbox *) | - | narrow-only grants, inherited | `aurora_sandbox_apply`, `aurora_sandbox_get` |
 | 263 | `SYS_AUDIT` | (op AURORA_AUDIT_*, const char *text or buf, uint64 len) | - |  | `aurora_audit`, `aurora_audit_stats` |
 
-## Error numbers (54)
+### 2.0d: asynchronous I/O rings (numbers 320-329; see the 2.0d section)
+
+| No. | Call | Arguments | Result | Notes | libc |
+|---:|---|---|---|---|---|
+| 320 | `SYS_AIO_SETUP` | (struct aurora_aio_params *) | ring descriptor |  | - |
+| 321 | `SYS_AIO_ENTER` | (ring, to_submit, min_complete, flags, int64 timeout_ns) | SQEs consumed |  | - |
+| 322 | `SYS_AIO_STATS` | (ring, struct aurora_aio_stats *) | - |  | - |
+
+## Error numbers (56)
 
 | Name | Value |
 |---|---:|
@@ -242,6 +250,8 @@ takes and return 0 (actions) or the value asked for (getters), or -errno.
 | `EPIPE` | 32 |
 | `ERANGE` | 34 |
 | `EDEADLK` | 45 |
+| `ETIME` | 62 |
+| `ECANCELED` | 140 |
 | `ENOSYS` | 88 |
 | `ENOTEMPTY` | 90 |
 | `ENAMETOOLONG` | 91 |

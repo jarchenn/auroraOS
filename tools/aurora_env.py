@@ -272,12 +272,33 @@ def ovmf():
     return None, None
 
 
+def iommu_enabled() -> bool:
+    """2.0a: AURORA_TEST_IOMMU=1 runs a suite on q35 with QEMU's Intel VT-d
+    model (DMA remapping, interrupt remapping, caching mode). Unset: the
+    reference `pc` machine, which has no IOMMU (and no DMAR table)."""
+    return os.environ.get("AURORA_TEST_IOMMU", "0") not in ("", "0")
+
+
+def machine_args() -> list:
+    if iommu_enabled():
+        # kernel-irqchip=split is what VT-d interrupt remapping needs under
+        # KVM; under TCG the interrupt controllers are emulated either way.
+        # The IOMMU is created before the PCI devices it translates.
+        return ["-machine", "q35,kernel-irqchip=split",
+                "-device", os.environ.get("AURORA_TEST_IOMMU_DEV", "intel-iommu,intremap=on,caching-mode=on")]
+    return ["-machine", "pc"]
+
+
 def qemu_command(image, vars_copy, memory="256M", firmware="uefi", serial=None,
                  qmp=None, display=None, extra=None, no_reboot=True, gdb=False,
                  data_disk=None, network=None, smp=1):
     """Build the reference QEMU command line as a list of arguments."""
-    cmd = [require("qemu-system-x86_64", qemu()),
-           "-machine", "pc",
+    # TCG's default translation-block cache is 1 GiB per instance, which the
+    # CI host cannot back when several QEMUs run at once (AURORA_TCG_TB_MB
+    # overrides; the cache size does not affect behaviour).
+    tb_mb = os.environ.get("AURORA_TCG_TB_MB", "256")
+    cmd = [require("qemu-system-x86_64", qemu())] + machine_args() + [
+           "-accel", f"tcg,tb-size={tb_mb}",
            # 0.9: SMEP/SMAP/UMIP and RDRAND/RDSEED (all emulated by TCG).
            "-cpu", "qemu64,+nx,+smep,+smap,+umip,+rdrand,+rdseed",
            "-smp", str(smp),

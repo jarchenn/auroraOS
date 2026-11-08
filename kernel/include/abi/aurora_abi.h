@@ -154,6 +154,13 @@ enum aurora_syscall {
     SYS_ACCOUNT = 261,      /* (op AURORA_ACCT_*, const void *arg, void *buf, uint64 len) */
     SYS_SANDBOX = 262,      /* (op AURORA_SB_*, struct aurora_sandbox *): narrow-only grants, inherited */
     SYS_AUDIT = 263,        /* (op AURORA_AUDIT_*, const char *text or buf, uint64 len) */
+
+    /* 2.0d: asynchronous I/O rings (numbers 320-329; see the 2.0d section) */
+    SYS_AIO_SETUP = 320,    /* (struct aurora_aio_params *) -> ring descriptor */
+    SYS_AIO_ENTER = 321,    /* (ring, to_submit, min_complete, flags, int64 timeout_ns) -> SQEs consumed */
+    SYS_AIO_STATS = 322,    /* (ring, struct aurora_aio_stats *) */
+    SYS_AIO_FIRST = 320,
+    SYS_AIO_LAST = 329,     /* 323-329 reserved for 2.0b/2.0c (handles, registered buffers) */
 };
 
 /* errno values (negated in system call results). Identical to newlib. */
@@ -189,6 +196,8 @@ enum aurora_syscall {
 #define AURORA_EPIPE 32
 #define AURORA_ERANGE 34
 #define AURORA_EDEADLK 45
+#define AURORA_ETIME 62       /* 2.0d: a ring timeout expired */
+#define AURORA_ECANCELED 140  /* 2.0d: a ring operation was cancelled */
 #define AURORA_ENOSYS 88
 #define AURORA_ENOTEMPTY 90
 #define AURORA_ENAMETOOLONG 91
@@ -1087,6 +1096,135 @@ struct aurora_audit_stats {
     uint64_t seq;             /* sequence number of the last event */
     uint32_t persistent;      /* 1 when /home is on a disk */
     uint32_t reserved;
+};
+
+/* ---- 2.0d: asynchronous I/O rings ------------------------------------------
+ * A submission queue (SQ) of fixed 64-byte entries and a completion queue
+ * (CQ) of 16-byte entries in one region of kernel-owned pages that
+ * SYS_AIO_SETUP maps into the calling process (read/write) and names with a
+ * ring descriptor. Layout of the region (offsets in struct aurora_aio_params
+ * and in the header itself):
+ *
+ *   0          struct aurora_aio_ring (header, one page)
+ *   sqes_off   struct aurora_aio_sqe[sq_entries]
+ *   cqes_off   struct aurora_aio_cqe[cq_entries]
+ *
+ * Ownership of the indexes (free-running 32-bit counters; slot = index &
+ * mask): the program writes sq_tail and cq_head, the kernel writes sq_head
+ * and cq_tail. Producer: fill the slot, then store the tail with release
+ * ordering; consumer: load the tail with acquire ordering, read the slot,
+ * then store the head with release ordering. The kernel never trusts a
+ * value the program wrote: it keeps its own copies of sq_head, cq_tail and
+ * the sizes, copies each SQE once before looking at it, rejects a sq_tail
+ * more than sq_entries ahead (SYS_AIO_ENTER fails with EINVAL) and treats a
+ * cq_head that makes the CQ look over-full as a full CQ.
+ *
+ * Every SQE produces exactly one CQE carrying its user_data. Objects are
+ * named by descriptor (fd), resolved when the SQE is consumed (2.0b will
+ * accept capability handles in the same field). Operations that would wait
+ * (data not there yet, a timer) are parked in the kernel and make progress
+ * whenever a thread of the owning process is inside SYS_AIO_ENTER; there is
+ * no kernel worker thread. CONNECT and FSYNC run to completion inside
+ * SYS_AIO_ENTER (bounded by their timeout / the disk).
+ *
+ * Bounds: at most cq_entries operations are in flight per ring (parked plus
+ * completed-but-not-yet-in-the-CQ); a CQE that finds the CQ full waits in a
+ * kernel backlog of the same size (header flag AURORA_AIO_RING_CQ_OVERFLOW)
+ * and is moved in, in order, on the next SYS_AIO_ENTER. With the in-flight
+ * limit reached, SYS_AIO_ENTER consumes no more SQEs (EBUSY if it consumed
+ * none). CQEs are never dropped.
+ *
+ * Rings are not inherited: fork, spawn and descriptor passing leave them
+ * behind (the child has neither the descriptor nor the mapping), and exec
+ * closes them. Closing the last descriptor cancels whatever is parked.
+ */
+#define AURORA_AIO_MAX_SQ 1024u
+#define AURORA_AIO_MAX_CQ 4096u
+#define AURORA_AIO_MAX_RINGS 8u      /* per process */
+#define AURORA_AIO_OFF_CURRENT (~0ull) /* READ/WRITE: use (and advance) the descriptor's offset */
+
+struct aurora_aio_params {
+    uint32_t sq_entries; /* in: power of two, 1..AURORA_AIO_MAX_SQ */
+    uint32_t cq_entries; /* in: 0 (= 2 * sq_entries) or a power of two >= sq_entries, <= MAX_CQ; out: actual */
+    uint32_t flags;      /* in: AURORA_AIO_SETUP_* */
+    uint32_t features;   /* out: AURORA_AIO_FEAT_* */
+    uint64_t ring_addr;  /* out: user address of the region */
+    uint64_t ring_size;  /* out: bytes */
+    uint32_t sqes_off, cqes_off; /* out */
+    uint32_t reserved[6];        /* must be 0 */
+};
+#define AURORA_AIO_SETUP_CLOEXEC 1u /* the descriptor gets FD_CLOEXEC (rings are closed by exec anyway) */
+#define AURORA_AIO_FEAT_NOWAIT 1u   /* AURORA_AIO_SQE_NOWAIT is understood */
+#define AURORA_AIO_FEAT_BACKLOG 2u  /* CQ overflow goes to an ordered kernel backlog, never dropped */
+
+struct aurora_aio_ring {
+    uint32_t sq_head;  /* kernel: next SQE it will consume */
+    uint32_t pad0[15];
+    uint32_t sq_tail;  /* program: one past the last SQE it published */
+    uint32_t pad1[15];
+    uint32_t cq_head;  /* program: next CQE it will read */
+    uint32_t pad2[15];
+    uint32_t cq_tail;  /* kernel: one past the last CQE it posted */
+    uint32_t pad3[15];
+    /* written by the kernel at setup (informational: the kernel uses its own copies) */
+    uint32_t sq_entries, sq_mask, cq_entries, cq_mask;
+    uint32_t sqes_off, cqes_off;
+    uint32_t flags;       /* kernel: AURORA_AIO_RING_* */
+    uint32_t cq_overflow; /* kernel: CQEs that had to wait in the backlog (since setup) */
+    uint32_t sq_invalid;  /* kernel: SQEs rejected as malformed (since setup) */
+    uint32_t pad4[7];
+};
+#define AURORA_AIO_RING_CQ_OVERFLOW 1u /* CQEs are waiting in the kernel backlog: reap, then enter */
+
+enum aurora_aio_op {
+    AURORA_AIO_OP_NOP = 0,     /* res 0 */
+    AURORA_AIO_OP_READ = 1,    /* fd, addr = buffer, len, off (or OFF_CURRENT) -> bytes */
+    AURORA_AIO_OP_WRITE = 2,   /* fd, addr, len, off -> bytes */
+    AURORA_AIO_OP_FSYNC = 3,   /* fd -> 0 */
+    AURORA_AIO_OP_POLL = 4,    /* fd, op_flags = AURORA_POLL* events -> revents (one-shot) */
+    AURORA_AIO_OP_SEND = 5,    /* fd (TCP/UDP or local socket), addr, len -> bytes */
+    AURORA_AIO_OP_RECV = 6,    /* fd, addr, len -> bytes (0 = peer closed) */
+    AURORA_AIO_OP_ACCEPT = 7,  /* fd (listening local socket), op_flags = O_CLOEXEC|O_NONBLOCK -> new fd */
+    AURORA_AIO_OP_CONNECT = 8, /* fd (TCP/UDP socket), addr = struct aurora_sockaddr *, off = timeout ms (0 = 5000) */
+    AURORA_AIO_OP_TIMEOUT = 9, /* addr = struct aurora_timespec * (relative), off = completion count -> -ETIME or 0 */
+    AURORA_AIO_OP_CANCEL = 10, /* addr = user_data of the target, op_flags = CANCEL_ALL -> 0 / count, -ENOENT */
+    AURORA_AIO_OP_COUNT = 11,
+};
+#define AURORA_AIO_SQE_NOWAIT 1u     /* complete with -EAGAIN instead of parking */
+#define AURORA_AIO_CANCEL_ALL 1u     /* cancel every parked operation with that user_data; res = count */
+
+struct aurora_aio_sqe {
+    uint8_t opcode;      /* AURORA_AIO_OP_* */
+    uint8_t flags;       /* AURORA_AIO_SQE_* */
+    uint16_t reserved0;  /* must be 0 */
+    int32_t fd;          /* descriptor the operation names (2.0b: or a handle) */
+    uint64_t off;
+    uint64_t addr;
+    uint32_t len;
+    uint32_t op_flags;
+    uint64_t user_data;  /* copied into the CQE */
+    uint64_t reserved[3];/* must be 0 */
+};
+
+struct aurora_aio_cqe {
+    uint64_t user_data;
+    int32_t res;         /* result, or -errno */
+    uint32_t flags;      /* 0 */
+};
+
+/* SYS_AIO_ENTER: consumes up to to_submit published SQEs, makes progress on
+ * parked operations, then (if min_complete > 0 and timeout_ns != 0) waits
+ * until the CQ holds at least min_complete CQEs, the timeout passes
+ * (timeout_ns < 0: none), or a signal arrives. Returns the number of SQEs
+ * consumed; if it consumed none: -EINTR (signal), -ETIME (timeout), -EBUSY
+ * (in-flight limit reached), or 0. flags must be 0. */
+
+struct aurora_aio_stats {
+    uint64_t submitted, completed, cancelled, invalid;
+    uint64_t parked_total, retries, overflowed, enters, waits;
+    uint32_t parked_now, backlog_now, sq_entries, cq_entries;
+    uint32_t rings_open;       /* rings open in the whole system */
+    uint32_t ops_parked;       /* operations parked in the whole system */
 };
 
 #endif

@@ -38,6 +38,7 @@
 #include "drivers/pic.h"
 #include "drivers/pci.h"
 #include "drivers/hpet.h"
+#include "drivers/iommu.h"
 #include "drivers/cpuidle.h"
 #include "memory/physical.h"
 #include "memory/virtual.h"
@@ -180,6 +181,10 @@ int suspend_enter(void)
         acpi_sleep_early_wake(3);
         pic_resume();
         pit_resume();
+        /* 2.0a (D-2.0a-9): IOMMU before the IOAPIC (its saved entries are in
+         * remappable format) and before any device can DMA. */
+        if (vtd_resume())
+            fail("the IOMMU did not come back");
         apic_resume_bsp();
     }
     cpu_sti();

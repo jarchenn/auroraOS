@@ -56,6 +56,7 @@ struct task {
     bool in_sigsuspend;
     uint64_t saved_mask; /* sigsuspend: mask to restore after the handler */
     uint32_t sys_restart; /* system call number + 1 if it may be restarted (SA_RESTART) */
+    bool aio_nowait;     /* 2.0d: running a ring operation: blocking points return AE_AGAIN */
     uint8_t fpu[512] __attribute__((aligned(16))); /* FXSAVE image of a user task */
 };
 

@@ -5,6 +5,7 @@
  * synchronous control queue). */
 #include "drivers/virtio_gpu.h"
 #include "drivers/virtio.h"
+#include "drivers/dma.h"
 #include "drivers/pci.h"
 #include "drivers/hwinfo.h"
 #include "memory/uvm.h"
@@ -106,7 +107,8 @@ static struct {
     uint16_t notify_off;
     struct virtq q;
     uint8_t *cmd, *resp;   /* one page each */
-    phys_addr_t cmd_phys, resp_phys;
+    dma_addr_t cmd_phys, resp_phys; /* device addresses (2.0a DMA API) */
+    const struct pci_dev *pdev;
     int nout;
     struct vgpu_output out[VGPU_MAX_OUTPUTS];
     struct {
@@ -213,7 +215,7 @@ static bool setup_queue(void)
     size_t desc = 16u * num, avail = 6u + 2u * num, used = 6u + 8u * num;
     size_t bytes = ((desc + avail + 4095) & ~(size_t)4095) + ((used + 4095) & ~(size_t)4095);
     G.q.pages = bytes / 4096;
-    uint8_t *mem = dma_alloc(G.q.pages, &G.q.phys);
+    uint8_t *mem = dma_alloc(G.pdev, G.q.pages, &G.q.dma);
     if (!mem)
         return false;
     G.q.num = num;
@@ -227,9 +229,9 @@ static bool setup_queue(void)
     G.q.free_head = 0;
     G.q.num_free = num;
     G.q.last_used = 0;
-    w64(C_QDESC, G.q.phys);
-    w64(C_QDRIVER, G.q.phys + desc);
-    w64(C_QDEVICE, G.q.phys + used_off);
+    w64(C_QDESC, G.q.dma);
+    w64(C_QDRIVER, G.q.dma + desc);
+    w64(C_QDEVICE, G.q.dma + used_off);
     G.notify_off = c16(C_QNOTIFYOFF);
     w16(C_QENABLE, 1);
     return true;
@@ -259,8 +261,8 @@ static bool setup_output(int i)
     a->nr_entries = (uint32_t)n;
     for (int k = 0; k < n; k++) {
         size_t cp = MIN((size_t)BACKING_CHUNK_PAGES, pages - (size_t)k * BACKING_CHUNK_PAGES);
-        phys_addr_t ph;
-        uint8_t *mem = dma_alloc(cp, &ph);
+        dma_addr_t ph;
+        uint8_t *mem = dma_alloc(G.pdev, cp, &ph);
         if (!mem)
             return false;
         G.back[i].chunk[k] = mem;
@@ -297,6 +299,7 @@ bool virtio_gpu_init(void)
     const struct pci_dev *d = pci_find(0x1AF4, 0x1050);
     if (!d)
         return false;
+    G.pdev = d;
     pci_enable_mmio(d);
     if (!find_caps(d)) {
         klog("virtio-gpu: modern capabilities missing (legacy-only device?)");
@@ -324,8 +327,8 @@ bool virtio_gpu_init(void)
         klog("virtio-gpu: features refused");
         return false;
     }
-    G.cmd = dma_alloc(1, &G.cmd_phys);
-    G.resp = dma_alloc(1, &G.resp_phys);
+    G.cmd = dma_alloc(G.pdev, 1, &G.cmd_phys);
+    G.resp = dma_alloc(G.pdev, 1, &G.resp_phys);
     if (!G.cmd || !G.resp || !setup_queue()) {
         w8(C_STATUS, ST_FAILED);
         return false;

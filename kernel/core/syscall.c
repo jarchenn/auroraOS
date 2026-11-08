@@ -43,6 +43,9 @@
 #include "core/random.h"
 #include "core/kcov.h"
 #include "core/clock.h"
+/* 2.0d */
+#include "core/sysio.h"
+#include "core/aio.h"
 
 #ifndef AURORA_VERSION
 #define AURORA_VERSION "0.7.0"
@@ -119,6 +122,8 @@ long errno_from(long e)
     case AE_NOPROTOOPT: return -AURORA_ENOPROTOOPT;
     case AE_NETUNREACH: return -AURORA_ENETUNREACH;
     case AE_ALREADY: return -AURORA_EALREADY;
+    case AE_TIME: return -AURORA_ETIME;
+    case AE_CANCELED: return -AURORA_ECANCELED;
     default: return -AURORA_EIO;
     }
 }
@@ -556,7 +561,7 @@ static long sys_poll(struct process *p, uint64_t ufds, uint64_t n, int64_t timeo
                 fds[i].revents = AURORA_POLLNVAL;
             } else {
                 sockets |= file_is_socket(f);
-                fds[i].revents = (int16_t)file_poll(f, fds[i].events);
+                fds[i].revents = (int16_t)sysio_poll(f, fds[i].events);
             }
             ready += fds[i].revents != 0;
         }
@@ -947,8 +952,6 @@ static long do_recvfrom(int s, void *buf, uint64_t len, void *ctx)
     return r;
 }
 
-/* ---- system -------------------------------------------------------------------- */
-
 /* ---- 0.7: shared memory and local sockets ------------------------------------ */
 
 static long install_new(struct process *p, struct file *f, uint64_t flags)
@@ -1034,25 +1037,20 @@ static long sys_bind2(struct process *p, uint64_t fd, uint64_t usa)
     return sock_bind2(s, &a, port);
 }
 
+long sysio_accept_peer(struct process *p, struct file *lf, uint64_t flags, struct netaddr *a, uint16_t *port);
+static struct file *fd_hold(struct process *p, uint64_t fd);
+
 static long sys_accept2(struct process *p, uint64_t fd, uint64_t upeer, uint64_t flags)
 {
-    int s = sock_of(p, fd);
-    if (s < 0)
-        return s;
     if (flags & ~(uint64_t)(AURORA_O_NONBLOCK | AURORA_O_CLOEXEC))
         return AE_INVAL;
+    struct file *lf = fd_hold(p, fd);
+    if (!lf)
+        return AE_BADF;
     struct netaddr a;
     uint16_t port = 0;
-    int ns = sock_accept(s, &a, &port, sock_flags_of(p, fd, 0));
-    if (ns < 0)
-        return ns;
-    struct file *f = file_new(FK_SOCKET, AURORA_O_RDWR);
-    if (!f) {
-        sock_close(ns);
-        return AE_NOMEM;
-    }
-    f->handle = ns;
-    long nfd = install_new(p, f, flags);
+    long nfd = lf->kind == FK_SOCKET ? sysio_accept_peer(p, lf, flags, &a, &port) : AE_NOTSOCK;
+    file_put(lf);
     if (nfd >= 0 && sa_out(p, upeer, &a, port)) {
         proc_fd_close(p, (int)nfd);
         return AE_FAULT;
@@ -1274,6 +1272,108 @@ static long sys_shutdown(struct process *p, uint64_t fd, uint64_t how)
     return s < 0 ? s : sock_shutdown(s, (int)how);
 }
 
+/* ---- 2.0d: descriptor operations shared by the system calls and the ring --
+ * Each of these is the one implementation of an operation on an open
+ * descriptor: SYS_READ/WRITE/FSYNC/SEND/RECV/ACCEPT/CONNECT/POLL call them,
+ * and so do the ring's READ/WRITE/FSYNC/SEND/RECV/ACCEPT/CONNECT/POLL
+ * operations (core/aio.c). A permission or sandbox check added for one of
+ * these operations belongs here, so that both paths get it. The caller
+ * holds a reference on `f`. In a ring operation, task->aio_nowait is set
+ * and every blocking point returns AE_AGAIN instead of sleeping. */
+
+long sysio_read(struct process *p, struct file *f, uint64_t ubuf, uint64_t len)
+{
+    return file_read(p, f, ubuf, len);
+}
+
+long sysio_write(struct process *p, struct file *f, uint64_t ubuf, uint64_t len)
+{
+    return file_write(p, f, ubuf, len);
+}
+
+long sysio_pread(struct process *p, struct file *f, uint64_t ubuf, uint64_t len, uint64_t off)
+{
+    return file_pread(p, f, ubuf, len, off);
+}
+
+long sysio_pwrite(struct process *p, struct file *f, uint64_t ubuf, uint64_t len, uint64_t off)
+{
+    return file_pwrite(p, f, ubuf, len, off);
+}
+
+/* 1.7: a file on a /media mount is written back through its backend
+ * (and the medium flushed); anything else commits /home. */
+long sysio_fsync(struct process *p, struct file *f)
+{
+    UNUSED(p);
+    if (f->kind == FK_VFS)
+        return vfs_fsync(f->handle);
+    return vfs_sync();
+}
+
+int sysio_poll(struct file *f, int events) { return file_poll(f, events); }
+
+long sysio_send(struct process *p, struct file *f, uint64_t ubuf, uint64_t len)
+{
+    if (f->kind == FK_LOCAL)
+        return local_send(p, f, ubuf, len, NULL, 0, false); /* file_nonblock() covers the ring */
+    if (f->kind != FK_SOCKET)
+        return AE_NOTSOCK;
+    if (sched_current()->aio_nowait && !(sock_poll(f->handle) & 6))
+        return AE_AGAIN;
+    return net_buffer_call(p, f->handle, ubuf, len, false, do_send, NULL);
+}
+
+long sysio_recv(struct process *p, struct file *f, uint64_t ubuf, uint64_t len, uint64_t timeout_ms)
+{
+    if (f->kind == FK_LOCAL)
+        return local_recv(p, f, ubuf, len, 0, NULL, NULL, false); /* no timeout on local sockets */
+    if (f->kind != FK_SOCKET)
+        return AE_NOTSOCK;
+    if (sched_current()->aio_nowait && !(sock_poll(f->handle) & 5))
+        return AE_AGAIN;
+    struct netargs na = { timeout_ms, 0, 0 };
+    return net_buffer_call(p, f->handle, ubuf, len, true, do_recv, &na);
+}
+
+/* 1.5: a listening TCP socket (SYS_LISTEN) accepts here too, for
+ * SYS_ACCEPT2 and the ring's ACCEPT; it does not wait when the descriptor
+ * is non-blocking or in a ring operation. */
+long sysio_accept_peer(struct process *p, struct file *lf, uint64_t flags, struct netaddr *a, uint16_t *port)
+{
+    if (lf->kind == FK_SOCKET) {
+        bool nowait = (lf->flags & AURORA_O_NONBLOCK) || sched_current()->aio_nowait;
+        int ns = sock_accept(lf->handle, a, port, nowait ? SOCKF_NONBLOCK : 0);
+        if (ns < 0)
+            return ns;
+        struct file *f = file_new(FK_SOCKET, AURORA_O_RDWR);
+        if (!f) {
+            sock_close(ns);
+            return AE_NOMEM;
+        }
+        f->handle = ns;
+        return install_new(p, f, flags);
+    }
+    struct file *f;
+    int r = local_accept(lf, false, &f); /* blocks unless O_NONBLOCK (or a ring operation) */
+    return r ? r : install_new(p, f, flags);
+}
+
+long sysio_accept(struct process *p, struct file *lf, uint64_t flags)
+{
+    struct netaddr a;
+    uint16_t port = 0;
+    return sysio_accept_peer(p, lf, flags, &a, &port);
+}
+
+long sysio_connect(struct process *p, struct file *f, uint32_t ip_be, uint16_t port, uint64_t timeout_ms)
+{
+    UNUSED(p);
+    if (f->kind != FK_SOCKET)
+        return AE_NOTSOCK;
+    return sock_connect(f->handle, ip_be, port, timeout_ms ? timeout_ms : 5000);
+}
+
 static long sys_shm_create(struct process *p, uint64_t size, uint64_t flags)
 {
     int err = 0;
@@ -1330,11 +1430,20 @@ static long sys_accept(struct process *p, int fd, uint64_t flags)
     struct file *lf = proc_fd_get(p, fd);
     if (!lf)
         return AE_BADF;
-    struct file *f;
     file_ref(lf); /* 0.9: survive a concurrent close during the block (see SYS_READ) */
-    int r = local_accept(lf, false, &f); /* blocks unless the listener is O_NONBLOCK */
+    long r = sysio_accept(p, lf, flags);
     file_put(lf);
-    return r ? r : install_new(p, f, flags);
+    return r;
+}
+
+/* 2.0d: the common shape of a descriptor system call: look the descriptor
+ * up and hold a reference across the (possibly blocking) operation. */
+static struct file *fd_hold(struct process *p, uint64_t fd)
+{
+    struct file *f = proc_fd_get(p, (int)fd);
+    if (f)
+        file_ref(f);
+    return f;
 }
 
 static long sys_sendmsg(struct process *p, int fd, uint64_t umsg)
@@ -1707,25 +1816,15 @@ void syscall_dispatch(struct interrupt_frame *f)
          * or its socket/pipe/pty end under us (use-after-free found by the
          * syscall fuzzer at -smp 4; the freed object's 0xDD poison turned it
          * into a clean fault). */
-        struct file *fl = proc_fd_get(p, (int)a);
-        if (fl) {
-            file_ref(fl);
-            r = file_read(p, fl, b, c);
-            file_put(fl);
-        } else {
-            r = AE_BADF;
-        }
+        struct file *fl = fd_hold(p, a);
+        r = fl ? sysio_read(p, fl, b, c) : AE_BADF;
+        file_put(fl);
         break;
     }
     case SYS_WRITE: {
-        struct file *fl = proc_fd_get(p, (int)a);
-        if (fl) {
-            file_ref(fl);
-            r = file_write(p, fl, b, c);
-            file_put(fl);
-        } else {
-            r = AE_BADF;
-        }
+        struct file *fl = fd_hold(p, a);
+        r = fl ? sysio_write(p, fl, b, c) : AE_BADF;
+        file_put(fl);
         break;
     }
     case SYS_LSEEK: {
@@ -1816,22 +1915,29 @@ void syscall_dispatch(struct interrupt_frame *f)
     }
     case SYS_ACCESS: r = sys_access(p, a, (int)b); break;
     case SYS_SYNC: vfs_sync(); r = 0; break;
-    case SYS_FSYNC: r = proc_fd_get(p, (int)a) ? vfs_sync() : AE_BADF; break;
-    case SYS_SOCKET: r = sys_socket(p, a); break;
-    case SYS_CONNECT: {
-        int s = sock_of(p, a);
-        r = s < 0 ? s : sock_connect(s, (uint32_t)b, (uint16_t)c, d ? d : 5000);
+    case SYS_FSYNC: {
+        struct file *fl = fd_hold(p, a);
+        r = fl ? sysio_fsync(p, fl) : AE_BADF;
+        file_put(fl);
         break;
     }
-    case SYS_SEND: {
-        int s = sock_of(p, a);
-        r = s < 0 ? s : net_buffer_call(p, s, b, c, false, do_send, NULL);
+    case SYS_SOCKET: r = sys_socket(p, a); break;
+    case SYS_CONNECT: {
+        struct file *fl = fd_hold(p, a);
+        r = fl ? sysio_connect(p, fl, (uint32_t)b, (uint16_t)c, d) : AE_BADF;
+        file_put(fl);
+        break;
+    }
+    case SYS_SEND: { /* 2.0d: also local sockets (bytes only) */
+        struct file *fl = fd_hold(p, a);
+        r = fl ? sysio_send(p, fl, b, c) : AE_BADF;
+        file_put(fl);
         break;
     }
     case SYS_RECV: {
-        int s = sock_of(p, a);
-        struct netargs na = { d, 0, 0 };
-        r = s < 0 ? s : net_buffer_call(p, s, b, c, true, do_recv, &na);
+        struct file *fl = fd_hold(p, a);
+        r = fl ? sysio_recv(p, fl, b, c, d) : AE_BADF;
+        file_put(fl);
         break;
     }
     case SYS_RESOLVE: r = sys_resolve(p, a, b, c, d, e); break;
@@ -2033,6 +2139,10 @@ void syscall_dispatch(struct interrupt_frame *f)
     case SYS_ACCOUNT: r = sys_account(p, a, b, c, d); break;
     case SYS_SANDBOX: r = sys_sandbox(p, a, b); break;
     case SYS_AUDIT: r = sys_audit(p, a, b, c); break;
+    /* ---- 2.0d (numbers 320-329): ring operations run through sysio_* ---- */
+    case SYS_AIO_SETUP: r = aio_setup(p, a); break;
+    case SYS_AIO_ENTER: r = aio_enter(p, (int)a, b, c, d, (int64_t)e); break;
+    case SYS_AIO_STATS: r = aio_stats(p, (int)a, b); break;
     default: r = AE_NOSYS; break;
     }
     TRACE(AURORA_TRC_SYSCALL, AURORA_TR_SYS_EXIT, nr, r);

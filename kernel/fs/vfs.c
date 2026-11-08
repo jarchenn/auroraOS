@@ -552,6 +552,26 @@ int vfs_close(int fd)
     return r;
 }
 
+/* Merge of 2.0d with 1.7: what close would make durable, now (fsync,
+ * the ring's FSYNC). A /media file is written back through its backend,
+ * which also flushes the medium; a file in a persistent /home is
+ * committed; then the device is synced. */
+int vfs_fsync(int fd)
+{
+    struct open_file *f = get_fd(fd);
+    if (!f)
+        return VFS_EBADF;
+    struct vfs_node *n = f->node;
+    if (f->wrote) {
+        int r = persist(n);
+        if (r)
+            return r;
+    }
+    if (n->fs->flush)
+        return VFS_OK; /* the backend's write-back ends with the medium's flush */
+    return vfs_sync();
+}
+
 int vfs_read(int fd, void *buf, size_t n)
 {
     struct open_file *f = get_fd(fd);
@@ -585,6 +605,39 @@ int vfs_write(int fd, const void *buf, size_t n)
         return r;
     f->wrote = true;
     f->offset += (uint32_t)n;
+    generation++;
+    return (int)n;
+}
+
+int vfs_pread(int fd, void *buf, size_t n, uint32_t offset)
+{
+    struct open_file *f = get_fd(fd);
+    if (!f || !(f->flags & VFS_O_READ))
+        return VFS_EBADF;
+    struct vfs_node *node = f->node;
+    if (offset >= node->size)
+        return 0;
+    size_t avail = node->size - offset;
+    if (n > avail)
+        n = avail;
+    if (n > INT32_MAX)
+        n = INT32_MAX;
+    memcpy(buf, node->data + offset, n);
+    return (int)n;
+}
+
+int vfs_pwrite(int fd, const void *buf, size_t n, uint32_t offset)
+{
+    struct open_file *f = get_fd(fd);
+    if (!f || !(f->flags & VFS_O_WRITE))
+        return VFS_EBADF;
+    if (n > RAMFS_MAX_FILE || (uint64_t)offset + n > UINT32_MAX)
+        return VFS_EFBIG;
+    f->node->mtime = now_s();
+    int r = f->node->fs->write(f->node, offset, buf, (uint32_t)n);
+    if (r)
+        return r;
+    f->wrote = true;
     generation++;
     return (int)n;
 }

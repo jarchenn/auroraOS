@@ -21,5 +21,7 @@ bool acpi_power_button_pressed(void);
 uint16_t acpi_sci_irq(void);
 bool acpi_setup_sci(void); /* routes the SCI and enables the power button */
 const char *acpi_describe(void);
+/* Readable view of a firmware table (HHDM or a read-only MMIO mapping). */
+const uint8_t *acpi_map_table(uint64_t phys, uint32_t len);
 
 #endif

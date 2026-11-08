@@ -300,6 +300,17 @@ methods for Chinese and Korean, Hangul and kanji outside JIS X 0208 in the
 font, bidi-aware caret movement in Notes (its grid shows shaped right-to-left
 rows, but the caret moves logically), vertical text, display hot-plug and
 per-output resolution changes on virtio-gpu.
+## 2.0a: IOMMU (done on `roadmap-2.0a`; not yet merged)
+
+First slice of 2.0 (user-space drivers behind an IOMMU with capability
+handles). 2.0a adds Intel VT-d DMA remapping and a per-device DMA mapping
+API that every kernel driver was converted to use, so that with the IOMMU on
+each device can reach only buffers granted to it; the acceptance test is a
+malicious driver that is blocked and faulted when it tries to DMA elsewhere.
+Design in [iommu.md](iommu.md), decisions D-2.0a-*, evidence in `STATUS.md`
+(the "2.0a" section). Later slices (2.0b capability handles, 2.0c user-space
+drivers, 2.0d async rings) build on the DMA API. Built from v0.9.0; the S3
+save/restore of IOMMU state is left as an integration merge task (D-2.0a-9).
 
 ## Later items (from the 0.1 roadmap)
 

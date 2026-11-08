@@ -109,8 +109,8 @@ int main(int argc, char **argv)
     uint64_t ms = aurora_uptime_ms() - t0;
     printf("BLKTEST %s dev=%s sectors=%llu bad=%d crc=%08x ms=%llu\n", argv[1], bi.name,
            (unsigned long long)total, bad, crc, (unsigned long long)ms);
-    aurora_test_event("BLKTEST op=%s dev=%s sectors=%llu bad=%d crc=%08x", argv[1], bi.name,
-                      (unsigned long long)total, bad, crc);
+    aurora_test_event("BLKTEST op=%s dev=%s sectors=%llu bad=%d crc=%08x ms=%llu", argv[1], bi.name,
+                      (unsigned long long)total, bad, crc, (unsigned long long)ms);
     close(fd);
     return bad ? 1 : 0;
 }

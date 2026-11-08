@@ -2,9 +2,10 @@
 #define AURORA_VIRTIO_H
 #include "types.h"
 #include "drivers/pci.h"
+#include "drivers/dma.h"
 
 /* Legacy ("transitional") virtio over PCI I/O BAR0, as exposed by QEMU's
- * virtio-*-pci devices. Split virtqueues in physically contiguous memory.
+ * virtio-*-pci devices. Split virtqueues in memory from the DMA API (drivers/dma.h).
  *
  * Ownership: a descriptor belongs to the device from the moment its head is
  * published in the avail ring until it appears in the used ring; the driver
@@ -52,12 +53,12 @@ struct virtq {
     uint16_t free_head;
     uint16_t num_free;
     uint16_t last_used;
-    phys_addr_t phys;
+    dma_addr_t dma; /* device address of the ring (2.0a: an IOVA with the IOMMU on) */
     size_t pages;
 };
 
 struct virtio_buf {
-    phys_addr_t addr;
+    dma_addr_t addr; /* device address (from dma_alloc / dma_map) */
     uint32_t len;
     bool device_writes;
 };
@@ -82,7 +83,5 @@ int virtq_reap(struct virtq *q, uint32_t *len);
 void virtio_quiesce(struct virtio_dev *v);
 bool virtio_restart(struct virtio_dev *v);
 bool virtq_restart(struct virtio_dev *v, struct virtq *q);
-/* Physically contiguous, zeroed, page-aligned DMA memory. */
-void *dma_alloc(size_t pages, phys_addr_t *phys);
-
+/* DMA memory: drivers/dma.h (2.0a). */
 #endif

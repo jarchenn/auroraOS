@@ -73,6 +73,7 @@ int media_blk_eject(const char *name)
     }
     struct blkdev *c = owner, *disk = c->parent ? c->parent : c;
     int fr = blk_flush(c);
+    UNUSED(fr); /* only the test event reports it */
     /* The whole device is ejected when nothing else of it is mounted. */
     bool others = false;
     for (int i = 0; i < blkdev_count(); i++) {

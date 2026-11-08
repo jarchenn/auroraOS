@@ -324,11 +324,16 @@ int mm_clone(struct mm *dst, struct mm *src)
 {
     if (mm_create(dst))
         return -1;
-    memcpy(dst->vma, src->vma, sizeof src->vma);
-    dst->nvma = src->nvma;
-    for (int i = 0; i < dst->nvma; i++)
-        if (dst->vma[i].kind == VMA_SHARED)
-            shm_ref(dst->vma[i].shm); /* mm_destroy below drops them on failure */
+    /* 2.0d: regions of ring memory (nofork) are not inherited. */
+    dst->nvma = 0;
+    for (int i = 0; i < src->nvma; i++) {
+        const struct vma *v = &src->vma[i];
+        if (v->kind == VMA_SHARED && v->shm->nofork)
+            continue;
+        dst->vma[dst->nvma++] = *v;
+        if (v->kind == VMA_SHARED)
+            shm_ref(v->shm); /* mm_destroy below drops them on failure */
+    }
     dst->brk_base = src->brk_base;
     dst->brk = src->brk;
     dst->page_limit = src->page_limit; /* 0.9: limits and layout are inherited */
@@ -350,13 +355,15 @@ int mm_clone(struct mm *dst, struct mm *src)
                     if (!(spt[i0] & PTE_P))
                         continue;
                     uint64_t va = ((uint64_t)i3 << 39) | ((uint64_t)i2 << 30) | ((uint64_t)i1 << 21) | ((uint64_t)i0 << 12);
+                    const struct vma *sv = mm_find(src, va);
+                    if (sv && sv->kind == VMA_SHARED && sv->shm->nofork)
+                        continue; /* 2.0d: ring pages stay with the parent */
                     uint64_t *d = pte_slot(dst->pml4, va, true);
                     if (!d) {
                         mm_destroy(dst);
                         flush_range(src, 0, ~0ull >> 12);
                         return -1;
                     }
-                    const struct vma *sv = mm_find(src, va);
                     if (!sv || sv->kind != VMA_SHARED)
                         spt[i0] &= ~PTE_W; /* both copies are read-only until written */
                     *d = spt[i0];

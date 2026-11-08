@@ -52,6 +52,7 @@ struct pci_irq {
     uint8_t vector[PCI_IRQ_MAXVEC];
     uint32_t gsi; /* INTx only */
     volatile uint32_t *msix_table;
+    uint32_t msg_addr[PCI_IRQ_MAXVEC], msg_data[PCI_IRQ_MAXVEC]; /* as programmed (S3 restores them) */
     const struct pci_dev *dev;
     pci_irq_fn fn;
     void *ctx;

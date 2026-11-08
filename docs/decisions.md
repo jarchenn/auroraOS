@@ -1767,6 +1767,38 @@ D-0.9-N so the two sets never collide.
   files and 1 MiB of slack do not fit (today, test build: 5.6 MB kernel + 9.5 MB
   initramfs, three times 45 MB).
 
+## D-INT-4: merging 2.0a/2.0d (IOMMU, DMA API, async rings) into 1.3-1.8
+
+* **IOMMU across S3 (D-2.0a-9):** `vtd_resume()` re-points every unit at its
+  tables (still in RAM), re-enables queued invalidation, the fault
+  interrupt, translation and interrupt remapping (compatibility format
+  blocked) and invalidates globally. The S3 path calls it right after the
+  PIT, before the IOAPIC (its saved entries are remappable-format) and
+  before PCI and driver resume. A unit that does not come back fails the
+  cycle. MSI-X tables are restored from the messages as programmed
+  (`pci_irq.msg_addr/msg_data`: with remapping they name the device's
+  IRTE), not recomputed.
+* **DMA API in the 1.x drivers:** 1.4's resume paths (AHCI `port_start`,
+  e1000e `program_hw`, HDA, xHCI, NVMe, virtio `virtq_restart`), 1.6's
+  virtio-gpu and 1.8's NVMe crash-dump buffers use `dma_alloc(dev, ...)`
+  and device (`dma_addr_t`) addresses. Interrupts all go through
+  `pci_irq_setup`, the IOAPIC through `ioapic_program`; 1.8's profiler NMI
+  pin now does too, and the IRTE carries its NMI delivery mode.
+* **One descriptor-operation implementation:** 1.3 has no check on a
+  descriptor operation (its checks are at open, socket creation and
+  connect-by-name), so `sysio_*` needed none; descriptors already held keep
+  working in a sandbox, through the ring as through the system calls.
+  `sysio_accept` also accepts 1.5's TCP listening sockets (SYS_ACCEPT2 uses
+  the same function), without waiting when the descriptor is non-blocking
+  or in a ring operation; `sock_read_user`/`tcp_send` keep 1.5's O_NONBLOCK
+  and 2.0d's `aio_nowait` checks; `sysio_fsync` calls `vfs_fsync`, which
+  writes a 1.7 `/media` file back through its backend (and flushes the
+  medium) or commits `/home`.
+* **Errno:** 2.0d's AE_TIME -133 / AE_CANCELED -134 and AURORA_ETIME 62 /
+  AURORA_ECANCELED 140 (newlib's numbers) collide with nothing in 0.9 or
+  1.x (kernel codes -100..-132 and 1.5's -150..-159).
+* **Ring timeouts** use `time_ms()`, which stops in S3 (power.md).
+
 <!-- 1.7 decisions (storage expansion, branch roadmap-1.7) -->
 
 ## D-1.7-1: removable media in the VFS
@@ -2190,3 +2222,259 @@ D-0.9-N so the two sets never collide.
 * **Why:** before 1.3 any descriptor could truncate its file, so a user
   could truncate another user's readable file, and root a read-only
   descriptor of the log. Found while protecting the log.
+
+## D-2.0a-1: a per-device DMA mapping API, drivers converted to it
+
+* **Choice:** all device DMA goes through `drivers/dma.h`
+  (`dma_alloc`/`dma_free`, `dma_map`/`dma_unmap`, per-device domains). Every
+  kernel driver (NVMe, AHCI, xHCI + USB class drivers, e1000e, HDA,
+  virtio-blk/net/rng) was converted; the old `dma_alloc(pages)` in
+  `virtio.c` is gone. A driver now programs the device with the
+  `dma_addr_t` the API returns, never a physical address.
+* **Why:** 2.0a's acceptance needs every device confined to granted buffers,
+  and 2.0c (user-space drivers) needs one allocation path that can be given
+  to an unprivileged driver. One API, one code path with or without an
+  IOMMU, keeps the drivers simple and the security property in one place.
+
+## D-2.0a-2: Intel VT-d, legacy translation mode
+
+* **Choice:** `drivers/vtd.c` uses legacy (non-scalable) remapping:
+  root/context tables and second-level page tables, second-level translation
+  only (context TT = 0). No scalable mode, PASID, SVM, nested translation or
+  device-TLB (ATS). ATSR structures are noted and ignored. AMD-Vi is not
+  implemented (QEMU's reference machine is Intel; an `amd-iommu` back end can
+  be added behind the same `drivers/dma.h` later).
+* **Why:** legacy mode is what the acceptance test needs and what QEMU 11.1's
+  `intel-iommu` fully models under TCG; scalable mode and PASID belong with
+  2.0c's user-space drivers if they are needed at all.
+
+## D-2.0a-3: per-device domains, blocked by default
+
+* **Choice:** every PCI requester gets its own domain (its own page table and
+  VT-d domain ID), created and attached on first `dma_domain_of`. Translation
+  is enabled with an empty root table before any driver runs, so a device
+  with no context entry has all of its DMA blocked and faulted. There is no
+  shared "all devices" domain and no identity pass-through for real devices.
+* **Why:** the strongest isolation the hardware offers, and the model 2.0c
+  needs (one domain per user-space driver). The cost is one set of page
+  tables per device, which is small (a handful of pages each).
+
+## D-2.0a-4: a guard page after every grant
+
+* **Choice:** `dma_map` allocates the buffer's IOVA range followed by one
+  unmapped guard page (`drivers/iova.c`). A device that runs past the end of
+  a buffer hits the guard and faults instead of reaching the next buffer.
+* **Why:** cheap defence in depth; the acceptance test's overrun case relies
+  on it. IOVA space is ample (below 4 GiB), so a page per grant is free.
+
+## D-2.0a-5: queued invalidation with a register-based fallback; caching mode
+
+* **Choice:** queued invalidation when the unit has it (`ECAP.QI`), the
+  register interface otherwise or under `iommu=noqi`. With caching mode
+  (`CAP.CM`) a *map* is invalidated as well as an unmap. `dma_unmap`
+  invalidates the IOTLB before it returns, so the pages are unreachable once
+  it does.
+* **Why:** QEMU's model sets caching mode (`caching-mode=on`), under which
+  not-present entries may be cached, so maps must be invalidated too; real
+  hardware without caching mode skips that. The register fallback keeps the
+  driver working on a unit without a queue.
+
+## D-2.0a-6: non-coherent remapping hardware (ECAP.C = 0) handled with clflush
+
+* **Choice:** when the unit reports `ECAP.C = 0` (its page-table walks and
+  queued-invalidation status writes do not snoop the CPU caches, as QEMU's
+  model does), the driver `clflush`es every page-table entry and queue slot
+  it writes and invalidates the wait-descriptor status line before each poll.
+  On coherent hardware this is all skipped.
+* **Why:** without it the queued-invalidation wait never completes (the
+  device's status write is invisible to a cached read) — the first symptom
+  found on QEMU, which hangs the boot. `clflush` is the portable fix and
+  matches what the spec requires for `C = 0`.
+
+## D-2.0a-7: interrupt remapping with source-id verification
+
+* **Choice:** when the DMAR table reports interrupt remapping and queued
+  invalidation is available, MSI/MSI-X and IOAPIC interrupts use
+  remappable-format messages whose IRTE verifies the source id (SVT = 1), and
+  compatibility-format interrupts are blocked once the IOAPIC's RTEs are
+  converted. `iommu=nointremap` leaves it off (DMA remapping still on). On
+  QEMU, `GSTS.CFIS` is not reliably reflected, so the compatibility-format
+  enable/disable writes are best-effort (not gated on a status read).
+* **Why:** completes the isolation — a device cannot raise another device's
+  interrupt or an arbitrary vector — and the QEMU model supports it
+  (`intremap=on`), so it is practical here rather than deferred.
+
+## D-2.0a-8: no new syscalls; `/dev/iommu` is the interface
+
+* **Choice:** 2.0a adds no system calls (the 300-319 range stays free for
+  2.0b's capability handles). Introspection and the test hook are a root-only
+  device node, `/dev/iommu`: read for state/domains/faults, write `poll` to
+  drain faults, write `attack` (test build) to run the malicious driver.
+* **Why:** the DMA API is kernel-internal in 2.0a; user-visible handles are
+  2.0b's job. A device node needs no ABI change and fits the 0.8 `/dev/*`
+  pattern.
+
+## D-2.0a-9: IOMMU state across S3 is a merge task, not done here
+
+* **Choice:** 2.0a does not save/restore IOMMU state across ACPI S3 (1.4
+  power, which lands on the integration branch). Recorded as a merge task:
+  on resume the root-table pointer, context tables and IRT must be
+  re-established and translation (and interrupt remapping) re-enabled before
+  any device resumes, or a resumed device would DMA unprotected.
+* **Why:** 2.0a was built from v0.9.0, which has no S3; wiring the two
+  together is an integration step. Flagged loudly so it is not forgotten.
+
+## D-2.0a-10: transitional virtio devices use physical addressing with an identity domain
+
+* **Choice:** virtio devices (vendor 0x1AF4) run their domain in
+  "passthrough" mode: the DMA API hands them their buffers' **physical**
+  addresses and identity-maps those physical pages in the device's VT-d
+  domain (no IOVA allocation, no guard page). Detected by vendor id in
+  `dma_domain_of`; `struct dma_domain.passthrough`.
+* **Why:** Aurora's virtio driver is the legacy (transitional) interface,
+  which negotiates features in a single 32-bit word and so cannot set
+  `VIRTIO_F_ACCESS_PLATFORM` (bit 33). QEMU's transitional virtio device,
+  without that feature, **bypasses the vIOMMU and accesses physical memory
+  directly** — handing it an IOVA makes it read/write the wrong page
+  (found as "virtio-rng: no answer" and "DHCP failed" under the IOMMU).
+  Giving it the physical address makes it work on QEMU, and identity-mapping
+  only the granted physical pages in its domain means a real,
+  device-transparent IOMMU (which translates every requester's DMA
+  regardless of the device's awareness) still confines it to those pages.
+  The non-virtio devices (NVMe, AHCI, xHCI, HDA, e1000e) are translated
+  normally and use real IOVAs with guard pages.
+* **Limit (QEMU):** on QEMU a transitional virtio device is *not* actually
+  confined, because QEMU bypasses the vIOMMU for it; the confinement is real
+  only on hardware (or with a modern virtio device negotiating
+  `ACCESS_PLATFORM`). Moving the virtio driver to the modern interface, so
+  it negotiates `ACCESS_PLATFORM` and is translated like the other devices,
+  is left to a later item.
+
+## D-2.0d-1: the ring region is kernel-owned memory mapped into the process
+
+* **Choice:** `SYS_AIO_SETUP` allocates the header page, SQE array and CQE
+  array as one shared-memory object (`shm_create`, marked `nofork`) and maps
+  it read/write into the caller. The kernel reads and writes the region only
+  through its own mapping of those pages (`shm_kptr`, the direct map), with
+  `__atomic` acquire/release loads and stores on the indexes; buffers named
+  by SQEs are user memory and go through `copy_to_user`/`copy_from_user`.
+* **Why:** the program can unmap or reprotect its view at any time without
+  the kernel ever taking a fault on ring memory, and the SMAP rule (only
+  `uaccess.S` touches user mappings) holds unchanged. The alternative, a
+  program-supplied buffer read through `copy_from_user` on every index and
+  entry, costs a page-table walk per access and would turn a racing
+  `munmap` into an error path in the middle of a batch.
+
+## D-2.0d-2: operations run in the owning process's threads, inside SYS_AIO_ENTER
+
+* **Choice:** no kernel worker thread. An operation is tried once when its
+  SQE is consumed, with `task->aio_nowait` making every blocking point return
+  `AE_AGAIN`; if it would block it is parked and retried on later entries,
+  after each submission batch, and whenever a waiting entry is woken (poll
+  wait queue, nearest TIMEOUT deadline, 10 ms tick for network sockets).
+* **Why:** every user-memory access must happen with the process's address
+  space loaded and through the uaccess helpers, and every check must use the
+  process's credentials; a kernel worker would need to borrow both. The BKL
+  kernel is not preemptible, so a worker would not add parallelism either.
+  The cost: progress needs some thread of the process inside
+  `SYS_AIO_ENTER` (documented; `poll()` on the ring reports readiness but
+  does not run parked operations).
+
+## D-2.0d-3: bounded in-flight work, an ordered backlog, no dropped completions
+
+* **Choice:** at most `cq_entries` operations per ring may be parked or
+  waiting in the kernel backlog; admission is checked before an SQE is
+  consumed (`-EBUSY` when nothing could be admitted). A CQE that finds the CQ
+  full goes into an ordered backlog of `cq_entries` entries
+  (`AURORA_AIO_RING_CQ_OVERFLOW`, `cq_overflow`) and is moved into the CQ on
+  the next entry.
+* **Why:** one operation yields one completion, so the admission bound makes
+  the backlog unable to overflow: completions are never lost and never
+  reordered, and kernel memory per ring is bounded (parked operations are one
+  small allocation each, at most `cq_entries`).
+
+## D-2.0d-4: rings are not inherited
+
+* **Choice:** fork and spawn leave rings behind (the child's descriptor slot
+  is empty and `mm_clone` skips `nofork` regions), descriptor passing refuses
+  them (`EINVAL`), and exec closes them even without `FD_CLOEXEC`. The kernel
+  also checks that the process entering a ring owns it.
+* **Why:** a ring's operations run with its process's descriptor table,
+  address space and credentials. A shared ring between parent and child
+  would have to pick one of each per SQE, and a ring that survives exec
+  would point at buffers of an image that no longer exists. Not inheriting is
+  simple, matches what a capability handle (2.0b) can later make explicit
+  ("transfer the handle"), and rules out ring/socket reference cycles.
+
+## D-2.0d-5: entries name objects by descriptor; the ring is itself a descriptor
+
+* **Choice:** `sqe.fd` is resolved through the process's descriptor table
+  when the SQE is consumed and the file is referenced while the operation is
+  parked (a later `close` does not cancel it). The ring is a `struct file` of
+  kind `FK_AIO`; it is not a valid operation target.
+* **Why:** integers, not pointers, so 2.0b can swap the lookup for a handle
+  table (an SQE flag selecting "handle" is the planned extension point) and
+  the ring can be named by a handle as any other file. Excluding rings as
+  targets prevents reference cycles through parked operations.
+
+## D-2.0d-6: CONNECT and FSYNC run synchronously inside the entry call
+
+* **Choice:** these two operations complete inside `SYS_AIO_ENTER`, bounded
+  by the connect timeout and the disk. Everything else that can wait parks.
+* **Why:** the 0.4 TCP client's connect is a blocking state machine and the
+  PFS sync is a blocking commit; neither has a non-blocking form, and making
+  them asynchronous belongs to the network and storage work, not to the ring.
+
+## D-2.0d-7: one implementation per descriptor operation, shared by syscalls and rings
+
+* **Choice:** `core/sysio.h` (`sysio_read/write/pread/pwrite/fsync/poll/
+  send/recv/accept/connect`) is the only code path for these operations;
+  `SYS_READ`, `SYS_WRITE`, `SYS_FSYNC`, `SYS_SEND`, `SYS_RECV`, `SYS_ACCEPT`,
+  `SYS_CONNECT` and `poll` call it, and so does every ring operation. As a
+  consequence `SYS_SEND`/`SYS_RECV` now also accept local sockets (bytes
+  only; the timeout does not apply), where they returned `ENOTSOCK`.
+* **Why:** a permission or sandbox check (1.3) added for an operation lands
+  in one function and covers both paths by construction.
+
+## D-2.0d-8: signals interrupt waits, not operations
+
+* **Choice:** a wait in `SYS_AIO_ENTER` ends on a deliverable signal; the call
+  returns `-EINTR` only if it consumed no SQEs (otherwise the count), so an
+  `SA_RESTART` restart never consumes SQEs twice. Parked operations stay
+  parked.
+* **Why:** same semantics as other blocking calls, and no lost submissions.
+
+## D-2.0d-9: system calls 320-322, two new errno values
+
+* **Choice:** `SYS_AIO_SETUP` (320), `SYS_AIO_ENTER` (321), `SYS_AIO_STATS`
+  (322); 323-329 reserved. `ETIME` (62) and `ECANCELED` (140), newlib's
+  values.
+* **Why:** 2.0d's assigned range; three calls cover set-up, the hot path and
+  introspection for tests. The reserved numbers leave room for 2.0b/2.0c
+  registration calls.
+
+## D-2.0d-10: limits
+
+* **Choice:** SQ ≤ 1024 entries, CQ ≤ 4096 (power of two, ≥ the SQ; default
+  2x), 8 rings per process, 64 in the system; a parked operation is one
+  ~110-byte allocation.
+* **Why:** bounded kernel memory for a feature any process may use; the
+  per-process limit also covers the fuzzer creating rings at random.
+
+## D-2.0d-11: the portable ring core is shared with the host tests
+
+* **Choice:** layout, index handling, SQE snapshot and validation, CQ posting
+  and the backlog live in `core/aio_ring.c` with an accessor for the region;
+  the host suite `aio` runs it against the user library (compiled with a
+  simulated `SYS_AIO_ENTER`) including a two-thread run of the protocol.
+* **Why:** the parts that must be right under hostile input and SMP ordering
+  are tested on the host with ASan/UBSan, independent of QEMU timing.
+
+## D-2.0d-12: small file transfers use a stack buffer
+
+* **Choice:** `read`/`write`/`pread`/`pwrite` on regular files copy through a
+  512-byte stack buffer when the transfer fits, instead of a 4 KiB heap block.
+* **Why:** found by the 2.0d benchmark: in the test build (heap debugging on)
+  allocating and poisoning a 4 KiB block per 64-byte I/O cost ~58 µs, ten
+  times the system call itself, hiding any per-call saving. It speeds up the
+  plain system calls as much as the ring.

@@ -1,5 +1,116 @@
 # Handoff
 
+## 2.0d (asynchronous I/O rings) — branch `roadmap-2.0d`, built on `roadmap-2.0a`
+
+A submission/completion ring pair shared between a process and the kernel
+(system calls 320-322; 323-329 reserved), a small ring library
+(`<aurora_aio.h>`, `aring_*`), and operations read/write (at offsets or the
+descriptor offset), fsync, poll, send/recv, accept, connect, timeout, nop and
+cancel. Design and ABI: `docs/async-io.md`; decisions D-2.0d-1..12; evidence,
+benchmarks and the suite matrix in the 2.0d section of `STATUS.md`. `make
+aio` runs the acceptance suite (`tools/aio_test.py`, 9 scenarios incl.
+multi-thread stress, cancel, exit/kill/exec with operations in flight and a
+free-page/heap leak check, signals, garbage from user space, benchmarks);
+`make test` includes the host suite `aio`; `make syscall-fuzz` drives the
+ring with garbage SQEs and corrupted indexes.
+
+Key properties: the region is kernel-owned pages mapped into the process
+(the kernel uses its own mapping and never trusts a program-written index or
+size); operations run in the owner's threads inside `SYS_AIO_ENTER` (no
+kernel worker), tried once with `task->aio_nowait` and parked if they would
+block; at most `cq_entries` in flight, overflow goes to an ordered backlog,
+completions are never dropped; rings are not inherited by fork/spawn/
+descriptor passing and are closed by exec.
+
+**For 2.0b / 2.0c:** the ring is a `struct file` (`FK_AIO`) owning a `struct
+aio_ring`, so a handle can name it; `sqe.fd` is resolved in one place
+(`prepare()` in `kernel/core/aio.c`) — a handle flag in `sqe.flags` and a
+handle-table lookup there is the whole change; SQE/params reserved fields are
+checked to be zero, so they can be given meaning later. The portable queue
+logic (`kernel/core/aio_ring.c`) can be reused for driver-to-client rings.
+
+**Merge notes for the integration branch** (1.3 sandbox, 1.4 power, 1.5 net,
+1.6 display, 1.7 storage, 1.8 profiling):
+
+- **Every descriptor operation has one implementation** in
+  `kernel/core/syscall.c` (`sysio_*`, declared in `core/sysio.h`), used by the
+  system calls and by the ring. **1.3 sandbox:** 1.3's checks sit at open,
+  stat, socket creation, local listen/connect-by-name, resolve, ping, kill
+  and privileged calls; none of them is on a descriptor operation, so ring
+  operations need no extra check today. If the merge adds a check to
+  read/write/fsync/send/recv/accept/connect (1.3 itself adds one to
+  `ftruncate`, which the ring does not offer), put it inside the matching
+  `sysio_*` function, not in the dispatch `case`, and both paths get it.
+  `SYS_AIO_SETUP` creates no authority (a ring only reaches descriptors the
+  process already holds) and can stay allowed in a sandbox. The 1.3 diff
+  touches `syscall.c` next to these cases (`SYS_FTRUNCATE`, `SYS_FCHMOD`,
+  `sys_socket`, `sys_local`): expect textual conflicts only.
+- **Blocking points must honour `file_nonblock(f)`** (or check
+  `sched_current()->aio_nowait`). Any new place in merged code that sleeps
+  waiting for data or room (1.5 sockets, 1.6 display/input, 1.7 media) must
+  return `AE_AGAIN` when it is true, or a ring operation would sleep there
+  with the ring's lock held. Bounded device waits (disk I/O) are fine.
+- **1.5 net:** `tcp_send` has a 2.0d `aio_nowait` check; keep it if tcp.c is
+  rewritten. If 1.5 adds TCP listen/accept, extend `sysio_accept` (and the
+  ring's ACCEPT) to it; if it adds socket wakeups, the 10 ms network polling
+  in `aio_enter` (`AIO_NET_POLL_MS`) and in `sys_poll` can go; a non-blocking
+  connect would let CONNECT park instead of running inline (D-2.0d-6).
+- **1.7 storage:** `vfs_pread`/`vfs_pwrite` (new in `fs/vfs.c`) read node
+  data directly like the 0.9 `vfs_read`; 1.7's VFS rework must provide the
+  same "read/write at an offset without moving the handle" for every
+  filesystem, and `sysio_fsync` should call 1.7's per-filesystem sync. 1.7's
+  removable media make some reads sleep on the device: allowed (bounded),
+  but a media read that waits for insertion must honour `file_nonblock`.
+- **1.4 power:** rings are memory only; nothing to save across S3. TIMEOUT
+  deadlines use `time_ms()`; if S3 stops the PIT, they stretch by the sleep.
+- **1.6 display / 1.8 profiling:** nothing required; `SYS_AIO_STATS` (and
+  `aio_rings_open()`/`aio_ops_parked()`) are the counters to expose.
+- `SYS_SEND`/`SYS_RECV` now also take local sockets (D-2.0d-7); fork no
+  longer copies ring descriptors or regions (`file_inheritable`,
+  `shm_obj.nofork`).
+
+## 2.0a (IOMMU) — branch `roadmap-2.0a`, built on v0.9.0
+
+Intel VT-d DMA remapping plus a per-device DMA mapping API
+(`kernel/drivers/dma.h`) that every kernel driver was converted to use: with
+the IOMMU on, each device reaches only buffers granted to it, and the
+acceptance test (a malicious driver trying to DMA elsewhere) is blocked and
+faulted. Full design in `docs/iommu.md`; decisions D-2.0a-1..9; the 2.0a
+section of `STATUS.md` has the evidence and suite matrix. `make iommu` runs
+the acceptance suite (`tools/iommu_test.py`); `make test` now includes host
+suites `dmar`, `iova`, `iopt`; `make fuzz` includes the `dmar` target. No
+new syscalls (300-319 stay free for 2.0b). Behaviour is unchanged with no
+DMAR table (real PCs, the default QEMU `pc` machine) and with `iommu=off`.
+
+The DMA API is what 2.0b (capability handles), 2.0c (user-space drivers) and
+2.0d (async rings) build on: a domain per device already, plus
+`dma_domain_create`/`dma_domain_attach`/`dma_domain_set_fault_handler` so a
+user-space driver can be handed a domain to which only its device is
+attached.
+
+**Merge notes for the integration branch** (which will also hold 1.3
+sandbox, 1.4 power with S3, 1.5 net, 1.6 display, 1.7 storage, 1.8
+profiling):
+
+- **IOMMU state across S3 (1.4): must be saved/restored (D-2.0a-9).** 2.0a
+  has no S3; on resume the VT-d root-table pointer, context tables, second-
+  level page tables and the interrupt-remap table must be re-established and
+  translation + interrupt remapping re-enabled *before any device resumes*,
+  or a resumed device would DMA unprotected. `drivers/vtd.c` keeps all of
+  that in memory (it is not torn down), so resume is re-programming the
+  registers (RTADDR, SRTP, QI, IRTA, TE/IRE) and a global invalidation; add
+  a `vtd_resume()` and call it from the S3 path.
+- **1.5 net / 1.7 storage**: any new driver must use `drivers/dma.h`
+  (`dma_alloc`/`dma_map`), not raw physical addresses, or it will be blocked
+  under the IOMMU. The old `dma_alloc(pages)` from `virtio.c` is gone.
+- **1.6 display**: the framebuffer is CPU-mapped, not a DMA master, so it is
+  unaffected; a future DMA-capable GPU would need a domain like any device.
+- **1.8 profiling**: `/dev/iommu` and `/dev/hwinfo` expose per-domain and
+  per-unit counters (grants, invalidations, QI waits, faults) to profile.
+- Interrupt remapping changed `apic.c` (an IOAPIC RTE remap hook) and
+  `pci.c` (MSI/MSI-X messages routed through the remapper); 1.5/1.6/1.7
+  interrupt changes should go through the same `pci_irq_setup` path.
+
 ## State
 
 Releases 0.1–0.7 are implemented, plus these roadmap "Later" items: window
@@ -66,6 +177,8 @@ make fuzz-power          # 1.4: AML interpreter + ACPI table fuzzers (libFuzzer)
 AURORA_TEST_RESULTS=dir make network   # any suite: artefacts elsewhere (parallel -smp runs)
 make storage2            # 1.7 sticks (FAT32/exFAT/ext2 interop, eject, hot-pull), snapshots, quotas, encryption
 make users               # 1.3 login screen, home isolation, sandboxes, elevation, audit log
+make syscall-fuzz SECONDS=1800   # coverage-guided syscall fuzzer at -smp 4 (2.0d: also ring garbage)
+make aio                 # 2.0d asynchronous I/O rings (9 scenarios incl. benchmarks)
 AURORA_TEST_NIC=e1000e make network   # any suite on the e1000e NIC model
 python tools/desktop_test.py --update-goldens   # regenerate tests/golden (inspect them!)
 python tools/aurora_cc.py prog.c -o prog   # cross-compile a program

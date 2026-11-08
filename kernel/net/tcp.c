@@ -639,7 +639,9 @@ long tcp_send(struct tcb *t, const void *buf, uint64_t len, bool nonblock)
             return done ? (long)done : AE_PIPE;
         uint32_t space = TCP_SBUF - t->slen;
         if (space == 0) {
-            if (nonblock)
+            /* 2.0d: a ring SEND parks instead of waiting */
+            struct task *self = sched_current();
+            if (nonblock || (self && self->aio_nowait))
                 return done ? (long)done : AE_AGAIN;
             struct process *pr = process_current();
             if (pr && process_kill_pending(pr))
