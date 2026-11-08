@@ -171,7 +171,7 @@ def trace_sched_smp4():
             + ("0 lost, every mark exactly once; " if not lost else
                f"{lost} lost and counted (host overloaded; {nmarks} of {THREADS * MARKS} marks recorded); ")
             + f"switches per CPU {dict(sorted(switches.items()))}; types {types}; "
-            f"{len(chrome['traceEvents'])} Chrome trace events -> {out.relative_to(env.ROOT)}")
+            f"{len(chrome['traceEvents'])} Chrome trace events -> {out}")
 
 
 @scenario
