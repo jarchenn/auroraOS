@@ -290,7 +290,7 @@ void process_user_exception(struct interrupt_frame *f)
     if (!p)
         return;
     uint64_t v = f->vector;
-    char reason[96];
+    char reason[128];
     int sig;
     if (v == 14) {
         uint64_t cr2 = read_cr2();
@@ -314,10 +314,10 @@ void process_user_exception(struct interrupt_frame *f)
             k_snprintf(reason, sizeof reason, "memory limit (RLIMIT_AS) reached at %llx (rip %llx)",
                        (unsigned long long)cr2, (unsigned long long)f->rip);
         else
-            k_snprintf(reason, sizeof reason, "segmentation fault: %s %s at %llx (rip %llx)",
+            k_snprintf(reason, sizeof reason, "segmentation fault: %s %s at %llx (rip %llx, image+%llx)",
                        (f->error_code & 2) ? "write" : ((f->error_code & 16) ? "exec" : "read"),
                        (f->error_code & 1) ? "denied" : "unmapped", (unsigned long long)cr2,
-                       (unsigned long long)f->rip);
+                       (unsigned long long)f->rip, (unsigned long long)(f->rip - p->load_bias));
         sig = AURORA_SIGSEGV;
     } else {
         static const char *names[20] = { "divide error", "debug", "NMI", "breakpoint", "overflow",

@@ -252,7 +252,9 @@ static int argblock_from_user(struct process *p, struct argblock *a, uint64_t ua
 {
     memset(a, 0, sizeof *a);
     a->strings = kmalloc(AURORA_ARG_MAX);
-    char *tmp = kmalloc(4096);
+    /* 1.1: one string may use the whole argument space (was 4 KiB): make
+     * hands a linker command line of ~100 object paths to sh -c. */
+    char *tmp = kmalloc(AURORA_ARG_MAX);
     if (!a->strings || !tmp) {
         if (tmp)
             kfree(tmp);
@@ -273,7 +275,7 @@ static int argblock_from_user(struct process *p, struct argblock *a, uint64_t ua
             r = copy_from_user(p, &ptr, vec + (uint64_t)i * 8, 8);
             if (r || !ptr)
                 break;
-            int n = copy_string_from_user(p, ptr, tmp, 4096);
+            int n = copy_string_from_user(p, ptr, tmp, AURORA_ARG_MAX);
             if (n < 0) {
                 r = n == AE_INVAL ? AE_2BIG : n;
                 break;
@@ -314,6 +316,7 @@ struct loaded {
 
 /* 0.9b: PIE relocation into the address space being built. */
 static uint64_t pie_loads;
+static uint64_t shared_segments; /* 1.1: read-only segments mapped from /work pages */
 uint64_t process_pie_loads(void) { return __atomic_load_n(&pie_loads, __ATOMIC_RELAXED); }
 
 struct reloc_ctx {
@@ -394,9 +397,25 @@ static int load_image(const char *path, const struct argblock *a, const struct p
         uint64_t start = ALIGN_DOWN(s->vaddr + bias, PAGE_SIZE), end = ALIGN_UP(s->vaddr + bias + s->memsz, PAGE_SIZE);
         uint8_t prot = VMA_R | (s->writable ? VMA_W : 0) | (s->executable ? VMA_X : 0);
         ok = mm_map(out, start, end - start, prot, VMA_IMAGE) == 0;
-        /* File-backed bytes are copied now; the rest (.bss) is demand-zero. */
-        if (ok && s->filesz)
+        /* 1.1: a read-only segment of a /work program whose file offset is
+         * page-congruent with its address (lld's layout) maps the file's own
+         * pages, shared and copy-on-write, instead of copying them: a
+         * compiler's 60 MiB of text is not copied on every exec. */
+        uint32_t slots = 0;
+        const uint64_t *fp = view ? vfs_file_view_pages(view, &slots) : NULL;
+        if (ok && fp && !s->writable && s->filesz == s->memsz &&
+            ((s->vaddr + bias) & (PAGE_SIZE - 1)) == (s->offset & (PAGE_SIZE - 1))) {
+            uint64_t first = ALIGN_DOWN(s->offset, PAGE_SIZE) / PAGE_SIZE;
+            for (uint64_t va = start, pg = first; ok && va < end; va += PAGE_SIZE, pg++) {
+                if (pg < slots && fp[pg])
+                    ok = mm_share_page(out, va, fp[pg]);
+                /* a hole stays demand-zero, which is what it reads as */
+            }
+            __atomic_add_fetch(&shared_segments, 1, __ATOMIC_RELAXED);
+        } else if (ok && s->filesz) {
+            /* File-backed bytes are copied now; the rest (.bss) is demand-zero. */
             ok = copy_to_mm(out, s->vaddr + bias, file + s->offset, s->filesz);
+        }
         top = MAX(top, end);
     }
     if (ok && img.pie) {

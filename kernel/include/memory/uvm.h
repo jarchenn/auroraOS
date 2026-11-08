@@ -79,6 +79,10 @@ void *mm_kptr(struct mm *m, uint64_t va, bool write);
  * built (not shared, maybe not loaded), allocating the page regardless of
  * the region's protection. */
 void *mm_populate(struct mm *m, uint64_t va);
+/* 1.1 loader: maps the existing physical page `pa` at va inside a region,
+ * read-only, as one more owner of the page (pmm_page_share); it is
+ * released like any other page. For read-only segments of /work files. */
+bool mm_share_page(struct mm *m, uint64_t va, phys_addr_t pa);
 
 #define SHM_MAX (64ull << 20)
 struct shm_obj *shm_create(uint64_t bytes); /* zeroed; NULL on OOM or > SHM_MAX */

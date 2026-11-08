@@ -111,3 +111,23 @@ texts are installed under `/system/licenses/`.
 The BearSSL archive is only unpacked (links and out-of-tree paths rejected);
 Aurora compiles it from `src/` against newlib. The CA bundle is a data file,
 not executed. Any Python that reads these downloaded files runs with `-I`.
+
+## Since 1.1: self-hosting
+
+Pinned and hash-verified (`tools/fetch_deps.py` for zlib and GNU make,
+`tools/toolchain.py fetch` for the toolchain sources and the Windows build
+tools). Archives are only unpacked; their own build systems are not run on
+Aurora (GNU make and zlib are compiled from file lists; LLVM is configured
+by CMake on the host only).
+
+| Component | Version | Source | Integrity | License | Used for |
+|---|---|---|---|---|---|
+| zlib | **1.3.1** | https://zlib.net/fossils/zlib-1.3.1.tar.gz | SHA-256 `9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23` (published on zlib.net) | zlib | `abt` (initramfs compression, host and Aurora) and `/system/bin/git` |
+| GNU make | **4.4.1** | https://ftp.gnu.org/gnu/make/make-4.4.1.tar.gz | SHA-256 `dd16fb1d67bfab79a72f5e8390735c49e3e8e70b4945a15ab1f81ddb78658fb3`; GPG signature `make-4.4.1.tar.gz.sig` checked with gpgv against `gnu-keyring.gpg` (key B2508A90102F8AE3B12A0090DEACCAAEDB78137A, Paul D. Smith) on 2026-11-08 | GPL-3.0-or-later (`/system/licenses/make-COPYING`; the source is the pinned tarball) | `/system/bin/make` |
+| llvm-project (llvm, clang, lld, libcxx, libcxxabi, compiler-rt builtins, libc shared headers) | **23.1.5** (tag llvmorg-23.1.5, revision 392dfff97d29b59d77e5cac6d4b6ef2585fe7117) | https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.5/llvm-project-23.1.5.src.tar.xz | SHA-256 `fb50b1eac93ddeb3aa8dab4cfe324dff74f4a9c2bdee6160c9e36188f8d06a6e` (GitHub release digest) | Apache-2.0 WITH LLVM-exception | the host compiler (`build/host-llvm`, D-1.1-2) and the Aurora toolchain package (clang, ld.lld, llvm-ar, libc++, builtins; not in the boot image) |
+| CMake (Windows host only, not shipped) | 4.4.5 | https://github.com/Kitware/CMake/releases/download/v4.4.5/cmake-4.4.5-windows-x86_64.zip | SHA-256 `326c826486d46a23cf9d5a1c9ee3a567d427bdd02c4a34071937a2a675cff004` (GitHub release digest) | BSD-3-Clause | configuring the LLVM builds |
+| Ninja (Windows host only, not shipped) | 1.13.2 | https://github.com/ninja-build/ninja/releases/download/v1.13.2/ninja-win.zip | SHA-256 `07fc8261b42b20e71d1720b39068c2e14ffcee6396b76fb7a795fb460b78dc65` (GitHub release digest) | Apache-2.0 | running the LLVM builds |
+
+The git client (`user/bin/git.c`), tar, abt, the make configuration and the
+build description (`tools/selfhost/build.mk`) are original. The host's own
+`git http-backend` is used by `tools/vcs_test.py` as the test server only.

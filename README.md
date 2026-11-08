@@ -163,6 +163,9 @@ See [STATUS.md](STATUS.md) for the acceptance matrix with evidence and
 | `make check` | ELF/image consistency checks (non-PIE, higher half, W^X segments, Limine markers, no undefined symbols) |
 | `make dist` | `build/dist/aurora-os-0.7.0.zip` with source, image, kernel and docs |
 | `make clean` | removes `build/` only |
+| `make toolchain` | 1.1: LLVM 23.1.5 from the pinned source for the host, and clang/ld.lld/llvm-ar built for Aurora (about an hour) |
+| `make selfhost` | 1.1: Aurora builds its own kernel and image in QEMU; every output is compared with the host build |
+| `make selfhost-host` / `make selfhost-compiler` / `make vcs` | the Python-free build on the host; the compiler rebuild on Aurora; the git client against a git server |
 
 Build variants: `release`, `test` (adds `@@` serial markers used by the
 integration tests, plus the `testfill`, `pfsstress` and `pfscheck` Terminal
@@ -172,7 +175,7 @@ commands), and `panic`
 Documentation: [architecture](docs/architecture.md), [boot](docs/boot.md),
 [memory](docs/memory.md), [processes](docs/processes.md), [SMP](docs/smp.md),
 [input](docs/input.md), [filesystem](docs/filesystem.md),
-[networking](docs/networking.md), [testing](docs/testing.md),
+[networking](docs/networking.md), [self-hosting](docs/self-hosting.md), [testing](docs/testing.md),
 [roadmap](docs/roadmap.md), [decisions](docs/decisions.md), [dependencies](DEPENDENCIES.md).
 
 License: MIT for Aurora's own code. Limine is BSD-2-Clause, `limine.h` is

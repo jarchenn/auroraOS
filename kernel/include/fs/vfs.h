@@ -133,6 +133,9 @@ uint32_t vfs_generation(void); /* increments on every mutation */
  * in between (the ELF loader runs under the big kernel lock). */
 int vfs_map_file(const char *path, const uint8_t **data, size_t *len, void **cookie);
 void vfs_unmap_file(void *cookie);
+/* The physical pages behind a /work mapping (NULL for in-place data): the
+ * loader maps read-only segments from them without copying. */
+const uint64_t *vfs_file_view_pages(void *cookie, uint32_t *slots);
 
 /* Persistent /home (0.3). When a data disk is attached, /home is stored on
  * it with the PFS format; every completed mutation is committed before the

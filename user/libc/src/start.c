@@ -10,6 +10,7 @@ size_t __tls_filesz, __tls_memsz, __tls_align = 16;
  * round_up(memsz, p_align), so the block must use the same rounding. */
 static size_t tls_palign = 1;
 unsigned long __aurora_auxv[32];
+char *__aurora_argv0;
 
 int main(int argc, char **argv, char **envp);
 extern void __libc_init_array(void);
@@ -58,6 +59,7 @@ void __aurora_start(uint64_t *sp)
     char **argv = (char **)(sp + 1);
     char **envp = argv + argc + 1;
     environ = envp;
+    __aurora_argv0 = argc > 0 ? argv[0] : NULL; /* 1.1: dladdr() reports the program path */
     char **e = envp;
     while (*e)
         e++;

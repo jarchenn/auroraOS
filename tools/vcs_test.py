@@ -166,9 +166,14 @@ poweroff
 """
 
 
+def _force_remove(func, path, exc):
+    os.chmod(path, 0o666)  # git makes its objects read-only
+    func(path)
+
+
 def main():
     if WORK.exists():
-        shutil.rmtree(WORK)
+        shutil.rmtree(WORK, onexc=_force_remove)
     WORK.mkdir(parents=True)
     exec_path = git("--exec-path").strip()
     backend = Path(exec_path) / ("git-http-backend" + env.EXE)
@@ -225,7 +230,11 @@ def main():
     show = git("show", "--stat", "--format=", "HEAD", **gd)
     check("README" in show and "aurora.txt" in show, "host: git show HEAD lists README and aurora.txt")
     check(git("show", "HEAD:aurora.txt", **gd) == "a file made on Aurora\n", "host: aurora.txt content as committed")
-    check(git("status", "--porcelain", **gd).strip() == "", "host: the guest's index matches its work tree")
+    # (core.filemode=false: a Windows host cannot represent the exec bit the
+    # tar archive carries; the tree's mode is checked separately)
+    check(git("-c", "core.filemode=false", "status", "--porcelain", **gd).strip() == "",
+          "host: the guest's index matches its work tree")
+    check(git("ls-tree", "HEAD", "run.sh", **gd).startswith("100755 "), "host: run.sh kept its executable mode")
     check(git("rev-parse", "HEAD~1", **gd).strip() == git("rev-parse", "main", cwd=bare).strip(),
           "host: the commit's parent is the server's main")
     fl = git("log", "--format=%s", cwd=ext / "fresh").splitlines()

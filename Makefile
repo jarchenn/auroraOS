@@ -108,3 +108,21 @@ clean:
 
 dist:
 	$(B) dist
+
+# 1.1 self-hosting (tools/toolchain.py all builds the toolchain first)
+.PHONY: toolchain selfhost selfhost-host selfhost-compiler vcs
+toolchain:
+	$(PYTHON) tools/toolchain.py all
+
+selfhost:
+	$(PYTHON) tools/selfhost_test.py
+
+selfhost-host:
+	$(PYTHON) tools/selfhost_test.py --host
+
+selfhost-compiler:
+	$(PYTHON) tools/selfhost_test.py --compiler
+
+vcs:
+	$(B) build --variant release
+	$(PYTHON) tools/vcs_test.py

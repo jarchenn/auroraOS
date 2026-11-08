@@ -936,6 +936,12 @@ int vfs_load_initramfs(const uint8_t *data, size_t size)
 
 /* ---- whole-file mapping (1.1: exec of large programs) ---------------------- */
 
+struct file_view {
+    void *view;            /* workfs_map cookie */
+    const uint64_t *pages; /* the file's pages (0 = hole) */
+    uint32_t slots;
+};
+
 int vfs_map_file(const char *path, const uint8_t **data, size_t *len, void **cookie)
 {
     struct vfs_node *n;
@@ -951,15 +957,33 @@ int vfs_map_file(const char *path, const uint8_t **data, size_t *len, void **coo
         return VFS_OK;
     }
     uint32_t npages = (uint32_t)(ALIGN_UP((uint64_t)n->size, PAGE_SIZE) / PAGE_SIZE);
-    const uint8_t *p = workfs_map(n, npages, cookie);
-    if (!p)
+    struct file_view *v = kzalloc(sizeof *v);
+    if (!v)
         return VFS_ENOMEM;
+    const uint8_t *p = workfs_map(n, npages, &v->view);
+    if (!p) {
+        kfree(v);
+        return VFS_ENOMEM;
+    }
+    v->pages = n->pages;
+    v->slots = n->page_slots;
     *data = p;
+    *cookie = v;
     return VFS_OK;
 }
 
 void vfs_unmap_file(void *cookie)
 {
-    if (cookie)
-        workfs_unmap(cookie);
+    struct file_view *v = cookie;
+    if (!v)
+        return;
+    workfs_unmap(v->view);
+    kfree(v);
+}
+
+const uint64_t *vfs_file_view_pages(void *cookie, uint32_t *slots)
+{
+    struct file_view *v = cookie;
+    *slots = v ? v->slots : 0;
+    return v ? v->pages : NULL;
 }

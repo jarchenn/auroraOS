@@ -210,7 +210,8 @@ void *workfs_page_ptr(uint64_t page) { return (void *)(uintptr_t)page; }
 #else
 #include "memory/physical.h"
 uint64_t workfs_page_alloc(void) { return pmm_alloc_page(); }
-void workfs_page_free(uint64_t page) { pmm_free_page(page); }
+/* release, not free: exec maps pages of /work programs into processes (1.1) */
+void workfs_page_free(uint64_t page) { pmm_page_release(page); }
 void *workfs_page_ptr(uint64_t page) { return phys_to_virt(page); }
 #endif
 

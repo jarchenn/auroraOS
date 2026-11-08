@@ -153,7 +153,7 @@ $(foreach s,$(KERNEL_SRCS) $(ASSETS_C),$(eval $(call kernel_rule,$(s))))
 -include $(KERNEL_OBJS:.o=.o.d)
 
 $(V)/kernel.elf: $(KERNEL_OBJS) $(ROOT)/kernel/linker.ld
-	$(LLD) -nostdlib -static -z max-page-size=0x1000 -z noexecstack --build-id=none --no-undefined \
+	$(LLD) --threads=1 -nostdlib -static -z max-page-size=0x1000 -z noexecstack --build-id=none --no-undefined \
 	  -T $(ROOT)/kernel/linker.ld -o $@ $(KERNEL_OBJS)
 kernel: $(V)/kernel.elf
 
@@ -226,7 +226,7 @@ SYSROOT_LIBS := $(SYSROOT)/lib/crt0.o $(SYSROOT)/lib/libaurora.a $(SYSROOT)/lib/
 sysroot: $(SYSROOT_LIBS)
 
 # same as userland.link_program
-LINK = $(LLD) -nostdlib -static -pie --no-dynamic-linker -z text -z norelro -z max-page-size=0x1000 \
+LINK = $(LLD) --threads=1 -nostdlib -static -pie --no-dynamic-linker -z text -z norelro -z max-page-size=0x1000 \
   -z noexecstack --build-id=none --hash-style=sysv --gc-sections --no-undefined --strip-debug \
   -T $(ROOT)/user/linker.ld -o $(1) $(SYSROOT)/lib/crt0.o $(2) --start-group $(SYSROOT)/lib/libaurora.a \
   $(SYSROOT)/lib/libc.a $(SYSROOT)/lib/libm.a $(SYSROOT)/lib/libbearssl.a --end-group

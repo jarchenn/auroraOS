@@ -537,6 +537,19 @@ void *mm_populate(struct mm *m, uint64_t va)
     return (uint8_t *)phys_to_virt(*pte & PTE_ADDR) + (va & (PAGE_SIZE - 1));
 }
 
+bool mm_share_page(struct mm *m, uint64_t va, phys_addr_t pa)
+{
+    struct vma *v = mm_find(m, va);
+    if (!v || v->kind == VMA_SHARED || (v->prot & VMA_W))
+        return false;
+    uint64_t *pte = pte_slot(m->pml4, ALIGN_DOWN(va, PAGE_SIZE), true);
+    if (!pte || (*pte & PTE_P))
+        return false;
+    pmm_page_share(pa);
+    *pte = pa | leaf_flags(v->prot, false);
+    return true;
+}
+
 uint64_t mm_brk(struct mm *m, uint64_t want)
 {
     if (!m->brk_base || want < m->brk_base)

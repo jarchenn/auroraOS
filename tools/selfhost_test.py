@@ -47,10 +47,21 @@ BUILD_ID = "selfhost"
 # The outputs compared: every file that goes into the image, and the image.
 COMPARE = ["release/kernel.elf", "release/initramfs.img", "release/aurora.img"]
 
-# third_party directories the build reads (tools/selfhost/build.mk).
-THIRD_PARTY = [fetch_deps.source_dir(n).name for n in ("newlib", "lua", "bearssl", "dejavu", "zlib", "make")] + \
-    [fetch_deps.file_dir(n).name for n in ("stb_truetype", "cacert")] + [fetch_deps.LIMINE_DIR.name]
-NEWLIB_PARTS = ["newlib/libc", "newlib/libm", "COPYING.NEWLIB"]
+# The parts of third_party/ the build reads (tools/selfhost/build.mk);
+# globs are relative to each directory.
+THIRD_PARTY = {
+    fetch_deps.source_dir("newlib").name: ["newlib/libc/**/*", "newlib/libm/**/*", "COPYING.NEWLIB"],
+    fetch_deps.source_dir("lua").name: ["src/**/*"],
+    fetch_deps.source_dir("bearssl").name: ["inc/**/*", "src/**/*", "LICENSE.txt"],
+    fetch_deps.source_dir("dejavu").name: ["ttf/DejaVuSans.ttf", "ttf/DejaVuSans-Bold.ttf", "ttf/DejaVuSansMono.ttf",
+                                           "LICENSE"],
+    fetch_deps.source_dir("zlib").name: ["*.c", "*.h", "LICENSE"],
+    fetch_deps.source_dir("make").name: ["src/**/*", "lib/**/*", "COPYING"],
+    fetch_deps.LIMINE_DIR.name: ["BOOTX64.EFI", "limine-bios.sys", "LICENSE", "limine.c", "*.h"],
+    fetch_deps.file_dir("stb_truetype").name: ["stb_truetype.h"],
+    fetch_deps.file_dir("cacert").name: ["cacert.pem"],
+}
+NAME_OK = re.compile(r"^[A-Za-z0-9._+-]{1,63}$")  # Aurora path components (fs/path.c)
 
 
 def sha256(p: Path) -> str:
@@ -69,20 +80,22 @@ def tree_files():
 
 
 def third_party_files():
-    files = []
+    files = set()
     tp = ROOT / "third_party"
-    for d in THIRD_PARTY:
+    for d, globs in THIRD_PARTY.items():
         base = tp / d
         if not (base / ".verified").exists():
             sys.exit(f"error: {base} is missing or unverified; run `make deps`")
-        parts = NEWLIB_PARTS if d.startswith("newlib-") else [""]
-        for part in parts:
-            p = base / part if part else base
-            if p.is_file():
-                files.append(p)
-            else:
-                files += sorted(x for x in p.rglob("*") if x.is_file())
-    return files
+        for g in globs:
+            for p in base.glob(g):
+                if p.is_file():
+                    files.add(p)
+    out = sorted(files)
+    for f in out:
+        for part in f.relative_to(ROOT).parts:
+            if not NAME_OK.match(part):
+                sys.exit(f"error: {f}: '{part}' is not a valid Aurora file name")
+    return out
 
 
 def reference_build():
@@ -174,10 +187,15 @@ def main():
     ap.add_argument("--memory", default="4G")
     ap.add_argument("--timeout", type=float, default=6 * 3600, help="guest build timeout in seconds")
     ap.add_argument("--target", default="all", help="build.mk goal in the guest (all, kernel, sysroot, user)")
+    ap.add_argument("--compiler", action="store_true",
+                    help="the compiler rebuild: llvm-tblgen and a sample of clang's objects built on Aurora")
+    ap.add_argument("--sample", type=int, default=120, help="clang objects in the --compiler sample")
     args = ap.parse_args()
     if args.host:
         sys.exit(host_mode(args))
     import selfhost_guest  # noqa: E402  (the QEMU part)
+    if args.compiler:
+        sys.exit(selfhost_guest.compiler_mode(args, sys.modules[__name__]))
     sys.exit(selfhost_guest.guest_mode(args, sys.modules[__name__]))
 
 

@@ -660,3 +660,135 @@ D-0.9-N so the two sets never collide.
   its 8 KiB backend buffer when the audio backend falls behind. The second
   is outside Aurora; the test now proves the guest's part frame by frame
   instead of failing on, or ignoring, the emulator's.
+
+## 1.1 Self-hosting
+
+Decisions for release 1.1 (D-1.1-N).
+
+## D-1.1-1: a Python-free build path that the host uses too
+
+* **Choice:** `tools/selfhost/build.mk` (GNU make) builds the release image
+  with the LLVM tools and `abt` (`tools/native/abt.c`, one C program for
+  every non-compiler step). `tools/build.py` stays the host's build driver
+  but calls `abt` for assets, the test tone, the initramfs and the FAT
+  image. Lists both files hold (newlib configuration in
+  `user/libc/newlib.cfg`, file lists, flags) are marked "same as";
+  `tools/selfhost_test.py --host` fails when the two produce different bytes.
+* **Alternatives:** Lua build scripts (Lua runs on Aurora, but has no
+  directory listing, no zlib and no parallel jobs); generating a makefile
+  from build.py (a second, hidden source of truth); making build.py drive
+  make on the host (Windows make needs a POSIX shell, and the other 1.x
+  branches change build.py).
+* **Why:** one implementation of the packing steps means the host and Aurora
+  images cannot drift in those; the compile orchestration is checked by
+  comparing outputs, file by file.
+
+## D-1.1-2: the host compiler is built from the pinned LLVM source
+
+* **Choice:** `tools/toolchain.py host-llvm` builds clang/lld 23.1.5 from the
+  hash-verified llvm-project tarball with `LLVM_WINDOWS_PREFER_FORWARD_SLASH`
+  and the upstream repository/revision, into `build/host-llvm`, which
+  `aurora_env` now prefers. Every compile also maps clang's resource
+  directory to `/clang-resource`, and build.py passes forward-slash paths.
+* **Why:** the release binary of LLVM for Windows joins paths with `\`, so the
+  kernel's DWARF recorded `./kernel\arch/x86_64` where Aurora's clang records
+  `./kernel/arch/x86_64`, and the installed resource directory
+  (`C:\Program Files\LLVM\lib\clang\23\include`) appeared in kernel.elf. The
+  version string is unchanged (`392dfff9…`), and every user program built
+  by it was byte-identical to the release binary's output (checked: the
+  initramfs was identical).
+
+## D-1.1-3: the Aurora toolchain is cross-built, static, unpatched
+
+* **Choice:** clang, ld.lld and llvm-ar 23.1.5 are cross-compiled on the host
+  with CMake/Ninja (pinned, hash-verified release binaries on Windows)
+  against the Aurora sysroot: newlib + libaurora, libc++/libc++abi
+  (static, no exceptions, newlib locale support, `RUNTIMES_USE_LIBC=newlib`),
+  compiler-rt builtins. A CMake platform module (`tools/toolchain/Platform/
+  Aurora.cmake`) and toolchain file (`aurora.cmake`) describe Aurora. No
+  LLVM source file is modified: everything LLVM needed was added to Aurora's
+  libc (D-1.1-10).
+* **Why:** a static PIE is what the loader already runs; keeping LLVM
+  unpatched keeps the compiler on Aurora the same compiler as the host's.
+
+## D-1.1-4: sorting by path components
+
+* **Choice:** source lists are sorted by '/'-separated components compared as
+  bytes, in build.py (`source_key`) and abt (`abt ls`).
+* **Why:** link order decides the kernel's layout; Python's default Path
+  ordering is case-insensitive on Windows and string order differs from
+  component order ("a/b" vs "a-x").
+
+## D-1.1-5: /work, a page-backed RAM file system
+
+* **Choice:** a new backend (`kernel/fs/workfs.c`) mounted at `/work`: file
+  data in physical pages owned by the file (holes read as zeros), no node
+  limit, 32-bit sizes, '+' allowed in names (all file systems). Not
+  persistent; trees move in and out with tar on a raw disk or with git.
+* **Alternatives:** lifting PFS's limits (a new on-disk format: the 1.7
+  branch's PFS format 3), a disk-backed build file system (block cache,
+  allocator, crash semantics), growing the heap-backed RAM file system (the
+  kernel heap is capped at 96 MiB).
+* **Why:** the build needs ~700 MB of files for minutes, not durability; a
+  page store is small, fast and independent of the PFS work.
+
+## D-1.1-6: exec without a heap copy; shared read-only segments
+
+* **Choice:** `vfs_map_file` gives the ELF loader the file in place
+  (initramfs, RAM files) or as a read-only kernel view of its pages (/work:
+  `vmm_map_pages`, a 64 GiB window). Read-only segments of /work programs
+  whose file offset is page-congruent are mapped from the file's own pages
+  (`mm_share_page`, reference counted; /work releases rather than frees
+  pages). Image limits: 1 GiB (was 8 MiB copy / 16 MiB ELF). The region
+  list grows on demand (8192, was 64 fixed). One argument string may use the
+  whole 128 KiB argument space (was 4 KiB).
+* **Why:** clang is 103 MB; copying it into the 96 MiB heap was impossible
+  and copying 60 MB of text per compile would cost seconds under TCG.
+  Writing to a running program's file changes its text (no ETXTBSY yet).
+
+## D-1.1-7: GNU make without configure
+
+* **Choice:** GNU make 4.4.1 with a hand-written `user/ports/make/config.h`:
+  posix_spawn for jobs, no jobserver, no load/guile, one-second timestamps.
+* **Why:** configure needs a POSIX shell and tools on the build host; the
+  self-hosted build is one non-recursive makefile, so -jN within one make
+  is enough.
+
+## D-1.1-8: Aurora's own git client
+
+* **Choice:** `user/bin/git.c` (about 1,800 lines, zlib 1.3.1): git's on-disk
+  formats and smart HTTP v0 clone; loose objects only.
+* **Alternatives:** porting git (needs perl/sh scripts for many commands and
+  libcurl for HTTP), libgit2 (large, CMake).
+* **Why:** the required operations fit a small client, and compatibility is
+  testable: the host's real git fscks what Aurora writes (tools/vcs_test.py).
+
+## D-1.1-9: the compiler self-rebuild is a reduced, measured target
+
+* **Choice:** `tools/selfhost/llvm_rebuild.py` turns the host's Ninja build
+  into a makefile with the same commands; on Aurora the cross-built clang
+  compiles and links llvm-tblgen completely and a sample of clang's
+  translation units, compared with the host's objects; the rebuilt
+  llvm-tblgen regenerates IntrinsicEnums.inc. The full clang self-rebuild
+  procedure is the same makefile for `bin/clang`; its time is extrapolated
+  from the measured per-object time.
+* **Why:** under TCG the full rebuild of clang (thousands of C++ objects at
+  -O3) far exceeds the 12-hour budget; a complete program plus an even
+  sample across clang's libraries is an honest, byte-checked subset.
+
+## D-1.1-10: POSIX pieces in libaurora for the ports
+
+* **Choice:** rlimits, statvfs, wait3/wait4, confstr, msync/madvise (accepted,
+  no effect), getpw*_r, fchown (no-op for the current owner), dladdr (the
+  program path from argv[0]), dlopen/dlsym (fail), BSD socket calls
+  (ENOSYS: Aurora's network API is its own), SA_SIGINFO through a
+  user-space trampoline (si_pid unknown: 0), `__cxa_thread_atexit`, newlib's
+  x86 fenv with the default environment, `_POSIX_VERSION`.
+* **Why:** what LLVM, libc++ and make reference; each is either the real
+  behaviour or a documented, harmless subset.
+
+## D-1.1-11: sh line continuations
+
+* **Choice:** `sh` treats backslash-newline as a line continuation.
+* **Why:** make passes long recipe lines continued with `\` to the shell
+  (POSIX behaviour); Aurora's sh passed a literal newline.

@@ -22,17 +22,25 @@ import hwimage
 import qemu_harness
 import toolchain
 
-# Shell script run by init under /system/bin/sh. Progress goes to the serial
+# Shell script run by init under /system/bin/sh. make runs up to three
+# times: a later run resumes an interrupted build (see STATUS.md, 1.1: an
+# intermittent compiler crash under -smp 4); retries are counted and reported.
+# Progress goes to the serial
 # log; "@@" markers are what the host waits for.
 SCRIPT = """echo selfhost-start
 echo @@SELFHOST phase=unpack
 tar -x -f /dev/disk/nvme0 -C /work
 echo @@SELFHOST phase=unpacked
 cd /work/src
-mkdir -p build/host-tools
+mkdir -p build/host-tools /work/tmp
+export TMPDIR=/work/tmp
 export SOURCE_DATE_EPOCH={epoch}
 make -f tools/selfhost/build.mk CONFIG={tc}/config.mk ROOT=/work/src BUILD_ID={build_id} tools
 echo @@SELFHOST phase=tools status=$?
+make -f tools/selfhost/build.mk CONFIG={tc}/config.mk ROOT=/work/src BUILD_ID={build_id} -j{jobs} {target}
+echo @@SELFHOST attempt=1 status=$?
+make -f tools/selfhost/build.mk CONFIG={tc}/config.mk ROOT=/work/src BUILD_ID={build_id} -j{jobs} {target}
+echo @@SELFHOST attempt=2 status=$?
 make -f tools/selfhost/build.mk CONFIG={tc}/config.mk ROOT=/work/src BUILD_ID={build_id} -j{jobs} {target}
 echo @@SELFHOST phase=built status=$?
 tar -c -f /dev/disk/nvme0 -C /work/src/build {outputs}
@@ -40,6 +48,28 @@ echo @@SELFHOST phase=exported status=$?
 echo @@SELFHOST done
 poweroff
 """
+
+
+STALL = 1200  # seconds without any serial output: the guest is hung
+
+
+def wait_phase(g, pattern, timeout):
+    """Waits for `pattern` on the serial log; fails early when QEMU exits or
+    the guest prints nothing for STALL seconds (a hung build)."""
+    t0, last_len, last_change = time.time(), -1, time.time()
+    while True:
+        s = g.serial()
+        if re.search(pattern, s):
+            return
+        if len(s) != last_len:
+            last_len, last_change = len(s), time.time()
+        if g.proc.poll() is not None:
+            raise qemu_harness.GuestError(f"QEMU exited while waiting for {pattern!r}\n{s[-3000:]}")
+        if time.time() - last_change > STALL:
+            raise qemu_harness.GuestError(f"no output for {STALL} s while waiting for {pattern!r} (hung)\n{s[-3000:]}")
+        if time.time() - t0 > timeout:
+            raise qemu_harness.GuestError(f"timeout waiting for {pattern!r}\n{s[-3000:]}")
+        time.sleep(5)
 
 
 def make_input(st, path: Path, log):
@@ -72,6 +102,143 @@ def make_input(st, path: Path, log):
         f.truncate((want + (1 << 20) - 1) // (1 << 20) << 20)
     log(f"input archive: {n} files, {size / 1e6:.1f} MB ({time.time() - t:.0f} s)")
     return size
+
+
+COMPILER_SCRIPT = """echo @@COMPILER phase=start
+tar -x -f /dev/disk/nvme0 -C /work
+mkdir -p /work/tmp /work/llvm/build/aurora-rsp /work/llvm/build/aurora-out
+export TMPDIR=/work/tmp
+cd /work/llvm/build
+echo @@COMPILER phase=unpacked
+make -f /work/llvm/tblgen.mk -j{jobs}
+echo @@COMPILER phase=tblgen status=$?
+bin/llvm-tblgen -gen-intrinsic-enums -I/work/llvm/src/llvm/include/llvm/IR -I/work/llvm/build/include -I/work/llvm/src/llvm/include /work/llvm/src/llvm/include/llvm/IR/Intrinsics.td -o aurora-out/IntrinsicEnums.inc
+echo @@COMPILER phase=tablegen status=$?
+make -k -f /work/llvm/sample.mk -j{jobs}
+echo @@COMPILER phase=sample status=$?
+tar -c -f /dev/disk/nvme0 bin/llvm-tblgen aurora-out lib tools utils
+echo @@COMPILER phase=exported status=$?
+echo @@COMPILER done
+poweroff
+"""
+
+
+def compiler_mode(args, st):
+    """1.1 "a compiler built on the OS rebuilds itself": on Aurora, the clang
+    that the host cross-built compiles and links llvm-tblgen (every object and
+    the program) and a sample of clang's own objects with the host's exact
+    commands; everything is compared with the host's build of the same
+    files, and the rebuilt llvm-tblgen regenerates one of LLVM's tablegen
+    outputs, compared with the host's."""
+    import hashlib
+    import subprocess
+    out = st.OUT
+    work = st.WORK / "compiler"
+    work.mkdir(parents=True, exist_ok=True)
+    logf = open(work / "guest.log", "w", encoding="utf-8")
+
+    def log(msg):
+        line = f"[{time.strftime('%H:%M:%S')}] {msg}"
+        print(line, flush=True)
+        logf.write(line + "\n")
+        logf.flush()
+
+    gen = st.ROOT / "tools" / "selfhost" / "llvm_rebuild.py"
+    import sys as _sys
+    for name, targets, extra in (("tblgen", ["bin/llvm-tblgen"], []),
+                                 ("sample", ["bin/clang"], ["--objects", str(args.sample)])):
+        r = subprocess.run([_sys.executable, str(gen)] + targets + extra + ["-o", str(work / f"{name}.mk"),
+                                                                            "--files", str(work / f"{name}.list")],
+                           capture_output=True, text=True)
+        if r.returncode:
+            raise SystemExit(r.stdout + r.stderr)
+        log(f"{name}: {r.stdout.strip()}")
+    files = {}
+    for name in ("tblgen", "sample"):
+        for line in (work / f"{name}.list").read_text().splitlines():
+            a, _, b = line.partition("=")
+            files[a] = Path(b)
+    # TableGen inputs for the regeneration check
+    src = toolchain.LLVM_SRC
+    for p in sorted((src / "llvm" / "include").rglob("*.td")):
+        files["llvm/src/" + p.relative_to(src).as_posix()] = p
+    disk = work / "disk.img"
+    t = time.time()
+    with tarfile.open(disk, "w", format=tarfile.GNU_FORMAT) as tf:
+        def add(path: Path, arc: str, mode: int):
+            ti = tarfile.TarInfo(arc)
+            ti.size = path.stat().st_size
+            ti.mode = mode
+            ti.mtime = int(st.EPOCH)
+            with open(path, "rb") as f:
+                tf.addfile(ti, f)
+        for arc, path in sorted(files.items()):
+            add(path, arc, 0o644)
+        for name in ("tblgen", "sample"):
+            add(work / f"{name}.mk", f"llvm/{name}.mk", 0o644)
+        for f in sorted(toolchain.PACKAGE.rglob("*")):
+            if f.is_file():
+                rel = f.relative_to(toolchain.PACKAGE).as_posix()
+                add(f, "toolchain/" + rel, 0o755 if rel.startswith("bin/") else 0o644)
+    size = disk.stat().st_size
+    with open(disk, "r+b") as f:
+        f.truncate(max(size * 2, 1536 << 20))
+    log(f"input archive: {len(files)} files, {size / 1e6:.1f} MB ({time.time() - t:.0f} s)")
+    script = COMPILER_SCRIPT.format(jobs=args.jobs)
+    img = hwimage.build(work / "boot.img", variant="release", autorun_script=script)
+    g = qemu_harness.Guest(img, memory=args.memory, smp=args.smp, name="compiler", keep_dir=out / "compiler",
+                           extra=["-drive", f"file={disk},format=raw,if=none,id=nvc",
+                                  "-device", "nvme,drive=nvc,serial=AURORACOMP"])
+    phases, t0 = {}, time.time()
+    res = {"mode": "compiler", "smp": args.smp, "memory": args.memory, "jobs": args.jobs, "sample": args.sample}
+    try:
+        with g:
+            for phase, timeout in (("unpacked", 1800), ("tblgen", args.timeout), ("tablegen", 1800),
+                                   ("sample", args.timeout), ("exported", 3600)):
+                wait_phase(g, rf"@@COMPILER phase={phase}\b", timeout)
+                phases[phase] = round(time.time() - t0, 1)
+                m = re.search(rf"@@COMPILER phase={phase} status=(\d+)", g.serial())
+                log(f"phase {phase} at {phases[phase]:.0f} s" + (f" (status {m.group(1)})" if m else ""))
+            g.wait_for(r"@@COMPILER done", timeout=600, since=0)
+            deadline = time.time() + 120
+            while g.proc.poll() is None and time.time() < deadline:
+                time.sleep(1)
+            serial = g.serial()
+    except qemu_harness.GuestError as e:
+        res.update(ok=False, error=str(e)[:4000], phases=phases)
+        (out / "selfhost-compiler.json").write_text(json.dumps(res, indent=2))
+        log(f"FAILED: {str(e)[:1500]}")
+        return 1
+    (out / "selfhost-compiler-serial.log").write_text(serial, encoding="utf-8", errors="replace")
+    host = toolchain.TOOLCHAIN / "aurora-llvm"
+    rows = []
+    with tarfile.open(disk, "r:") as tf:
+        for m in tf:
+            if not m.isfile():
+                continue
+            name = m.name
+            if not (name.endswith(".o") or name == "bin/llvm-tblgen" or name.startswith("aurora-out/")):
+                continue
+            data = tf.extractfile(m).read()
+            ref = host / ("include/llvm/IR/IntrinsicEnums.inc" if name.startswith("aurora-out/") else name)
+            a = hashlib.sha256(ref.read_bytes()).hexdigest() if ref.exists() else None
+            b = hashlib.sha256(data).hexdigest()
+            rows.append({"file": name, "host": a, "aurora": b, "identical": a == b})
+    objs = [r for r in rows if r["file"].endswith(".o")]
+    tbl = [r for r in rows if r["file"] == "bin/llvm-tblgen"]
+    inc = [r for r in rows if r["file"].startswith("aurora-out/")]
+    t_tblgen = phases.get("tblgen", 0) - phases.get("unpacked", 0)
+    t_sample = phases.get("sample", 0) - phases.get("tablegen", 0)
+    res.update(phases=phases, files=rows, objects=len(objs), objects_identical=sum(r["identical"] for r in objs),
+               tblgen_identical=bool(tbl and tbl[0]["identical"]), tablegen_output_identical=bool(inc and inc[0]["identical"]),
+               tblgen_seconds=round(t_tblgen, 1), sample_seconds=round(t_sample, 1))
+    res["ok"] = bool(objs) and all(r["identical"] for r in rows) and res["tblgen_identical"] and res["tablegen_output_identical"]
+    (out / "selfhost-compiler.json").write_text(json.dumps(res, indent=2))
+    log(f"objects compiled on Aurora: {res['objects_identical']}/{len(objs)} identical to the host's; "
+        f"llvm-tblgen {'IDENTICAL' if res['tblgen_identical'] else 'DIFFERENT'}; "
+        f"IntrinsicEnums.inc from the rebuilt llvm-tblgen {'IDENTICAL' if res['tablegen_output_identical'] else 'DIFFERENT'}")
+    log(f"time on Aurora: llvm-tblgen (compile + link) {t_tblgen:.0f} s, {args.sample}-object clang sample {t_sample:.0f} s")
+    return 0 if res["ok"] else 1
 
 
 def guest_mode(args, st):
@@ -108,7 +275,7 @@ def guest_mode(args, st):
         with g:
             for phase, timeout in (("unpack", 600), ("unpacked", 3600), ("tools", 3600),
                                    ("built", args.timeout), ("exported", 3600)):
-                g.wait_for(rf"@@SELFHOST phase={phase}\b", timeout=timeout, since=0)
+                wait_phase(g, rf"@@SELFHOST phase={phase}\b", timeout)
                 phases[phase] = round(time.time() - t0, 1)
                 m = re.search(rf"@@SELFHOST phase={phase} status=(\d+)", g.serial())
                 log(f"phase {phase} at {phases[phase]:.0f} s" + (f" (status {m.group(1)})" if m else ""))
@@ -127,6 +294,10 @@ def guest_mode(args, st):
         return 1
     result["phases"] = phases
     result["build_seconds"] = round(phases["built"] - phases["tools"], 1)
+    result["make_attempts_failed"] = len(re.findall(r"@@SELFHOST attempt=\d status=[1-9]", serial))
+    result["compiler_crashes"] = re.findall(r"exited, status 0xb: segmentation fault[^\n]*", serial)
+    log(f"make runs that stopped early: {result['make_attempts_failed']}; compiler crashes: "
+        f"{len(result['compiler_crashes'])} {result['compiler_crashes']}")
     (out / "selfhost-serial.log").write_text(serial, encoding="utf-8", errors="replace")
     got = {}
     with tarfile.open(disk, "r:") as tf:

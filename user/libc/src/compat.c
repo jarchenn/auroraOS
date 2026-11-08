@@ -3,6 +3,8 @@
  * fail: static programs only, Aurora's own network API), sysexits. */
 #include "sys.h"
 #include <dlfcn.h>
+#include <stdbool.h>
+#include <stdio.h>
 #include <fenv.h>
 #include <pthread.h>
 #include <pwd.h>
@@ -152,11 +154,40 @@ char *dlerror(void)
     return dl_msg;
 }
 
+/* There is one object, the program: dladdr() names it, from argv[0] made
+ * absolute (relative to the directory at the time of the call, or found in
+ * PATH like execvp would). LLVM finds its installation directory this way. */
+extern char *__aurora_argv0;
+static char dl_path[1024];
+
 int dladdr(const void *addr, Dl_info *info)
 {
     (void)addr;
     memset(info, 0, sizeof *info);
-    return 0;
+    const char *a = __aurora_argv0;
+    if (!a || !*a)
+        return 0;
+    if (!strchr(a, '/')) {
+        const char *path = getenv("PATH");
+        char cand[1024];
+        bool found = false;
+        for (const char *p = path ? path : "/system/bin"; p && *p && !found;) {
+            const char *e = strchr(p, ':');
+            size_t n = e ? (size_t)(e - p) : strlen(p);
+            snprintf(cand, sizeof cand, "%.*s/%s", (int)n, p, a);
+            if (access(cand, X_OK) == 0)
+                found = true;
+            p = e ? e + 1 : NULL;
+        }
+        if (!found)
+            return 0;
+        if (!realpath(cand, dl_path))
+            return 0;
+    } else if (!realpath(a, dl_path)) {
+        return 0;
+    }
+    info->dli_fname = dl_path;
+    return 1;
 }
 
 /* ---- BSD sockets: not provided -------------------------------------------------------- */
