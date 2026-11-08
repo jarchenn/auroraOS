@@ -31,7 +31,7 @@ import aurora_env as env  # noqa: E402
 import fetch_deps  # noqa: E402
 from qemu_harness import Guest, GuestError  # noqa: E402
 
-OUT = env.BUILD / "test-results"
+OUT = env.RESULTS
 IMG = env.BUILD / "test" / "aurora.img"
 results = []
 
@@ -48,7 +48,12 @@ class Session:
 
     def boot(self, since=None):
         self.g.wait_for(r"AURORA_DESKTOP_READY", timeout=180, since=since)
-        self.g.key("ret")  # dismiss Welcome
+        # Dismiss Welcome only once it is on screen and focused: otherwise it
+        # can appear after the Terminal and take the keys typed for it.
+        s0 = since if since is not None else 0
+        self.g.wait_for(r"@@FOCUS id=\d+ app=Welcome", timeout=60, since=s0)
+        self.g.key("ret")
+        self.g.wait_for(r"@@WIN_CLOSE id=\d+", timeout=15, since=s0)
         time.sleep(0.3)
         s = self.g.mark()
         self.g.key("ctrl", "1")
@@ -174,8 +179,10 @@ def fork_1000():
             raise GuestError(f"{m.group(0)} {loss}")
         # the parent's exit (children exit with i % 256, so match its pid)
         s.g.wait_for(rf"@@PROC_EXIT pid={pid} name=forktest status=0 ", timeout=60, since=since)
+        h = re.search(r"@@TERM forktest: heap \+(\d+) pages, objects (\d+) -> (\d+)", s.g.serial()[since:])
         no_lockdep(s)
-    return f"1000 fork/exit cycles: free pages {m.group(1)} -> {m.group(2)}"
+    return (f"1000 fork/exit cycles: free pages {m.group(1)} -> {m.group(2)}"
+            + (f" (kernel heap high-water +{h.group(1)} pages, heap objects {h.group(2)} -> {h.group(3)})" if h else ""))
 
 
 @scenario

@@ -35,8 +35,8 @@ import hwimage  # noqa: E402
 import sounds  # noqa: E402
 from qemu_harness import Guest, GuestError  # noqa: E402
 
-OUT = env.BUILD / "test-results"
-WORK = env.BUILD / f"hw-work-smp{os.environ.get('AURORA_TEST_SMP', '1')}"
+OUT = env.RESULTS
+WORK = env.RESULTS / f"hw-work-smp{os.environ.get('AURORA_TEST_SMP', '1')}"  # per results dir (side-by-side runs)
 results = []
 
 
@@ -246,10 +246,15 @@ def storage_irq_modes():
         check(int(nvme["irq_waits"]) == cmds, f"{opt}: {nvme['irq_waits']} interrupt waits for {cmds} NVMe commands")
         check(int(ahci["irq_waits"]) == int(ahci["cmds"]), f"{opt}: AHCI waits {ahci['irq_waits']} != {ahci['cmds']}")
         check(int(nvme["prp_lists"]) > 0, "no command used a PRP list")
+        # Merge 0.8+0.9: blktest's AURORA_BLK_FLUSH reaches the device as an
+        # NVM Flush (the write-cache model behind crashcheck --device nvme).
+        check(int(nvme["flushes"]) > 0 and nvme["flush_errors"] == "0",
+              f"{opt}: NVMe flushes={nvme['flushes']} errors={nvme['flush_errors']}")
         if want_nvme == "msix":
             check(int(nvme["irq1"]) > 0 and int(nvme["irq0"]) > 0, "MSI-X vectors 0 and 1 did not both fire")
         out.append(f"{opt or 'default'}: NVMe {want_nvme} ({cmds} cmds, {nvme['prp_lists']} with PRP lists, "
-                   f"{nvme['ioq']} I/O queue pairs), AHCI {want_ahci} ({ahci['cmds']} cmds)")
+                   f"{nvme['ioq']} I/O queue pairs, {nvme['flushes']} flushes, vwc={nvme['vwc']}), "
+                   f"AHCI {want_ahci} ({ahci['cmds']} cmds)")
     return "; ".join(out) + "; every completion was preceded by its interrupt"
 
 
@@ -422,6 +427,44 @@ def check_stream(runs, ref, what):
     return sum(r[2] for r in runs), blocks, silences
 
 
+# QEMU's hda-codec (timer mode) keeps an 8 KiB buffer between the DMA engine
+# and the audio backend; when the backend falls behind (a loaded host) it
+# throws the full buffer away and logs hda_audio_overrun. Each such event
+# removes exactly this many frames from the capture.
+QEMU_HDA_DROP_FRAMES = 8192 // 4
+
+
+def match_with_gaps(frames, start, ref, min_gap=64, drops=0):
+    """Matches ref against frames from `start`, allowing runs of at least
+    min_gap silent frames between reference frames, and up to `drops`
+    holes of exactly QEMU_HDA_DROP_FRAMES frames (QEMU's own overruns, as
+    its trace reports them). Returns (gaps, end, error, drops_used)."""
+    i, j, gaps, used = start, 0, 0, 0
+    while j < len(ref):
+        if i >= len(frames):
+            return gaps, i, f"capture ends after {j} of {len(ref)} frames", used
+        if frames[i] == ref[j]:
+            i += 1
+            j += 1
+            continue
+        k = i
+        while k < len(frames) and frames[k] == (0, 0):
+            k += 1
+        if k - i >= min_gap and k < len(frames) and frames[k] == ref[j]:
+            gaps += 1
+            i = k
+            continue
+        d = QEMU_HDA_DROP_FRAMES
+        if used < drops and j + d < len(ref) and frames[i:i + 16] == ref[j + d:j + d + 16]:
+            used += 1  # exactly one QEMU buffer (what hda_audio_overrun threw away) is missing here
+            j += d
+            continue
+        exact = sum(1 for a, b in zip(frames[start:start + len(ref)], ref) if a == b)
+        return gaps, i, (f"frame {j} of {len(ref)} differs: got {frames[i]}, want {ref[j]} "
+                         f"({exact} of {len(ref)} positionally exact)"), used
+    return gaps, i, None, used
+
+
 @scenario
 def hda_wav_playback():
     wav = WORK / "capture.wav"
@@ -516,7 +559,21 @@ def run_cmd(g, cmd, expect=None, timeout=60):
 
 @scenario
 def usb_hid_no_ps2():
-    g = Guest(env.BUILD / "test" / "aurora.img", extra=USB_HID, keep_dir=OUT / "hw-usb-hid", name="usb-hid")
+    # QEMU's own view of the USB input path: a full HID event queue means
+    # QEMU dropped injected keys; an xHCI transfer error is what the driver
+    # must recover from (merge 0.8+0.9: it used to stop re-arming the
+    # endpoint after one, and the keyboard went silent).
+    trace = WORK / "usb-trace.log"
+    WORK.mkdir(parents=True, exist_ok=True)
+    if trace.exists():
+        trace.unlink()
+    g = Guest(env.BUILD / "test" / "aurora.img", keep_dir=OUT / "hw-usb-hid", name="usb-hid",
+              extra=USB_HID + ["-trace", "enable=hid_kbd_queue_full", "-trace", "enable=usb_xhci_xfer_error",
+                               "-D", str(trace)])
+
+    def qemu_view():
+        t = trace.read_text(errors="replace") if trace.exists() else ""
+        return f"QEMU: {t.count('hid_kbd_queue_full')} HID queue-full, {t.count('usb_xhci_xfer_error')} xHCI transfer error(s)"
     with g:
         g.wait_for(r"ps2: controller not responding", timeout=120, since=0)
         kb = g.wait_for(r"@@USB_HID slot=\d+ kind=keyboard mode=boot parsed=1 mods=(\S+) keys=(\S+)", timeout=120,
@@ -527,7 +584,10 @@ def usb_hid_no_ps2():
         check(re.search(r"@@USB_DEV slot=\d+ port=\d+ hubport=2 depth=1 vid=0627", s0),
               "the keyboard was not found behind the hub")
         open_terminal(g)
-        run_cmd(g, "echo usb-keyboard-OK", r"@@TERM usb-keyboard-OK")
+        try:
+            run_cmd(g, "echo usb-keyboard-OK", r"@@TERM usb-keyboard-OK")
+        except GuestError as e:
+            raise GuestError(f"{qemu_view()}; {e}") from None
         # Mouse: motion must reach the display server's cursor.
         c0 = [m for m in re.finditer(r"@@CURSOR x=(\d+) y=(\d+)", g.serial())][-1]
         g.mouse_move(40, 30)
@@ -541,7 +601,8 @@ def usb_hid_no_ps2():
     check(ms.group(1) == "report", "the mouse did not use the report protocol")
     return (f"no PS/2 controller (i8042=off); keyboard behind a full-speed hub, boot protocol (descriptor parsed: "
             f"modifiers {kb.group(1)}, keys {kb.group(2)}); Terminal opened and a command typed over USB; mouse in "
-            f"report protocol ({ms.group(2)} buttons, wheel {ms.group(3)}) moved the cursor by {moved} and scrolled")
+            f"report protocol ({ms.group(2)} buttons, wheel {ms.group(3)}) moved the cursor by {moved} and scrolled; "
+            f"{qemu_view()}")
 
 
 @scenario
@@ -618,13 +679,21 @@ def install_and_boot():
 
 @scenario
 def libc_tls_regression():
-    g = autorun_guest("tls", "stderrtest\nstderrtest mixed\ninstall --list\necho autorun-done\n")
+    # Merge 0.8+0.9: every program is a static PIE at a random base now, so
+    # the TLS image comes through AT_BASE; tlsalign covers a 64-aligned
+    # segment (stderrtest/install: 8-aligned; posixtest: 16-aligned), each
+    # run twice so two different load biases are exercised.
+    g = autorun_guest("tls", "stderrtest\nstderrtest mixed\ninstall --list\ntlsalign\ntlsalign\n"
+                      "echo autorun-done\n")
     with g:
         g.wait_for(r"autorun-done", timeout=180)
         s = g.serial()
     check("stderrtest: ok" in s and "stderrtest: then stderr" in s, "stderr output missing")
+    check(s.count("tlsalign: ok") == 2 and "tlsalign: FAIL" not in s,
+          "tlsalign: " + (re.search(r"tlsalign: FAIL[^\n]*", s) or re.search(r"$", s)).group(0))
     check("segmentation fault" not in s, "a program crashed")
-    return "stderr works as the first stdio use; install (8-aligned TLS segment) runs"
+    return ("stderr works as the first stdio use; install (8-aligned TLS segment) runs; a 64-aligned TLS "
+            "segment is laid out right in the main thread and a second thread, under two PIE load biases")
 
 
 ALL = [uefi_ovmf_boot, panic_log_warm_reboot, udp_log_streaming, time_hpet_tsc_rtc, storage_irq_modes,

@@ -89,9 +89,29 @@ written. Tests: host `pfs` `format_versions` (a hand-built 0.3-era disk, a
 
 Limits: 512 entries, 64 KiB per file, paths ≤ 255 bytes, disk ≥ 64 blocks.
 The whole catalog is rewritten on each commit, so a commit costs O(number of
-files). There is no journal replay, fsck or defragmentation; a disk with too
-much free-space fragmentation reports `ENOSPC` even when the total free space
+files). There is no journal replay or defragmentation; a disk with too much
+free-space fragmentation reports `ENOSPC` even when the total free space
 would fit.
+
+## 0.9: fsck and crash-consistency replay
+
+`pfs_fsck` (portable, host-tested) reads the committed superblock, catalog
+and every extent and reports structural problems — a bad superblock, a
+catalog whose CRC/magic/count is wrong, an entry out of range, two extents
+that overlap, or a file whose content fails its CRC — without changing the
+disk. The host tool `tools/crashcheck/pfscheck.c` runs it over an image file.
+
+In test builds the data-disk block device is wrapped (`kernel/fs/wlog.c`) so
+every block write and flush is streamed to QEMU's ISA debug console.
+`tools/crashcheck.py` replays any prefix of that log onto a blank image and,
+for 1,000 random cut points, checks that `pfs_fsck` is clean, every file the
+guest reported `fsync`ed is present and intact, and no file holds another
+file's data. Because PFS commits by writing the new superblock last (shadow
+paging), a replayed prefix always shows either the old or the new committed
+state, never a mix. This models power loss at any instant without real power
+loss. NVMe FLUSH/FUA is pending the 0.8 NVMe driver; the virtio-blk flush
+path is covered (D-0.9-12). The crash-consistency claim in `STATUS.md` is
+limited to what these replays and the earlier QEMU-kill tests cover.
 
 ## Paths
 

@@ -15,6 +15,7 @@
 #include "core/time.h"
 #include "fs/gpt.h"
 #include "fs/vfs.h"
+#include "fs/wlog.h"
 #include "memory/heap.h"
 #include "lib.h"
 
@@ -56,7 +57,9 @@ bool hw_attach_home(void)
     if (!pick)
         return false;
     bool formatted = false;
-    int r = vfs_attach_persistent(blkdev_pfs(pick), &formatted);
+    /* The 0.9e write log covers this path too (NVMe/AHCI/USB partitions),
+     * so tools/crashcheck.py --device nvme replays it. */
+    int r = vfs_attach_persistent(wlog_wrap(blkdev_pfs(pick)), &formatted);
     if (r != VFS_OK) {
         klog("vfs: warning: %s not used for /home (%s); /home stays in RAM", pick->name, vfs_strerror(r));
         return false;
@@ -94,12 +97,14 @@ static size_t core_info(char *t, size_t cap)
     if (nvme_present())
         n += (size_t)k_snprintf(t + n, cap - n,
                                 "nvme irq=%s vectors=%d ioq=%d admin=%llu io0=%llu io1=%llu irq0=%llu irq1=%llu "
-                                "irq2=%llu irq_waits=%llu irq_missed=%llu prp_lists=%llu\n",
+                                "irq2=%llu irq_waits=%llu irq_missed=%llu prp_lists=%llu flushes=%llu "
+                                "flush_errors=%llu vwc=%d\n",
                                 pci_irq_mode_name(ns.mode), ns.nvec, ns.nioq, (unsigned long long)ns.admin_cmds,
                                 (unsigned long long)ns.io_cmds[0], (unsigned long long)ns.io_cmds[1],
                                 (unsigned long long)ns.irqs[0], (unsigned long long)ns.irqs[1],
                                 (unsigned long long)ns.irqs[2], (unsigned long long)ns.irq_waits,
-                                (unsigned long long)ns.irq_missed, (unsigned long long)ns.prp_list_cmds);
+                                (unsigned long long)ns.irq_missed, (unsigned long long)ns.prp_list_cmds,
+                                (unsigned long long)ns.flushes, (unsigned long long)ns.flush_errors, ns.vwc ? 1 : 0);
     for (int i = 0; i < ahci_port_count(); i++) {
         uint64_t c, w, m;
         int mode;

@@ -54,5 +54,8 @@ static inline struct cpu *this_cpu(void)
 void percpu_install(uint32_t index);
 /* Per-CPU GDT + TSS (gdt.c). */
 void gdt_init_cpu(struct cpu *c);
+/* 0.9a: boot CPU's IST stacks onto guarded vmm stacks; APs get them in
+ * gdt_init_cpu from then on. */
+bool gdt_guard_ist(void);
 
 #endif

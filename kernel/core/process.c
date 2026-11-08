@@ -11,6 +11,9 @@
 #include "core/log.h"
 #include "core/panic.h"
 #include "core/time.h"
+#include "core/random.h"
+#include "core/kcov.h"
+#include "core/clock.h"
 #include "arch/cpu.h"
 #include "arch/paging.h"
 #include "arch/percpu.h"
@@ -99,12 +102,14 @@ bool user_range_ok(struct process *p, uint64_t addr, uint64_t len, bool write)
 }
 
 /* System calls run with the process's CR3 loaded, so prepared user
- * addresses can be accessed directly. */
+ * addresses can be accessed directly, but only through the uaccess_*
+ * helpers (arch/x86_64/uaccess.S): with SMAP on they are the only code that
+ * sets RFLAGS.AC (0.9a). */
 int copy_from_user(struct process *p, void *dst, uint64_t src, uint64_t len)
 {
     if (!user_range_ok(p, src, len, false))
         return AE_FAULT;
-    memcpy(dst, (const void *)(uintptr_t)src, len);
+    uaccess_copy_from(dst, src, len);
     return 0;
 }
 
@@ -112,7 +117,7 @@ int copy_to_user(struct process *p, uint64_t dst, const void *src, uint64_t len)
 {
     if (!user_range_ok(p, dst, len, true))
         return AE_FAULT;
-    memcpy((void *)(uintptr_t)dst, src, len);
+    uaccess_copy_to(dst, src, len);
     return 0;
 }
 
@@ -120,13 +125,18 @@ int copy_string_from_user(struct process *p, uint64_t src, char *dst, size_t cap
 {
     size_t n = 0;
     while (n + 1 < cap) {
-        if ((n == 0 || ((src + n) & (PAGE_SIZE - 1)) == 0) && !user_range_ok(p, src + n, 1, false))
+        /* One page (or what is left of the buffer) at a time. */
+        uint64_t at = src + n;
+        size_t chunk = MIN(cap - 1 - n, (size_t)(PAGE_SIZE - (at & (PAGE_SIZE - 1))));
+        if (at < src || !user_range_ok(p, at, chunk, false))
             return AE_FAULT;
-        char c = *(const char *)(uintptr_t)(src + n);
-        dst[n] = c;
-        if (!c)
+        size_t l = uaccess_strnlen(at, chunk);
+        uaccess_copy_from(dst + n, at, l);
+        n += l;
+        if (l < chunk) {
+            dst[n] = '\0';
             return (int)n;
-        n++;
+        }
     }
     dst[cap - 1] = '\0';
     return AE_INVAL; /* unterminated or too long */
@@ -153,7 +163,10 @@ static bool copy_to_mm(struct mm *m, uint64_t va, const void *src, size_t len)
 
 int proc_fd_install(struct process *p, struct file *f, int min, bool cloexec)
 {
-    for (int i = min < 0 ? 0 : min; i < PROC_MAX_FDS; i++) {
+    /* 0.9h: RLIMIT_NOFILE (0 means a slot that never had limits set) */
+    uint64_t lim = p->rlim[AURORA_RLIMIT_NOFILE].cur;
+    int top = lim && lim < PROC_MAX_FDS ? (int)lim : PROC_MAX_FDS;
+    for (int i = min < 0 ? 0 : min; i < top; i++) {
         if (!p->fds[i].f) {
             p->fds[i].f = f;
             p->fds[i].cloexec = cloexec;
@@ -296,8 +309,31 @@ static void args_summary(const struct argblock *a, char *out, size_t cap)
 /* ---- ELF loading ------------------------------------------------------------- */
 
 struct loaded {
-    uint64_t entry, sp;
+    uint64_t entry, sp, bias;
 };
+
+/* 0.9b: PIE relocation into the address space being built. */
+static uint64_t pie_loads;
+uint64_t process_pie_loads(void) { return __atomic_load_n(&pie_loads, __ATOMIC_RELAXED); }
+
+struct reloc_ctx {
+    struct mm *mm;
+    uint64_t bias;
+};
+
+static bool put_reloc(void *ctx, uint64_t vaddr, uint64_t value)
+{
+    struct reloc_ctx *rc = ctx;
+    uint64_t va = vaddr + rc->bias;
+    /* Targets are 8-byte slots; they may straddle a page boundary. */
+    for (int i = 0; i < 8; i++) {
+        uint8_t *d = mm_populate(rc->mm, va + (uint64_t)i);
+        if (!d)
+            return false;
+        *d = (uint8_t)(value >> (8 * i));
+    }
+    return true;
+}
 
 static bool exec_permitted(const struct process *p, const struct vfs_stat *st)
 {
@@ -348,26 +384,44 @@ static int load_image(const char *path, const struct argblock *a, const struct p
     }
     bool ok = true;
     uint64_t top = 0;
+    /* 0.9b ASLR: a PIE is loaded at a random page-aligned bias; the stack
+     * top, the heap start and the mmap search base move on every exec. */
+    uint64_t bias = img.pie ? AURORA_PIE_BASE_MIN + random_below(AURORA_PIE_SPAN / PAGE_SIZE) * PAGE_SIZE : 0;
     for (int i = 0; i < img.nseg && ok; i++) {
         const struct elf_segment *s = &img.seg[i];
-        uint64_t start = ALIGN_DOWN(s->vaddr, PAGE_SIZE), end = ALIGN_UP(s->vaddr + s->memsz, PAGE_SIZE);
+        uint64_t start = ALIGN_DOWN(s->vaddr + bias, PAGE_SIZE), end = ALIGN_UP(s->vaddr + bias + s->memsz, PAGE_SIZE);
         uint8_t prot = VMA_R | (s->writable ? VMA_W : 0) | (s->executable ? VMA_X : 0);
         ok = mm_map(out, start, end - start, prot, VMA_IMAGE) == 0;
         /* File-backed bytes are copied now; the rest (.bss) is demand-zero. */
         if (ok && s->filesz)
-            ok = copy_to_mm(out, s->vaddr, file + s->offset, s->filesz);
+            ok = copy_to_mm(out, s->vaddr + bias, file + s->offset, s->filesz);
         top = MAX(top, end);
     }
-    out->brk_base = out->brk = top + PAGE_SIZE; /* one unmapped page above the image */
-    /* Stack region (demand-paged) with a guard page below it. */
-    uint64_t stack_lo = AURORA_USER_STACK_TOP - AURORA_USER_STACK_SIZE;
+    if (ok && img.pie) {
+        struct reloc_ctx rc = { out, bias };
+        uint32_t nrel = 0;
+        int e = elf_relocate(file, len, &img, bias, put_reloc, &rc, &nrel);
+        if (e != ELF_OK) {
+            klog("proc: %s rejected: %s", path, elf_strerror(e));
+            kfree(file);
+            mm_destroy(out);
+            return AE_NOEXEC;
+        }
+        __atomic_add_fetch(&pie_loads, 1, __ATOMIC_RELAXED);
+    }
+    out->brk_base = out->brk = top + PAGE_SIZE + random_below(AURORA_BRK_RAND_SPAN / PAGE_SIZE) * PAGE_SIZE;
+    out->mmap_base = AURORA_MMAP_BASE + random_below(AURORA_MMAP_RAND_SPAN / PAGE_SIZE) * PAGE_SIZE;
+    uint64_t stack_top = AURORA_USER_STACK_TOP - random_below(AURORA_STACK_RAND_SPAN / PAGE_SIZE) * PAGE_SIZE;
+    /* Stack region (demand-paged, never executable) with a guard page below it. */
+    uint64_t stack_lo = stack_top - AURORA_USER_STACK_SIZE;
     ok = ok && mm_map(out, stack_lo, AURORA_USER_STACK_SIZE, VMA_R | VMA_W, VMA_STACK) == 0;
+    res->bias = bias;
 
     /* Initial stack, built in a kernel buffer then copied to the top:
      *   [strings][16 random bytes][program headers] ... aligned ...
      *   argc, argv[], NULL, envp[], NULL, auxv[], AT_NULL  <- RSP */
     size_t phbytes = (size_t)img.phnum * 56;
-    int nauxv = 9;
+    int nauxv = 10;
     size_t ptrs = 1 + (size_t)a->argc + 1 + (size_t)a->envc + 1 + (size_t)nauxv * 2;
     size_t total = ALIGN_UP(a->bytes + 16 + 8 + phbytes, 16) + ALIGN_UP(ptrs * 8, 16); /* +8: phdr alignment */
     if (ok && total > AURORA_USER_STACK_SIZE / 2)
@@ -376,7 +430,7 @@ static int load_image(const char *path, const struct argblock *a, const struct p
     if (ok && !blk)
         ok = false;
     if (ok) {
-        uint64_t base = AURORA_USER_STACK_TOP - 64 - total; /* 16-byte aligned */
+        uint64_t base = stack_top - 64 - total; /* 16-byte aligned */
         uint64_t *v = (uint64_t *)blk;
         size_t tail = ALIGN_UP(ptrs * 8, 16);
         uint64_t str_va = base + tail;
@@ -405,8 +459,8 @@ static int load_image(const char *path, const struct argblock *a, const struct p
         v[k++] = 0;      /* envp terminator */
         uint64_t aux[][2] = {
             { AURORA_AT_PHDR, ph_va }, { AURORA_AT_PHENT, 56 }, { AURORA_AT_PHNUM, img.phnum },
-            { AURORA_AT_PAGESZ, PAGE_SIZE }, { AURORA_AT_ENTRY, img.entry }, { AURORA_AT_UID, uid },
-            { AURORA_AT_GID, gid }, { AURORA_AT_RANDOM, rnd_va }, { AURORA_AT_NULL, 0 },
+            { AURORA_AT_PAGESZ, PAGE_SIZE }, { AURORA_AT_ENTRY, img.entry + bias }, { AURORA_AT_UID, uid },
+            { AURORA_AT_GID, gid }, { AURORA_AT_RANDOM, rnd_va }, { AURORA_AT_BASE, bias }, { AURORA_AT_NULL, 0 },
         };
         for (size_t i = 0; i < ARRAY_LEN(aux); i++) {
             v[k++] = aux[i][0];
@@ -414,7 +468,7 @@ static int load_image(const char *path, const struct argblock *a, const struct p
         }
         ok = k * 8 <= tail && copy_to_mm(out, base, blk, total);
         res->sp = base;
-        res->entry = img.entry;
+        res->entry = img.entry + bias;
         kfree(blk);
     }
     kfree(file);
@@ -515,10 +569,63 @@ static void name_from_path(struct process *p, const char *path)
     str_copy(p->name, base ? base + 1 : path, sizeof p->name);
 }
 
+/* ---- 0.9h resource limits -------------------------------------------------- */
+
+static void default_limits(struct process *p)
+{
+    p->rlim[AURORA_RLIMIT_AS] = (struct aurora_rlimit){ AURORA_RLIM_INFINITY, AURORA_RLIM_INFINITY };
+    p->rlim[AURORA_RLIMIT_NOFILE] = (struct aurora_rlimit){ PROC_MAX_FDS, PROC_MAX_FDS };
+    p->rlim[AURORA_RLIMIT_NPROC] = (struct aurora_rlimit){ PROC_NPROC_USER, AURORA_RLIM_INFINITY };
+}
+
+static uint64_t pages_of(uint64_t bytes) { return bytes == AURORA_RLIM_INFINITY ? 0 : MAX(bytes / PAGE_SIZE, 1ull); }
+
+/* RLIMIT_NPROC: counts live processes of the caller's uid; root is exempt
+ * (like CAP_SYS_RESOURCE on Linux). */
+static bool nproc_exceeded(const struct process *p)
+{
+    if (!p || p->uid == 0)
+        return false;
+    uint64_t n = 0;
+    for (int i = 0; i < MAX_PROCS; i++)
+        if (procs[i].state == PROC_RUNNING && procs[i].uid == p->uid)
+            n++;
+    return n >= p->rlim[AURORA_RLIMIT_NPROC].cur;
+}
+
+long sys_getrlimit(struct process *p, uint64_t res, uint64_t out)
+{
+    if (res >= AURORA_RLIMIT_COUNT)
+        return AE_INVAL;
+    return copy_to_user(p, out, &p->rlim[res], sizeof p->rlim[res]);
+}
+
+long sys_setrlimit(struct process *p, uint64_t res, uint64_t in)
+{
+    if (res >= AURORA_RLIMIT_COUNT)
+        return AE_INVAL;
+    struct aurora_rlimit l;
+    int r = copy_from_user(p, &l, in, sizeof l);
+    if (r)
+        return r;
+    if (l.cur > l.max)
+        return AE_INVAL;
+    if (l.max > p->rlim[res].max && p->uid != 0)
+        return AE_PERM; /* only root raises a hard limit */
+    if (res == AURORA_RLIMIT_NOFILE && (l.max > PROC_MAX_FDS || l.cur == 0))
+        return AE_INVAL; /* the table has PROC_MAX_FDS slots */
+    p->rlim[res] = l;
+    if (res == AURORA_RLIMIT_AS)
+        p->mm.page_limit = pages_of(l.cur);
+    return 0;
+}
+
 /* Common creation for kernel starts and spawn. */
 static int create_process(const char *path, const struct argblock *a, struct process *parent,
                           const struct proc_start *ks, const struct aurora_spawn *sa)
 {
+    if (nproc_exceeded(parent))
+        return AE_PROCLIM;
     struct process *p = slot_alloc();
     if (!p)
         return AE_PROCLIM;
@@ -530,6 +637,12 @@ static int create_process(const char *path, const struct argblock *a, struct pro
         slot_release(p);
         return r;
     }
+    if (parent)
+        memcpy(p->rlim, parent->rlim, sizeof p->rlim);
+    else
+        default_limits(p);
+    p->mm.page_limit = pages_of(p->rlim[AURORA_RLIMIT_AS].cur);
+    p->load_bias = ld.bias;
     name_from_path(p, path);
     args_summary(a, p->args, sizeof p->args);
     p->uid = uid;
@@ -669,9 +782,12 @@ long proc_spawn(struct process *p, uint64_t upath, uint64_t uargv, uint64_t uenv
 
 long proc_fork(struct process *p, const struct interrupt_frame *f)
 {
+    if (nproc_exceeded(p))
+        return AE_PROCLIM;
     struct process *c = slot_alloc();
     if (!c)
         return AE_PROCLIM;
+    memcpy(c->rlim, p->rlim, sizeof c->rlim);
     c->state = PROC_RUNNING;
     if (mm_clone(&c->mm, &p->mm)) {
         slot_release(c);
@@ -779,7 +895,9 @@ long proc_execve(struct process *p, struct interrupt_frame *f, uint64_t upath, u
         kill_other_threads(p);
     /* Point of no return: switch to the new image. */
     struct mm old = p->mm;
+    nm.page_limit = old.page_limit; /* 0.9h: limits survive exec */
     p->mm = nm;
+    p->load_bias = ld.bias;
     write_cr3(p->mm.pml4_phys);
     mm_destroy(&old);
     name_from_path(p, norm);
@@ -1004,12 +1122,13 @@ static void init_exited(void *ctx, int pid, const char *name, int status, const 
     init_pid = 0;
 }
 
-static int64_t epoch_now(void) { return (int64_t)(boot_epoch + time_ms() / 1000); }
+static int64_t epoch_now(void) { return clock_wall_ms() / 1000; } /* 0.9f: follows clock_settime */
 
 void process_init_clock(void)
 {
     extern int64_t rtc_read_epoch(void);
     boot_epoch = (uint64_t)rtc_read_epoch();
+    clock_init_wall((int64_t)boot_epoch);
     vfs_set_clock(epoch_now);
 }
 

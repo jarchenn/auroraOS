@@ -43,6 +43,9 @@ struct usb_ep {
     uint32_t buf_len;
     usb_irq_cb cb;
     uint64_t completions, errors;
+    uint8_t last_error;          /* completion code of the last failed transfer */
+    volatile bool needs_recovery; /* interrupt IN failed: reset + re-arm (usb task) */
+    uint64_t recoveries;
 };
 
 struct usb_dev {
@@ -86,8 +89,9 @@ struct usb_dev *usb_dev_at(int i);
 void *usb_dma_page(phys_addr_t *phys);
 
 /* Class drivers */
-bool usb_hid_probe(struct usb_dev *d, const uint8_t *cfg, uint16_t cfglen);
-bool usb_msc_probe(struct usb_dev *d, const uint8_t *cfg, uint16_t cfglen);
+struct usb_desc_config;
+bool usb_hid_probe(struct usb_dev *d, const struct usb_desc_config *cfg);
+bool usb_msc_probe(struct usb_dev *d, const struct usb_desc_config *cfg);
 void usb_hid_set_leds(uint8_t bits);
 bool usb_hid_has_wheel(void);
 size_t usb_hid_info(char *t, size_t cap);

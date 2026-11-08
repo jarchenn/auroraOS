@@ -42,7 +42,7 @@ def parse_enum(text):
         if not e:
             raise SystemExit(f"gen_syscall_ref: cannot parse enum line: {s!r}")
         name, num, comment = e.group(1), int(e.group(2)), e.group(3) or ""
-        if name == "SYS_COUNT":
+        if name in ("SYS_COUNT", "SYS_COUNT_09"):  # end markers, not calls
             continue
         calls.append({"name": name, "num": num, "comment": comment, "group": group})
     return calls

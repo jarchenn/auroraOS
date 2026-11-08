@@ -4,6 +4,7 @@
  * codes, mouse motion as screen-oriented deltas (D-0.8-8). */
 #include "drivers/usb.h"
 #include "drivers/hid.h"
+#include "drivers/usb_desc.h"
 #include "drivers/input_dev.h"
 #include "core/log.h"
 #include "core/time.h"
@@ -141,25 +142,21 @@ static const char *field_str(const struct hid_field *f, char *b, size_t cap)
     return b;
 }
 
-bool usb_hid_probe(struct usb_dev *d, const uint8_t *cfg, uint16_t total)
+bool usb_hid_probe(struct usb_dev *d, const struct usb_desc_config *c)
 {
     bool any = false;
-    int iface = -1, proto = 0, sub = 0;
-    uint16_t rdlen = 0;
-    bool is_hid = false;
-    for (uint16_t p = 0; p + 2 <= total && cfg[p] >= 2; p = (uint16_t)(p + cfg[p])) {
-        uint8_t type = cfg[p + 1];
-        if (type == 4 && p + 8 <= total) {
-            iface = cfg[p + 2];
-            is_hid = cfg[p + 5] == 3;
-            sub = cfg[p + 6];
-            proto = cfg[p + 7];
-            rdlen = 0;
-        } else if (type == 0x21 && is_hid && p + 9 <= total) {
-            rdlen = (uint16_t)(cfg[p + 7] | cfg[p + 8] << 8);
-        } else if (type == 5 && is_hid && p + 7 <= total && (cfg[p + 2] & 0x80) && (cfg[p + 3] & 3) == 3) {
+    for (int ii = 0; ii < c->niface; ii++) {
+        const struct usb_desc_iface *ifc = &c->iface[ii];
+        if (ifc->cls != 3)
+            continue;
+        int iface = ifc->number, proto = ifc->proto, sub = ifc->sub;
+        uint16_t rdlen = ifc->hid_report_len;
+        for (int ei = 0; ei < ifc->nep; ei++) {
+            const struct usb_desc_ep *de = &ifc->ep[ei];
+            if (!(de->addr & 0x80) || (de->attr & 3) != 3)
+                continue; /* interrupt IN only */
             if (nhid >= MAX_HID || d->neps >= 4)
-                break;
+                goto done;
             struct hid *h = &hids[nhid];
             memset(h, 0, sizeof *h);
             h->dev = d;
@@ -167,11 +164,11 @@ bool usb_hid_probe(struct usb_dev *d, const uint8_t *cfg, uint16_t total)
             h->keyboard = proto == 1;
             struct usb_ep *ep = &d->eps[d->neps];
             memset(ep, 0, sizeof *ep);
-            ep->addr = cfg[p + 2];
+            ep->addr = de->addr;
             ep->dci = (ep->addr & 0xF) * 2 + 1;
             ep->type = 7;
-            ep->mps = (uint16_t)((cfg[p + 4] | cfg[p + 5] << 8) & 0x7FF);
-            ep->interval = cfg[p + 6];
+            ep->mps = de->mps;
+            ep->interval = de->interval;
             h->ep = ep;
             /* The report descriptor, parsed for both kinds. */
             uint8_t rd[512];
@@ -215,6 +212,7 @@ bool usb_hid_probe(struct usb_dev *d, const uint8_t *cfg, uint16_t total)
             any = true;
         }
     }
+done:
     if (!any)
         return false;
     if (usb_configure_eps(d)) {
@@ -243,10 +241,11 @@ void usb_hid_set_leds(uint8_t bits)
 size_t usb_hid_info(char *t, size_t cap)
 {
     size_t n = 0;
-    for (int i = 0; i < nhid && n + 120 < cap; i++)
-        n += (size_t)k_snprintf(t + n, cap - n, "usb-hid slot=%d kind=%s mode=%s reports=%llu events=%llu\n",
+    for (int i = 0; i < nhid && n + 160 < cap; i++)
+        n += (size_t)k_snprintf(t + n, cap - n, "usb-hid slot=%d kind=%s mode=%s reports=%llu events=%llu errors=%llu recoveries=%llu\n",
                                 hids[i].dev->slot, hids[i].keyboard ? "keyboard" : "mouse",
                                 hids[i].keyboard || !hids[i].report_mode ? "boot" : "report",
-                                (unsigned long long)hids[i].reports, (unsigned long long)hids[i].events);
+                                (unsigned long long)hids[i].reports, (unsigned long long)hids[i].events,
+                                (unsigned long long)hids[i].ep->errors, (unsigned long long)hids[i].ep->recoveries);
     return n;
 }

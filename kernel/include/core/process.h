@@ -74,7 +74,19 @@ struct process {
     uint64_t dead_ticks;  /* CPU ticks of threads that already exited */
     uint64_t alarm_ms;    /* SIGALRM deadline, 0 = none */
     uint64_t user_pages_peak;
+    /* 0.9h: resource limits (inherited across fork/spawn, kept by exec) */
+    struct aurora_rlimit rlim[AURORA_RLIMIT_COUNT];
+    /* 0.9b: load bias of the program image (PIE), for diagnostics */
+    uint64_t load_bias;
 };
+
+/* 0.9h default limits for processes started by the kernel. Non-root users
+ * get at most PROC_NPROC_USER processes so a fork bomb cannot use up the
+ * process table that root's desktop and services need. */
+#define PROC_NPROC_USER 24
+uint64_t process_pie_loads(void);
+long sys_getrlimit(struct process *p, uint64_t res, uint64_t out);
+long sys_setrlimit(struct process *p, uint64_t res, uint64_t in);
 
 /* Creation. argv/envp are NULL-terminated kernel arrays. A process with a
  * pty becomes a session leader with that controlling terminal and fds 0-2
@@ -136,6 +148,12 @@ bool user_range_ok(struct process *p, uint64_t addr, uint64_t len, bool write);
 int copy_from_user(struct process *p, void *dst, uint64_t src, uint64_t len);
 int copy_to_user(struct process *p, uint64_t dst, const void *src, uint64_t len);
 int copy_string_from_user(struct process *p, uint64_t src, char *dst, size_t cap);
+/* 0.9a raw helpers (arch/x86_64/uaccess.S, the only STAC/CLAC users); the
+ * caller has validated the range with user_range_ok. */
+void uaccess_copy_to(uint64_t udst, const void *src, size_t n);
+void uaccess_copy_from(void *dst, uint64_t usrc, size_t n);
+size_t uaccess_strnlen(uint64_t usrc, size_t max);
+extern uint32_t uaccess_smap;
 
 void syscall_dispatch(struct interrupt_frame *f);
 /* Maps internal VFS/AE errors to -errno for user space. */

@@ -59,6 +59,13 @@ bool paging_map_4k(uint64_t *pml4, uint64_t va, uint64_t pa, uint64_t flags)
     return true;
 }
 
+bool paging_prepare_4k(uint64_t *pml4, uint64_t va)
+{
+    uint64_t *pdpt = next_table(&pml4[idx(va, 3)], true, false);
+    uint64_t *pd = pdpt ? next_table(&pdpt[idx(va, 2)], true, false) : NULL;
+    return pd && next_table(&pd[idx(va, 1)], true, false) != NULL;
+}
+
 bool paging_map_2m(uint64_t *pml4, uint64_t va, uint64_t pa, uint64_t flags)
 {
     if ((va | pa) & 0x1FFFFF)
@@ -85,17 +92,6 @@ static uint64_t *pd_entry(uint64_t *pml4, uint64_t va)
     if (!pd)
         return NULL;
     return &pd[idx(va, 1)];
-}
-
-bool paging_ensure_tables(uint64_t *pml4, uint64_t va)
-{
-    uint64_t *pdpt = next_table(&pml4[idx(va, 3)], true, false);
-    if (!pdpt)
-        return false;
-    uint64_t *pd = next_table(&pdpt[idx(va, 2)], true, false);
-    if (!pd)
-        return false;
-    return next_table(&pd[idx(va, 1)], true, false) != NULL;
 }
 
 bool paging_is_2m(uint64_t *pml4, uint64_t va)

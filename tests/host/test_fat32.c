@@ -11,11 +11,15 @@ const char *t_suite = "fat32";
 static uint8_t *img;
 static uint64_t writes; /* counted for debugging */
 
+static uint64_t oob; /* requests outside the volume (must stay 0) */
+
 static int rd(void *ctx, uint64_t lba, uint32_t n, void *buf)
 {
     (void)ctx;
-    if (lba + n > SECTORS)
+    if (lba >= SECTORS || n > SECTORS - lba) {
+        oob++;
         return -1;
+    }
     memcpy(buf, img + lba * 512, (size_t)n * 512);
     return 0;
 }
@@ -23,8 +27,10 @@ static int rd(void *ctx, uint64_t lba, uint32_t n, void *buf)
 static int wr(void *ctx, uint64_t lba, uint32_t n, const void *buf)
 {
     (void)ctx;
-    if (lba + n > SECTORS)
+    if (lba >= SECTORS || n > SECTORS - lba) {
+        oob++;
         return -1;
+    }
     memcpy(img + lba * 512, buf, (size_t)n * 512);
     writes++;
     (void)writes;
@@ -172,6 +178,104 @@ TEST(mount_refuses_other_data)
     CHECK_EQ(fat32_mount(&fs, &dev), FAT_E_NOFS);
 }
 
+static void put32(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)v;
+    p[1] = (uint8_t)(v >> 8);
+    p[2] = (uint8_t)(v >> 16);
+    p[3] = (uint8_t)(v >> 24);
+}
+
+/* Regression for the fat32 fuzz finding (merge 0.8+0.9): a damaged FAT
+ * whose chain leads to a cluster number past the end of the volume made
+ * mkdir/write follow it: cache_load read (and fat_set would write) a
+ * "FAT sector" far outside the FAT, and directory walks read data sectors
+ * off the end of the volume. Now every cluster number from the disk is
+ * range-checked, and the operations fail with FAT_E_IO instead. */
+TEST(damaged_chain_stays_inside_volume)
+{
+    memset(img, 0, (size_t)SECTORS * 512);
+    CHECK_EQ(fat32_format(&dev, "AURORA", 1, 0), FAT_OK);
+    struct fat32 fs;
+    CHECK_EQ(fat32_mount(&fs, &dev), FAT_OK);
+    CHECK_EQ(fat32_mkdir_p(&fs, "/EFI/BOOT"), FAT_OK);
+    CHECK_EQ(fat32_sync(&fs), FAT_OK);
+    oob = 0;
+    /* Root directory (cluster 2) chains to 0x0FFFFFF0: neither a valid
+     * cluster nor end-of-chain. */
+    put32(img + (uint64_t)fs.reserved * 512 + 2 * 4, 0x0FFFFFF0u);
+    CHECK_EQ(fat32_mount(&fs, &dev), FAT_OK);
+    uint8_t buf[600];
+    uint32_t len;
+    for (int i = 0; i < 40; i++) { /* fill the root's first cluster, then force an extension */
+        char name[40];
+        snprintf(name, sizeof name, "/a rather long file name number %d.txt", i);
+        (void)fat32_write_file(&fs, name, buf, 10);
+    }
+    (void)fat32_mkdir_p(&fs, "/new/dir");
+    (void)fat32_read_file(&fs, "/EFI/BOOT/none", buf, sizeof buf, &len);
+    (void)fat32_sync(&fs);
+    CHECK_EQ(oob, 0u);
+    /* A directory entry whose first cluster is past the volume. */
+    memset(img, 0, (size_t)SECTORS * 512);
+    CHECK_EQ(fat32_format(&dev, "AURORA", 1, 0), FAT_OK);
+    CHECK_EQ(fat32_mount(&fs, &dev), FAT_OK);
+    CHECK_EQ(fat32_mkdir_p(&fs, "/EFI"), FAT_OK);
+    CHECK_EQ(fat32_write_file(&fs, "/EFI/F.TXT", buf, 100), FAT_OK);
+    CHECK_EQ(fat32_sync(&fs), FAT_OK);
+    uint8_t *root = img + (uint64_t)fs.data_start * 512;
+    int patched = 0;
+    for (int off = 0; off < 512; off += 32)
+        if (!memcmp(root + off, "EFI        ", 11)) {
+            root[off + 20] = 0xF0; /* high word of the first cluster */
+            root[off + 21] = 0x0F;
+            patched = 1;
+        }
+    CHECK(patched);
+    oob = 0;
+    CHECK_EQ(fat32_mount(&fs, &dev), FAT_OK);
+    CHECK(fat32_read_file(&fs, "/EFI/F.TXT", buf, sizeof buf, &len) != FAT_OK);
+    CHECK(fat32_write_file(&fs, "/EFI/G.TXT", buf, 100) != FAT_OK);
+    CHECK(fat32_mkdir_p(&fs, "/EFI/BOOT") != FAT_OK);
+    CHECK_EQ(oob, 0u);
+}
+
+/* Layout fields that overflow or point outside the volume are refused at
+ * mount (fuzz finding class, merge 0.8+0.9). */
+TEST(mount_checks_layout)
+{
+    memset(img, 0, (size_t)SECTORS * 512);
+    CHECK_EQ(fat32_format(&dev, "AURORA", 1, 0), FAT_OK);
+    struct fat32 fs;
+    uint8_t save[512];
+    memcpy(save, img, 512);
+    /* nfats * fat_sectors wraps 32 bits */
+    img[16] = 0x80;
+    put32(img + 36, 0x02000001u);
+    CHECK_EQ(fat32_mount(&fs, &dev), FAT_E_NOFS);
+    memcpy(img, save, 512);
+    /* FAT too small for the cluster count */
+    put32(img + 36, 16);
+    CHECK_EQ(fat32_mount(&fs, &dev), FAT_E_NOFS);
+    memcpy(img, save, 512);
+    /* root cluster past the end */
+    put32(img + 44, 0x0FFFFFF0u);
+    CHECK_EQ(fat32_mount(&fs, &dev), FAT_E_NOFS);
+    memcpy(img, save, 512);
+    /* FSInfo sector outside the reserved area: mounted, FSInfo ignored */
+    img[48] = 0xFF;
+    img[49] = 0xFF;
+    oob = 0;
+    CHECK_EQ(fat32_mount(&fs, &dev), FAT_OK);
+    CHECK_EQ(fs.fsinfo_sec, 0u);
+    CHECK_EQ(fat32_sync(&fs), FAT_OK);
+    CHECK_EQ(oob, 0u);
+    memcpy(img, save, 512);
+    CHECK_EQ(fat32_mount(&fs, &dev), FAT_OK);
+    CHECK_EQ(fs.fsinfo_sec, 1u);
+    CHECK_EQ(fs.fsinfo_backup, 7u);
+}
+
 void run_tests(void)
 {
     img = calloc(SECTORS, 512);
@@ -179,5 +283,7 @@ void run_tests(void)
     RUN(files_and_long_names);
     RUN(replace_frees_old_clusters);
     RUN(mount_refuses_other_data);
+    RUN(damaged_chain_stays_inside_volume);
+    RUN(mount_checks_layout);
     free(img);
 }

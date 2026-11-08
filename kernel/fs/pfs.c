@@ -435,6 +435,141 @@ int pfs_mount(struct pfs *fs, struct pfs_blockdev *dev, pfs_emit_fn emit, void *
     return r;
 }
 
+/* 0.9e: offline consistency check. Reads the committed superblock, catalog
+ * and every extent and reports structural problems without changing the
+ * disk: a bad superblock, a catalog whose CRC/magic/count is wrong, an
+ * entry out of range, two extents that overlap, or a file whose content
+ * fails its CRC. Uses the same decoder as mount. */
+int pfs_fsck(struct pfs_blockdev *dev, struct pfs_fsck_report *rep)
+{
+    struct pfs fs;
+    memset(rep, 0, sizeof *rep);
+    memset(&fs, 0, sizeof fs);
+    fs.dev = dev;
+    fs.nblocks = dev->nblocks;
+    if (fs.nblocks < PFS_MIN_BLOCKS)
+        return PFS_E_SMALL;
+    size_t mapbytes = (size_t)((fs.nblocks + 7) / 8);
+    uint8_t *owner = kzalloc(mapbytes); /* 1 = a block is already claimed */
+    fs.buf = kmalloc(PFS_BLOCK);
+    if (!owner || !fs.buf) {
+        if (owner) kfree(owner);
+        if (fs.buf) kfree(fs.buf);
+        return PFS_E_NOMEM;
+    }
+    struct sb s[2];
+    for (int i = 0; i < 2; i++) {
+        if (dev->read(dev->ctx, (uint64_t)i, fs.buf)) {
+            kfree(owner);
+            kfree(fs.buf);
+            return PFS_E_IO;
+        }
+        s[i] = decode_sb(&fs, fs.buf);
+        rep->sb_valid[i] = s[i].valid;
+    }
+    int sel = -1;
+    if (s[0].valid && (!s[1].valid || s[0].gen >= s[1].gen))
+        sel = 0;
+    else if (s[1].valid)
+        sel = 1;
+    if (sel < 0) {
+        rep->errors++;
+        kfree(owner);
+        kfree(fs.buf);
+        return PFS_E_CORRUPT;
+    }
+    struct sb *b = &s[sel];
+    rep->slot = sel;
+    rep->generation = b->gen;
+    int rc = PFS_OK;
+    uint8_t *cat = kmalloc(b->cat_bytes ? b->cat_bytes : 1);
+    if (!cat) {
+        kfree(owner);
+        kfree(fs.buf);
+        return PFS_E_NOMEM;
+    }
+    if (read_bytes(&fs, b->cat_start, cat, b->cat_bytes) != PFS_OK ||
+        crc32(cat, b->cat_bytes) != b->cat_crc || get32(cat) != CAT_MAGIC || get32(cat + 4) != b->count) {
+        rep->errors++;
+        rc = PFS_E_CORRUPT;
+        goto done;
+    }
+    owner[0 / 8] |= 1;
+    setbit(owner, 1);
+    for (uint32_t i = 0; i < b->cat_blocks; i++)
+        setbit(owner, (uint64_t)b->cat_start + i);
+    uint8_t *data = kmalloc(PFS_MAX_FILE);
+    if (!data) {
+        rc = PFS_E_NOMEM;
+        goto done;
+    }
+    size_t off = 8;
+    for (uint32_t i = 0; i < b->count; i++) {
+        if (off + ENTRY_HDR > b->cat_bytes) {
+            rep->errors++;
+            rc = PFS_E_CORRUPT;
+            break;
+        }
+        uint8_t type = cat[off];
+        uint8_t eflags = cat[off + 1];
+        uint32_t pl = (uint32_t)cat[off + 2] | (uint32_t)cat[off + 3] << 8;
+        uint32_t size = get32(cat + off + 4);
+        uint32_t start = get32(cat + off + 8);
+        uint32_t ecrc = get32(cat + off + 12);
+        if ((type != 1 && type != 2) || pl == 0 || pl > PFS_MAX_PATH ||
+            off + ENTRY_HDR + pl > b->cat_bytes || size > PFS_MAX_FILE) {
+            rep->errors++;
+            rc = PFS_E_CORRUPT;
+            break;
+        }
+        off += ENTRY_HDR + pl;
+        if (eflags & CAT_FLAG_META) {
+            if (off + ENTRY_META > b->cat_bytes) {
+                rep->errors++;
+                rc = PFS_E_CORRUPT;
+                break;
+            }
+            off += ENTRY_META;
+        }
+        if (type == 2) {
+            rep->dirs++;
+            continue;
+        }
+        rep->files++;
+        uint32_t nb = blocks_for(size);
+        if (size && (start < 2 || (uint64_t)start + nb > fs.nblocks)) {
+            rep->errors++;
+            rc = PFS_E_CORRUPT;
+            break;
+        }
+        for (uint32_t q = 0; q < nb; q++) {
+            uint64_t blk = (uint64_t)start + q;
+            if (bit(owner, blk)) {
+                rep->overlaps++; /* an extent overlaps another's blocks */
+                rep->errors++;
+            }
+            setbit(owner, blk);
+        }
+        int rr = read_bytes(&fs, start, data, size);
+        if (rr == PFS_E_IO) {
+            rc = PFS_E_IO;
+            break;
+        }
+        if (rr != PFS_OK || crc32(data, size) != ecrc) {
+            rep->bad_crc++;
+            rep->errors++;
+        }
+    }
+    kfree(data);
+done:
+    kfree(cat);
+    kfree(owner);
+    kfree(fs.buf);
+    if (rc == PFS_OK && rep->errors == 0)
+        return PFS_OK;
+    return rc == PFS_OK ? PFS_E_CORRUPT : rc;
+}
+
 void pfs_unmount(struct pfs *fs)
 {
     if (fs->committed)

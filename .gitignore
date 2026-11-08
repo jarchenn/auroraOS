@@ -6,3 +6,4 @@ __pycache__/
 *signing-key
 *.key
 *.pem
+tools/fuzz/findings/

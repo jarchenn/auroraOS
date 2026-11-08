@@ -13,6 +13,8 @@
 #include "core/prof.h"
 #include "core/gdbstub.h"
 #include "core/crashdump.h"
+#include "core/harden.h"
+#include "core/random.h"
 
 static irq_handler_t irq_handlers[16];
 static void (*irq_frame_handlers[16])(struct interrupt_frame *f);
@@ -99,6 +101,8 @@ void interrupt_dispatch(struct interrupt_frame *f)
             f->rip = (uint64_t)(uintptr_t)probe_read64_fault; /* expected fault in a probe */
             return;
         }
+        if (!from_user && harden_catch_fault(f))
+            return; /* 0.9: a hardening self-test expected this fault */
         if (!from_user)
             panic_exception(f); /* a fault in kernel mode is fatal */
         /* User mode: page faults are resolved (demand paging, copy-on-write);
@@ -116,7 +120,14 @@ void interrupt_dispatch(struct interrupt_frame *f)
             syscall_dispatch(f);
         else
             unexpected_count++;
-    } else if (v >= IRQ_BASE && v < IRQ_BASE + 16 && irq_frame_handlers[v - IRQ_BASE]) {
+        sched_preempt_point(from_user);
+        if (from_user)
+            signal_return_to_user(f);
+        return;
+    }
+    /* 0.9f: interrupt timing feeds the entropy pool (cheap fast pool). */
+    random_add_interrupt(v ^ (f->rip << 8));
+    if (v >= IRQ_BASE && v < IRQ_BASE + 16 && irq_frame_handlers[v - IRQ_BASE]) {
         /* 1.8: ISA IRQ whose handler needs the interrupted frame (COM2 for
          * the GDB stub) */
         irq_frame_handlers[v - IRQ_BASE](f);

@@ -41,6 +41,7 @@ struct fat32 {
     uint32_t data_start;   /* first sector of cluster 2 */
     uint32_t clusters;     /* number of data clusters */
     uint32_t next_free, free_count;
+    uint32_t fsinfo_sec, fsinfo_backup; /* from the BPB, checked; 0 = none */
     /* one-sector FAT cache */
     uint32_t cache_sec;
     bool cache_valid, cache_dirty;

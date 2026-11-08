@@ -19,7 +19,7 @@ Unknown numbers return `-ENOSYS`. Structures use fixed-width types only;
 their layouts are in `kernel/include/abi/aurora_abi.h` and are checked
 against the libc at compile time (`user/libc/src/abi_check.c`).
 
-## Calls (92)
+## Calls (98)
 
 Arguments and results are as written in the ABI header. "libc" lists the
 functions in Aurora's libc layer (`user/libc/src`) that issue the call. A "-"
@@ -144,6 +144,17 @@ takes and return 0 (actions) or the value asked for (getters), or -errno.
 | 109 | `SYS_CPUINFO` | (struct aurora_cpus *) | - |  | `aurora_cpuinfo` |
 | 110 | `SYS_PROCLIST` | (struct aurora_procs *) | - |  | `aurora_proclist` |
 | 111 | `SYS_TESTOP` | (op, arg, void *out) | - | test builds only (TLB shootdown test) | `aurora_testop` |
+
+### 0.9: hardening (numbers from 140 on; see the 0.9 section below)
+
+| No. | Call | Arguments | Result | Notes | libc |
+|---:|---|---|---|---|---|
+| 140 | `SYS_GETRANDOM_EX` | (void *buf, uint64 len, flags AURORA_GRND_*) | len |  | - |
+| 141 | `SYS_KCOV` | (op AURORA_KCOV_*, arg, void *out) | - | coverage of the calling thread | - |
+| 142 | `SYS_GETRLIMIT` | (resource, struct aurora_rlimit *) | - |  | - |
+| 143 | `SYS_SETRLIMIT` | (resource, const struct aurora_rlimit *) | - | raising needs root | - |
+| 144 | `SYS_CLOCK_SETTIME` | (clock, const struct aurora_timespec *) | - | REALTIME only, root | - |
+| 145 | `SYS_HARDEN` | (op AURORA_HARDEN_*, arg, void *out) | - |  | - |
 
 ### 1.8 observability (numbers from 180 on; see docs/observability.md)
 

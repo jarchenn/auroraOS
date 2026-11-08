@@ -31,7 +31,7 @@ overrides the search).
 
 ```bash
 make                     # release image -> build/aurora.img
-make test                # host unit tests (10 suites)
+make test                # host unit tests (17 suites, ASan + UBSan)
 make check               # ELF/image checks
 make smoke               # boots: UEFI 128/256/512 MiB, BIOS 256 MiB, panic diagnostic
 make integration         # 23 QMP-driven guest scenarios (test build)
@@ -46,16 +46,58 @@ make observability       # 1.8 tracing, profiler, GDB stub, crash dumps (6 scena
 make media               # 1.6 acceptance (14 scenarios: goldens, IME, DnD, images, keyboard-only,
                          #   contrast, a11y, mixing, capture, two displays, 128 MiB, fuzz replay)
 python tools/media_fuzz.py run --seconds 600   # 1.6 fuzz targets (png, jpeg, otfont)
+make hardening           # 0.9 protections, ASLR, getrandom, W^X, rlimits, OOM
+make tls                 # 0.9 TLS (BearSSL) negative and positive cases
+make crashcheck          # 0.9 power-loss replay, virtio-blk and NVMe (1,000 cuts each)
+make fuzz                # host parser fuzzers: replay the corpus (fuzz-run: fuzz)
+make syscall-fuzz SECONDS=1800   # coverage-guided syscall fuzzer at -smp 4
 AURORA_TEST_NIC=e1000e make network   # any suite on the e1000e NIC model
 python tools/desktop_test.py --update-goldens   # regenerate tests/golden (inspect them!)
 python tools/aurora_cc.py prog.c -o prog   # cross-compile a program
 AURORA_TEST_SMP=4 make integration   # any guest suite at 4 CPUs
 make soak                # 240 s random input + idle
-make dist                # build/dist/aurora-os-0.8.0.zip
+make dist                # build/dist/aurora-os-0.9.0.zip
 ```
 
 Test artefacts (JSON results, serial logs, screenshots) go to
 `build/test-results/`.
+
+## 0.9 (Hardening) and the 0.8 + 0.9 merge (version `0.9.0`)
+
+0.9 was built on `roadmap-0.9` (from `main` at 0.7) while 0.8 was built on
+`roadmap-0.8`; branch `merge-0.8-0.9` merges them as version `0.9.0`, with
+every 0.8 driver running under the 0.9 protections (SMAP/SMEP/W^X/NX, PIE +
+ASLR user programs, heap redzones and UBSan in the test build). 0.9 adds: kernel memory protections (NX,
+W^X, SMEP, SMAP via `uaccess.S` only, UMIP, guarded kernel/IST stacks, stack
+protector; Meltdown checked, KPTI documented as not needed on the reference
+CPU); user ASLR with static-PIE programs, non-exec stacks and W^X; debug-build
+heap hardening and a minimal kernel UBSan; a coverage-guided syscall fuzzer
+and host-side libFuzzer parser harnesses; a block-layer write log, PFS fsck
+and a 1,000-cut-point crash-consistency replay; a ChaCha20/BLAKE2s CSPRNG with
+a blocking `getrandom` and separate wall/monotonic clocks; TLS via BearSSL with
+a CA bundle and HTTPS in `fetch`; per-process resource limits and an OOM
+killer; and `docs/threat-model.md`. New make targets: `hardening`, `tls`,
+`crashcheck`, `fuzz`, `fuzz-run`, `syscall-fuzz`. Build the fuzz kernel with
+`make deps` first (adds BearSSL and the CA bundle). The 24-hour syscall-fuzzer
+run is **not yet met**; the command is `make syscall-fuzz SECONDS=86400`. See
+`STATUS.md` ("0.9: Hardening") for the acceptance matrix and the one fuzzer
+finding fixed (F-0.9-1).
+
+What the merge added (decisions D-0.9-15..21, STATUS.md "0.9.0: the 0.8 +
+0.9 merge"): one HID descriptor parser (0.8's; the 0.9 stub is gone); USB
+descriptor parsing factored into `kernel/drivers/usb_desc.c`; fuzz targets
+`hid`, `gpt`, `fat32`, `usbdesc`, `wav` (FAT32 now range-checks every
+cluster number; found by the fuzzer); `make crashcheck` also runs through
+NVMe and checks a volatile-write-cache model, cross-checked against QEMU's
+NVMe trace; `tlsalign` (64-aligned TLS under PIE); kernel addresses from
+pstore stay on serial; HPET/TSC beat mixed (uncredited) into the CSPRNG;
+`AURORA_TEST_RESULTS` and `tools/run_suites.py` for side-by-side runs. Two
+bugs the merged runs found are fixed: a page-table page lost by fork loops
+(task-stack tables now made at boot) and HDA data loss after a long stall
+(the audio test also accounts for QEMU's own `hda_audio_overrun` drops). The
+0.8 drivers already moved user data only through kernel bounce buffers and
+`copy_to_user`/`copy_from_user`, so no 0.8 code needed SMAP changes (audit
+in STATUS.md).
 
 ## Known gaps and next steps
 
@@ -92,7 +134,9 @@ Test artefacts (JSON results, serial logs, screenshots) go to
    the real-hardware acceptance table in STATUS.md, then likely: INTx via
    `_PRT` (needs AML), ECAM, NVMe/AHCI error recovery, USB endpoint-halt
    recovery and hub-port hot-plug, RTL8168 if the machine has one.
-10. 0.9 (hardening) is being built separately.
+10. 0.9 next steps: the 24-hour syscall-fuzzer run, KPTI if the reference
+    machine is Meltdown-affected, kernel ASLR, longer runs of the parser
+    fuzzers.
 11. 1.0d/1.0g (branch `roadmap-1.0-release`): reproducible builds
     (`make repro`), release artifacts (`make release`, `make release-test`,
     docs/release.md; signing key outside the repo, public key in

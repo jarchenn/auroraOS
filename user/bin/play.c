@@ -13,6 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include "wav.h"
 
 #define WINDOW 3
 #define CHUNK (16 * 1024)
@@ -37,8 +38,19 @@ static int wait_reply(char want)
     }
 }
 
-static uint32_t le32(const uint8_t *p) { return (uint32_t)p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
-static uint16_t le16(const uint8_t *p) { return (uint16_t)(p[0] | p[1] << 8); }
+static size_t file_read(void *ctx, void *buf, size_t n) { return fread(buf, 1, n, ctx); }
+
+static int file_skip(void *ctx, uint64_t n)
+{
+    /* fseek takes a long; step in pieces so a 4 GiB chunk size cannot wrap. */
+    while (n) {
+        long step = n > 0x40000000u ? 0x40000000L : (long)n;
+        if (fseek(ctx, step, SEEK_CUR))
+            return -1;
+        n -= (uint64_t)step;
+    }
+    return 0;
+}
 
 int main(int argc, char **argv)
 {
@@ -99,37 +111,18 @@ int main(int argc, char **argv)
         perror(path);
         return 1;
     }
-    uint8_t h[12];
-    if (fread(h, 1, 12, f) != 12 || memcmp(h, "RIFF", 4) || memcmp(h + 8, "WAVE", 4)) {
+    struct wav_info wi;
+    int wr = wav_parse_header(file_read, file_skip, f, &wi);
+    if (wr == WAV_E_NOTWAV) {
         fprintf(stderr, "play: %s is not a WAV file\n", path);
         return 1;
     }
-    uint16_t fmt = 0, ch = 0, bits = 0;
-    uint32_t rate = 0, data_len = 0;
-    for (;;) {
-        uint8_t c[8];
-        if (fread(c, 1, 8, f) != 8) {
-            fprintf(stderr, "play: no data chunk\n");
-            return 1;
-        }
-        uint32_t sz = le32(c + 4);
-        if (!memcmp(c, "fmt ", 4)) {
-            uint8_t b[40];
-            if (sz < 16 || sz > sizeof b || fread(b, 1, sz, f) != sz)
-                return 1;
-            fmt = le16(b);
-            ch = le16(b + 2);
-            rate = le32(b + 4);
-            bits = le16(b + 14);
-            if (sz & 1)
-                fgetc(f);
-        } else if (!memcmp(c, "data", 4)) {
-            data_len = sz;
-            break;
-        } else {
-            fseek(f, (long)(sz + (sz & 1)), SEEK_CUR);
-        }
+    if (wr != WAV_OK) {
+        fprintf(stderr, "play: %s: %s\n", path, wr == WAV_E_FMT ? "bad or missing fmt chunk" : "no data chunk");
+        return 1;
     }
+    uint16_t fmt = wi.format, ch = wi.channels, bits = wi.bits;
+    uint32_t rate = wi.rate, data_len = wi.data_len;
     if (fmt != 1 || bits != 16 || (ch != 1 && ch != 2) || rate != 48000) {
         fprintf(stderr, "play: need 16-bit PCM at 48000 Hz, mono or stereo (have format %u, %u-bit, %u ch, %u Hz)\n",
                fmt, bits, ch, rate);

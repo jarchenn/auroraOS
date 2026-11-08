@@ -40,7 +40,15 @@ struct mm {
     int nvma;
     uint64_t brk_base, brk; /* heap: [brk_base, ALIGN_UP(brk)) */
     uint64_t faults, cow_copies;
+    /* 0.9 */
+    uint64_t page_limit;       /* RLIMIT_AS in pages, 0 = none */
+    uint64_t charged, recheck_at;
+    uint64_t mmap_base;        /* randomized mmap search base (ASLR) */
 };
+
+/* mm_fault results besides 0 (retry) and -1 (bad access). */
+#define MM_FAULT_NOMEM (-2) /* no physical page: the OOM killer runs */
+#define MM_FAULT_LIMIT (-3) /* the process is at its memory limit */
 
 int mm_create(struct mm *m);  /* empty space; 0 or AE_NOMEM */
 void mm_destroy(struct mm *m); /* must not be the loaded CR3 */

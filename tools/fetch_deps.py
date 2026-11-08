@@ -112,6 +112,17 @@ SOURCES = {
         "digest": "7d971845f545ffc09fbb3128a86b2c6524161c70d0fdf0154a16e8c00c343fca",
         "top": "lua-5.4.9-tests",
     },
+    # BearSSL 0.6 (0.9g TLS). Pinned to the SHA-256 of the release tarball
+    # downloaded and inspected on 2026-11-07 (DEPENDENCIES.md; bearssl.org
+    # publishes no digest next to the download). Built into user space by
+    # tools/userland.py; its own makefiles are never run.
+    "bearssl": {
+        "version": "0.6",
+        "url": "https://bearssl.org/bearssl-0.6.tar.gz",
+        "algo": "sha256",
+        "digest": "6705bba1714961b41a728dfc5debbe348d2966c117649392f8c8139efc83ff14",
+        "top": "bearssl-0.6",
+    },
     # DejaVu fonts (0.7): no digest is published next to the release, so the
     # SHA-256 is the one of the archive downloaded and inspected on
     # 2026-11-06 (see DEPENDENCIES.md).
@@ -153,6 +164,16 @@ SOURCES = {
 # the last one touching stb_truetype.h (v1.26) and the digest is that of the
 # file at that commit, downloaded and inspected on 2026-11-06.
 FILES = {
+    # CA bundle (0.9g). Mozilla's roots as distributed by the curl project,
+    # pinned to a dated snapshot and its SHA-256 (the update path: fetch a
+    # newer dated file and repin). Downloaded and inspected on 2026-11-07.
+    "cacert": {
+        "version": "2025-09-09",
+        "url": "https://curl.se/ca/cacert-2025-09-09.pem",
+        "algo": "sha256",
+        "digest": "f290e6acaf904a4121424ca3ebdd70652780707e28e8af999221786b86bb1975",
+        "name": "cacert.pem",
+    },
     "stb_truetype": {
         "version": "1.26-6e9f34d",
         "url": "https://raw.githubusercontent.com/nothings/stb/6e9f34d5429cf16790ec43c9bac3f1ee4ad1f760/"

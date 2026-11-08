@@ -115,3 +115,17 @@ supplies `user/gui/shape/cxx/__config_site`); Apache-2.0 with LLVM
 exception. The input-method dictionary (`initramfs/system/share/ime/
 kana.dict`), the sample images and texts (`tools/mediagen.py`, including
 its JPEG and PNG writers) and the font validation are original.
+## Since 0.9: TLS and the CA bundle
+
+Added by release 0.9 (hardening). Both are pinned and hash-verified by
+`tools/fetch_deps.py`, which refuses any other content, and their license
+texts are installed under `/system/licenses/`.
+
+| Component | Version | Source | Integrity | License | Used for |
+|---|---|---|---|---|---|
+| BearSSL | **0.6** (released 2018-08-14) | https://bearssl.org/bearssl-0.6.tar.gz | SHA-256 `6705bba1714961b41a728dfc5debbe348d2966c117649392f8c8139efc83ff14` (bearssl.org publishes no digest; pinned to the file downloaded and inspected on 2026-11-07) | MIT (`/system/licenses/bearssl-LICENSE.txt`) | TLS 1.2 in the user-space HTTPS client (`user/bin/https.c`); compiled from `src/*.c` by `tools/userland.py`, its own makefiles never run |
+| CA bundle (Mozilla roots, curl distribution) | **2025-09-09** snapshot | https://curl.se/ca/cacert-2025-09-09.pem | SHA-256 `f290e6acaf904a4121424ca3ebdd70652780707e28e8af999221786b86bb1975` | MPL-2.0 (the bundle) | `/system/etc/cacert.pem`, the trust store for HTTPS. Update path: fetch a newer dated `cacert-YYYY-MM-DD.pem`, repin its digest, rebuild (or replace the file in a running image) |
+
+The BearSSL archive is only unpacked (links and out-of-tree paths rejected);
+Aurora compiles it from `src/` against newlib. The CA bundle is a data file,
+not executed. Any Python that reads these downloaded files runs with `-I`.

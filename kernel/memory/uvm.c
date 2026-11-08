@@ -331,6 +331,8 @@ int mm_clone(struct mm *dst, struct mm *src)
             shm_ref(dst->vma[i].shm); /* mm_destroy below drops them on failure */
     dst->brk_base = src->brk_base;
     dst->brk = src->brk;
+    dst->page_limit = src->page_limit; /* 0.9: limits and layout are inherited */
+    dst->mmap_base = src->mmap_base;
     for (unsigned i3 = 0; i3 < 256; i3++) {
         uint64_t e3 = src->pml4[i3];
         if (!(e3 & PTE_P))
@@ -367,6 +369,21 @@ int mm_clone(struct mm *dst, struct mm *src)
     return 0;
 }
 
+/* 0.9h: memory limit. Counting exactly on every fault would walk the page
+ * tables each time, so the exact resident count is recomputed only every
+ * 256 newly allocated pages (the limit can be exceeded by at most that). */
+static int charge_page(struct mm *m)
+{
+    if (m->page_limit == 0)
+        return 0;
+    if (++m->charged < m->recheck_at)
+        return 0;
+    uint64_t rss = mm_resident_pages(m);
+    m->charged = rss;
+    m->recheck_at = rss + 256;
+    return rss >= m->page_limit ? MM_FAULT_LIMIT : 0;
+}
+
 int mm_fault(struct mm *m, uint64_t addr, bool write, bool exec)
 {
     if (addr >= USER_TOP)
@@ -397,9 +414,12 @@ int mm_fault(struct mm *m, uint64_t addr, bool write, bool exec)
         return 0;
     }
     if (!(*pte & PTE_P)) {
+        int lim = charge_page(m);
+        if (lim)
+            return lim;
         phys_addr_t pa = pmm_alloc_page(); /* zeroed */
         if (!pa)
-            return -1;
+            return MM_FAULT_NOMEM;
         *pte = pa | leaf_flags(v->prot, true);
         if (is_loaded(m))
             invlpg(va);
@@ -417,9 +437,12 @@ int mm_fault(struct mm *m, uint64_t addr, bool write, bool exec)
             invlpg(va);
         return 0;
     }
+    int lim = charge_page(m);
+    if (lim)
+        return lim;
     phys_addr_t pa = pmm_alloc_page();
     if (!pa)
-        return -1;
+        return MM_FAULT_NOMEM;
     memcpy(phys_to_virt(pa), phys_to_virt(old), PAGE_SIZE);
     *pte = pa | leaf_flags(v->prot, true);
     m->cow_copies++;

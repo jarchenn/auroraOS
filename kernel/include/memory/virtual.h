@@ -54,7 +54,10 @@ bool vmm_map_user(uint64_t *pml4, uint64_t va, phys_addr_t pa, bool writable, bo
 uint64_t vmm_user_pte(uint64_t *pml4, uint64_t va);
 /* Per-task kernel stacks with an unmapped guard page below each. */
 uint64_t vmm_kstack_alloc(int slot); /* returns stack top or 0 */
-void vmm_kstack_reserve(int slots);  /* page tables for slots 0..slots-1, at boot */
 void vmm_kstack_free(int slot);
+/* 0.9a: guarded IST stacks (which: 0 = #DF, 1 = NMI/#MC); stack top or 0. */
+#define IST_STACK_BYTES (16 * 1024)
+uint64_t vmm_ist_alloc(unsigned cpu, unsigned which);
+uint64_t vmm_stack_guard_of(uint64_t top, uint64_t size);
 
 #endif

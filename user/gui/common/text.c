@@ -142,8 +142,9 @@ static bool load_face(int i)
     }
     fclose(f);
     fc->len = n;
-    /* 1.6: structural check before stb_truetype touches the file */
-    if (!font_sfnt_ok(fc->data, (size_t)n) ||
+    /* 0.9d: table directory bounds; 1.6: the structural gate (D-1.6-12)
+     * before stb_truetype touches the file. */
+    if (!font_file_ok(fc->data, (size_t)n) || !font_sfnt_ok(fc->data, (size_t)n) ||
         !stbtt_InitFont(&fc->info, fc->data, stbtt_GetFontOffsetForIndex(fc->data, 0))) {
         free(fc->data);
         fc->data = NULL;

@@ -21,7 +21,7 @@
 static char data[16384] = "x";
 
 struct snap {
-    uint64_t free, heap_mapped, ktables, others_kib, self_kib;
+    uint64_t free, heap_mapped, heap_allocs, ktables, others_kib, self_kib;
     char who[320]; /* name:KiB of every other process */
 };
 
@@ -51,6 +51,7 @@ static struct snap free_pages(void)
     aurora_klog(&k);
     n.free = si.free_pages;
     n.heap_mapped = k.heap_mapped;
+    n.heap_allocs = k.heap_allocs;
     n.ktables = k.kernel_table_pages;
     n.others_kib = n.self_kib = 0; /* resident memory of every other process, and ours */
     size_t w = 0;
@@ -184,8 +185,21 @@ int main(int argc, char **argv)
     for (int i = 0; i < n && !bad; i++)
         bad = cycle(i) != 0;
     struct snap after = free_pages();
+    /* 0.9: the kernel heap keeps pages it has mapped (it never shrinks), so
+     * a higher heap high-water mark during the loop takes pages from the
+     * free count without anything leaking. Every page must come back except
+     * exactly those the heap now holds in addition, and the heap object
+     * count must be back at its baseline: a per-cycle object leak would add
+     * 1000; the slack of 16 covers objects the idle desktop and network
+     * task hold at either instant. */
+    uint64_t heap_grew = (after.heap_mapped - before.heap_mapped) / 4096;
+    int ok = after.free + heap_grew == before.free && after.heap_allocs <= before.heap_allocs + 16;
+    /* two short lines: the Terminal wraps at 80 columns */
+    printf("forktest: heap +%llu pages, objects %llu -> %llu\n", (unsigned long long)heap_grew,
+           (unsigned long long)before.heap_allocs, (unsigned long long)after.heap_allocs);
     printf("forktest: %d cycles, free pages before %llu after %llu (%s)\n", n, (unsigned long long)before.free,
-           (unsigned long long)after.free, before.free == after.free ? "baseline restored" : "LEAK");
-    report("fork", before, after);
-    return bad || before.free != after.free;
+           (unsigned long long)after.free, ok ? "baseline restored" : "LEAK");
+    if (!ok)
+        report("fork", before, after);
+    return bad || !ok;
 }

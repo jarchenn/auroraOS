@@ -385,8 +385,58 @@ TEST(format_versions)
     CHECK(strcmp(pfs_strerror(PFS_E_VERSION), "unknown error") != 0);
 }
 
+/* 0.9e: offline fsck finds nothing on a clean disk and reports a damaged
+ * file block, an overlapping extent and a broken catalog. */
+TEST(fsck_detects_damage)
+{
+    memset(&dev_a, 0, sizeof dev_a);
+    dev_a.fail_after = -1;
+    struct pfs_blockdev d = mkdev(&dev_a);
+    struct pfs fs;
+    bool formatted;
+    struct pfs_fsck_report r;
+    CHECK_EQ(pfs_fsck(&d, &r), PFS_E_CORRUPT); /* blank disk: no superblock */
+    CHECK_EQ(pfs_mount(&fs, &d, NULL, NULL, &formatted), PFS_OK);
+    struct pfs_entry e[3] = { ent("d", 2, NULL), ent("d/one", 1, "first file"), ent("d/two", 1, "second file") };
+    CHECK_EQ(pfs_commit(&fs, e, 3), PFS_OK);
+    pfs_unmount(&fs);
+    CHECK_EQ(pfs_fsck(&d, &r), PFS_OK);
+    CHECK_EQ(r.files, 2);
+    CHECK_EQ(r.dirs, 1);
+    CHECK_EQ(r.errors, 0);
+    /* Damage one file's data block: a CRC error, nothing else. */
+    uint8_t saved[PFS_BLOCK];
+    memcpy(saved, dev_a.blocks[e[1].start], PFS_BLOCK);
+    dev_a.blocks[e[1].start][0] ^= 0xFF;
+    CHECK_EQ(pfs_fsck(&d, &r), PFS_E_CORRUPT);
+    CHECK_EQ(r.bad_crc, 1);
+    CHECK_EQ(r.overlaps, 0);
+    memcpy(dev_a.blocks[e[1].start], saved, PFS_BLOCK);
+    CHECK_EQ(pfs_fsck(&d, &r), PFS_OK);
+    /* Make the second file's extent point at the first's block: overlap. */
+    memset(&dev_b, 0, sizeof dev_b);
+    dev_b.fail_after = -1;
+    struct pfs_blockdev d2 = mkdev(&dev_b);
+    CHECK_EQ(pfs_mount(&fs, &d2, NULL, NULL, &formatted), PFS_OK);
+    struct pfs_entry f[2] = { ent("x", 1, "same"), ent("y", 1, "same") }; /* equal content, so CRCs match */
+    CHECK_EQ(pfs_commit(&fs, f, 2), PFS_OK);
+    f[1].start = f[0].start;
+    f[1].dirty = false;
+    f[0].dirty = false;
+    CHECK_EQ(pfs_commit(&fs, f, 2), PFS_OK); /* writes a catalog with the shared extent */
+    pfs_unmount(&fs);
+    CHECK_EQ(pfs_fsck(&d2, &r), PFS_E_CORRUPT);
+    CHECK(r.overlaps >= 1);
+    /* Flip a byte in both superblocks: no valid superblock is left. */
+    dev_a.blocks[0][20] ^= 1;
+    dev_a.blocks[1][20] ^= 1;
+    CHECK_EQ(pfs_fsck(&d, &r), PFS_E_CORRUPT);
+    CHECK(!r.sb_valid[0] && !r.sb_valid[1]);
+}
+
 void run_tests(void)
 {
+    RUN(fsck_detects_damage);
     RUN(format_commit_remount);
     RUN(format_versions);
     RUN(power_loss_at_every_write);

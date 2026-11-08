@@ -142,14 +142,14 @@ system are driven through the desktop.
 | panic-log-warm-reboot | `echo panic > /dev/pstore`, QMP `system_reset`; the next boot logs and serves the report (OVMF and SeaBIOS) |
 | udp-log-streaming | `netlog=10.0.2.2:PORT`: a host UDP socket receives the log from its first line, every boot milestone, and a line written later; nothing dropped |
 | time-hpet-tsc-rtc | HPET present; TSC within 2 % of HPET over 1 s of HPET time; the host's wall clock agrees within 25 %; RTC within 30 s of the host |
-| storage-irq-modes | NVMe + AHCI raw writes/reads (mixed sizes, PRP lists) with MSI-X/MSI, `pci=nomsix`, `pci=nomsi`; every completion preceded by its interrupt |
+| storage-irq-modes | NVMe + AHCI raw writes/reads (mixed sizes, PRP lists) with MSI-X/MSI, `pci=nomsix`, `pci=nomsi`; every completion preceded by its interrupt; `AURORA_BLK_FLUSH` reached the NVMe device as an NVM Flush (since 0.9.0) |
 | gpt-partitions | a GPT written by an independent Python writer; partitions and the Aurora `/home`; a damaged primary header falls back to the backup (SeaBIOS boot: OVMF repairs the table itself) |
 | e1000e-network | `network_test.py` with `AURORA_TEST_NIC=e1000e` (DHCP, ICMP, DNS, UDP, TCP, HTTP), then MSI-X counters |
 | hda-wav-playback | `play` at 100 % and 50 % volume through the mixer; QEMU's wav capture holds every frame bit-exact and in order. Under host load (integration, 1.0) QEMU's hda-codec can drop whole 2048-frame blocks (traced with `-trace hda_audio_overrun`) and a starved guest plays underrun silence (counted in `/dev/hwinfo`); the test allows exactly those and nothing else: no foreign frame, no gap that is not a traced QEMU block or a counted guest underrun |
 | usb-hid-no-ps2 | `-machine i8042=off`; USB keyboard behind a hub opens the Terminal and types a command; USB mouse moves the cursor and scrolls |
 | usb-mass-storage | raw I/O on a usb-storage stick; the host image file holds the written bytes |
 | install-and-boot | OVMF boots the live image from usb-storage; `install --yes nvme0`; NVMe boots alone; a file saved to `/home` survives a power cycle |
-| libc-tls-regression | stderr as the first stdio use (the 0.6 TLS layout bug) |
+| libc-tls-regression | stderr as the first stdio use (the 0.6 TLS layout bug); since 0.9.0 also `tlsalign`: a 64-aligned TLS segment in the main thread and a second thread, run twice (two PIE load biases) |
 
 `AURORA_TEST_NIC=e1000e` runs any suite on the e1000e model;
 `AURORA_OVMF=qemu` uses QEMU's bundled firmware instead of the pinned one.
@@ -176,6 +176,7 @@ reader.
 |---|---|
 | user-guide-walkthrough | `docs/user-guide.md` sections 2, 5 and 6 on the `tools/vm.py` machine: live stick, Welcome, Ctrl+1, `install --list`, `install --yes nvme0`, `poweroff`; the NVMe boot formats `/home`; Notes Ctrl+S / Ctrl+A / name / Enter; Files; Settings; `cat`, a pipeline into a file, `ls`, `uname -a`, `df`, `sh` with quotes; the note survives a power cycle |
 | toolkit-example | the developer guide's Greeter app: started from the Terminal; Enter, Tab+Enter and a mouse click greet; Tab+Space resets; Esc exits with status 0 |
+
 ## 12. Observability (1.8): `make observability`
 
 `tools/observability_test.py` checks tracing, the profiler, the GDB stub
@@ -196,6 +197,64 @@ from the scratch NVMe disk image on the host (`tools/obsfile.py`).
 Results: `build/test-results/observability.json` (and `-smpN.json`),
 with the Chrome trace, both profiles, the LLDB transcripts and the core
 file under `build/test-results/obs-*`.
+
+## 14. Hardening (0.9): `make hardening`, `make crashcheck`, `make tls`, `make fuzz`, `make syscall-fuzz`
+
+0.9 adds these suites. Every guest wait also fails on a `UBSAN:` report, in
+addition to `AURORA_PANIC` and `LOCKDEP:`.
+
+* **`make hardening`** (`tools/hardening_test.py`): the hardening status
+  (NX/SMEP/SMAP/UMIP/WP/canary/guards on), 15 self-tests that fault or are
+  reported exactly as expected (executing a data/stack/heap page, the kernel
+  writing its own text/rodata, the kernel touching user memory outside the
+  copy helpers (SMAP) and jumping to user code (SMEP), a kernel stack
+  overflow hitting its guard page, the stack canary, heap overflow /
+  use-after-free / double-free, and a UBSan report), two runs of one program
+  getting different stack/heap/mmap/code bases (ASLR), `getrandom` blocking
+  until seeded (a test op forgets the seed: a non-blocking call gets EAGAIN,
+  a blocking call waits for interrupt entropy, then 1000 calls succeed), W^X (`PROT_WRITE|PROT_EXEC` and `MAP_JIT` refused), a
+  non-root fork bomb hitting `RLIMIT_NPROC` while the desktop stays
+  responsive, and the OOM killer killing a hog without a panic.
+* **`make crashcheck`** (`tools/crashcheck.py`): boots the test build with
+  the block-layer write log on QEMU's debug console, runs `crashgen` (writes
+  + fsync + marks), then rebuilds the disk at 1,000 random cut points and
+  checks that `pfs_fsck` is clean, every fsynced file is intact, and no
+  file holds another's data. It runs twice: `--device virtio` (virtio-blk
+  data disk) and `--device nvme` (0.9.0: `/home` on an NVMe GPT partition
+  through the 0.8 block layer; QEMU's NVMe trace must show the same sequence
+  of writes and FLUSH commands as the write log). Every cut point is checked
+  under two power-loss models: the ordered prefix of writes, and a volatile
+  write cache (writes after the last completed FLUSH survive only as a
+  random subset in random order).
+* **`make tls`** (`tools/tls_test.py`): a local server with an expired, a
+  self-signed and a wrong-hostname certificate is rejected each time; a
+  public HTTPS fetch (example.com) succeeds with full chain + hostname
+  validation. Needs `openssl` on the host.
+* **`make fuzz`** / **`make fuzz-run`** (`tools/fuzz_build.py`): the
+  host-side parser fuzzers (libFuzzer, or a deterministic mutation driver if
+  libFuzzer is absent) for the ELF loader, PFS image mount,
+  IPv4/UDP/TCP/DNS/DHCP and fonts, and (0.9.0, the 0.8 parsers) USB HID
+  report descriptors (`hid`, 0.8's parser plus field extraction), GPT
+  (`gpt`), FAT32 (`fat32`: mount, lookup, read, mkdir, write, sync on a
+  damaged volume), USB configuration/string/hub descriptors (`usbdesc`) and
+  WAV headers (`wav`). `ci` replays the repo corpus (regression); `run`
+  fuzzes for a while.
+* **`make syscall-fuzz`** (`tools/syscall_fuzz.py`): the coverage-guided
+  syscall fuzzer in QEMU at `-smp 4`. The fuzz kernel adds
+  `-fsanitize-coverage=trace-pc`; `init` runs `sysfuzz` (4 worker threads,
+  per-task coverage via `SYS_KCOV`) instead of the desktop. `SECONDS=86400`
+  is the 24-hour acceptance run. A kernel panic, lock-validator or UBSan
+  report is a finding.
+
+Host unit tests added in 0.9: `random` (ChaCha20/BLAKE2s vs. the RFC
+vectors), `font` (the TrueType sanity check), heap-debug cases in `memory`,
+and the static-PIE relocation cases in `elf`. Added in 0.9.0 (the merge):
+`usbdesc`, and the FAT32 fuzz-finding regressions in `fat32`.
+
+`tools/run_suites.py --smp N suite...` runs guest suites in a row (including
+`crashcheck-virtio` and `crashcheck-nvme`); with `AURORA_TEST_RESULTS=DIR`
+two runs at different CPU counts can go side by side without sharing logs,
+disks or JSON results.
 
 ## Manual checks
 
@@ -244,3 +303,8 @@ Fuzzing: `python tools/media_fuzz.py run --seconds N` builds `png`, `jpeg`
 and `otfont` with libFuzzer (LLVM clang on Windows; otherwise 0.9's
 deterministic driver) and ASan/UBSan, from generated seeds; `ci` replays
 the seeds and any regression corpus in `tools/fuzz/corpus/`.
+Linux/Docker builds (not executed), real hardware (0.8: every driver ran
+only on QEMU models), an actual overflow of an IST stack (its guard page is
+checked structurally and by a probing read; a task-stack overflow into its
+guard page is a 0.9 self-test), and the right mouse button (not used by any
+app).

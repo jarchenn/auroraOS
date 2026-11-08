@@ -1108,3 +1108,263 @@ Decisions made while merging `roadmap-1.8` and `roadmap-1.6` onto
   two-generation ESP layout (1.0e) or the kernel's inflater. The budget
   is small (150 KB for the test image), so the build check stops the
   next addition at build time rather than at a 128 MiB boot.
+<!-- ===================== 0.9 (hardening) ===================== -->
+
+## 0.9 Hardening
+
+Decisions for release 0.9. The 0.8 agent owns its own IDs; these are all
+D-0.9-N so the two sets never collide.
+
+## D-0.9-1: SMAP and the single-writer uaccess layer
+
+* **Choice:** SMEP, SMAP and UMIP are enabled (CR4) with CR0.WP, right after
+  the kernel's own page tables are installed. Every kernel access to user
+  memory goes through three helpers in `kernel/arch/x86_64/uaccess.S`
+  (`uaccess_copy_to`, `uaccess_copy_from`, `uaccess_strnlen`); they are the
+  only code in the kernel that runs `stac`/`clac`. `make check`
+  disassembles `kernel.elf` and fails if any `stac`/`clac` appears outside
+  those symbols. Every interrupt entry runs `clac` first (user code can set
+  AC with `popf`).
+* **Alternatives:** scattered `stac`/`clac` at each copy site.
+* **Why:** keeping AC-setting in one audited file makes SMAP a real
+  boundary: a stray `*(user_ptr)` anywhere else faults. The callers validate
+  the range first (`mm_prepare`), so the helpers never fault.
+
+## D-0.9-2: Meltdown and KPTI
+
+* **Choice:** the kernel reads the CPU's Meltdown status
+  (`IA32_ARCH_CAPABILITIES.RDCL_NO`, and the AMD/Hygon vendor exemption) and
+  logs it. Kernel page-table isolation (KPTI) is **not** implemented. On the
+  QEMU reference CPU (`qemu64`, AuthenticAMD) Meltdown is reported "not
+  affected", so the 0.2 isolation claim stands unqualified there.
+* **Why:** KPTI is a large change (per-process shadow page tables, trampoline
+  entry/exit) with a real performance cost, justified only on an affected
+  CPU. The gap is documented: on a Meltdown-affected CPU the kernel's memory
+  is readable from user space through the side channel, and the hardening
+  acceptance would need KPTI added. `docs/threat-model.md` lists this.
+
+## D-0.9-3: guarded IST stacks and the stack protector
+
+* **Choice:** each CPU's #DF and NMI/#MC IST stacks are vmm-mapped above an
+  unmapped guard page (like the task stacks), not kept in `.bss`. The kernel
+  is built with `-fstack-protector-strong` and a global guard
+  (`__stack_chk_guard`) randomised at boot from RDRAND/TSC before any
+  protected function returns. `__stack_chk_fail` routes through the
+  hardening fault path.
+* **Why:** a stack overflow into a guard page faults instead of silently
+  corrupting the next stack; the canary catches buffer overflows that do not
+  reach the guard page.
+
+## D-0.9-4: user ASLR and static PIE
+
+* **Choice:** user programs are static position-independent executables
+  (ET_DYN linked at 0, only `R_X86_64_RELATIVE` relocations, applied by the
+  kernel loader). Each `exec` randomises the image base, the stack top, the
+  heap start and the mmap search base. `AT_BASE` carries the load bias.
+  Stacks are never executable (`PT_GNU_STACK` must be non-exec, enforced by
+  the ELF validator), W^X holds for every mapping, and `MAP_JIT` is a
+  reserved opt-in that returns `ENOTSUP`.
+* **Alternatives:** a fixed load address (0.6-0.8) with no ASLR.
+* **Why:** ASLR needs position independence; a static PIE keeps the no-
+  dynamic-linker model while randomising every base. The loader accepts only
+  RELATIVE relocations and no text relocations, so the image stays W^X.
+
+## D-0.9-5: debug-build heap hardening
+
+* **Choice:** test and fuzz builds (`AURORA_HEAP_DEBUG`) add a redzone after
+  every allocation (checked on free), fill fresh payloads with `0xBE`, poison
+  freed payloads with `0xDD` and hold them in a bounded FIFO quarantine
+  (256 blocks / 1 MiB) checked for writes when they leave it, and treat a
+  free of a quarantined block as a double free. Release builds keep the plain
+  allocator.
+* **Why:** these catch overflow, use-after-free and double-free in the guest
+  suites and under the syscall fuzzer without the cost in the release image.
+
+## D-0.9-6: minimal kernel UBSan
+
+* **Choice:** test and fuzz builds compile most of the kernel with
+  `-fsanitize=undefined` (minus `function`, `vptr` and the float-cast checks)
+  and link a tiny in-kernel runtime (`kernel/core/ubsan.c`) that logs one
+  `UBSAN:` line per site and continues. The guest harness fails on any
+  `UBSAN:` line. The runtime, the coverage hook and the panic path are never
+  instrumented.
+* **Why:** full UBSan runtimes assume a hosted libc; a small runtime gives
+  the reports without one.
+
+## D-0.9-7: coverage-guided syscall fuzzing
+
+* **Choice:** the `fuzz` build adds `-fsanitize-coverage=trace-pc`; the hook
+  (`kernel/core/kcov.c`, never instrumented) records the kernel PCs a thread
+  reaches inside a system call into a per-thread buffer exported through
+  `SYS_KCOV`. A user-space fuzzer drives random syscalls and deduplicates
+  findings by stack hash.
+* **Why:** per-task coverage exported to user space is what the roadmap asks
+  for, and trace-pc is the simplest coverage mode.
+
+## D-0.9-8: ChaCha20/BLAKE2s CSPRNG
+
+* **Choice:** entropy is collected into a BLAKE2s pool with a conservative
+  bit estimate; at 256 bits the pool is hashed into a ChaCha20 key (fast key
+  erasure on every request). Sources: RDSEED (full credit), RDRAND (credited
+  only without RDSEED), boot-time timing jitter, interrupt timing (1 bit per
+  64 interrupts) and virtio-rng. `getrandom` (and `SYS_GETRANDOM`) block
+  until the pool is seeded and never afterwards.
+* **Alternatives:** trusting RDRAND alone, or a non-cryptographic PRNG (the
+  0.1-0.8 TSC xorshift, now replaced).
+* **Why:** a single hardware source can fail or be backdoored; the pool mixes
+  several and only claims a seed at 256 estimated bits.
+
+## D-0.9-9: separate monotonic and wall clocks
+
+* **Choice:** `CLOCK_MONOTONIC` is the PIT tick count (never adjusted);
+  `CLOCK_REALTIME` is an offset from it, initialised from the RTC and stepped
+  by root through `clock_settime` (the SNTP service). A step never moves the
+  monotonic clock.
+* **Why:** timers and timeouts must not jump when the wall clock is corrected.
+
+## D-0.9-10: resource limits and the OOM killer
+
+* **Choice:** per-process `RLIMIT_AS` (resident pages), `RLIMIT_NOFILE`
+  (descriptors) and `RLIMIT_NPROC` (processes per real uid, default 24 for
+  non-root). When a user page cannot be allocated the kernel kills the
+  largest non-init process (logging `OOM_KILL`) and retries, instead of
+  panicking. Root is exempt from `RLIMIT_NPROC` (like `CAP_SYS_RESOURCE`).
+* **Why:** a non-root fork bomb must hit a limit while root's desktop and
+  services keep running; out-of-memory must degrade, not panic.
+
+## D-0.9-11: host parser fuzzers (libFuzzer with a fallback)
+
+* **Choice:** `tools/fuzz_build.py` builds libFuzzer harnesses (ELF, PFS
+  image, IPv4/UDP/TCP/DNS/DHCP, TrueType fonts, USB HID report descriptors)
+  when the host clang ships libFuzzer; otherwise it builds a deterministic
+  fixed-seed mutation driver (`driver_main.c`) with ASan/UBSan. The corpus
+  and findings live in the repo. The network harness runs the real
+  `net_rx`/`ip_input`/`udp_input`/`tcp_input` with stubbed I/O.
+* **Why:** libFuzzer is coverage-guided and far more effective; the fallback
+  keeps the harnesses runnable where it is unavailable, and the choice is
+  recorded here as the roadmap requires.
+
+## D-0.9-12: block-layer write log and crash-consistency replay
+
+* **Choice:** in test builds the data-disk block device is wrapped
+  (`kernel/fs/wlog.c`) to stream every write and flush to QEMU's ISA debug
+  console (`-debugcon`). `tools/crashcheck.py` replays any prefix of the log
+  onto a blank image and runs `pfs_fsck` plus a per-file check. Verifying
+  NVMe FLUSH/FUA depended on 0.8's NVMe driver and was marked pending; it
+  was done in the merge (D-0.9-17).
+* **Why:** replaying recorded writes models power loss at any instant without
+  real power loss, and reuses PFS's own shadow-paging commit order.
+
+## D-0.9-13: TLS via BearSSL
+
+* **Choice:** BearSSL 0.6 (TLS 1.2) is ported into user space (pinned,
+  hash-verified). The HTTPS client validates the certificate chain and
+  hostname against a CA bundle (`/system/etc/cacert.pem`, Mozilla's roots as
+  distributed by curl, pinned and updatable by replacing the file). `fetch`
+  execs it for `https://` URLs.
+* **Alternatives:** Mbed TLS (TLS 1.3). BearSSL is smaller, has no dynamic
+  allocation and is a single static library, which suits Aurora's no-malloc-
+  in-the-library preference and the static-PIE link.
+* **Why:** the roadmap's first choice set (BearSSL or Mbed TLS); BearSSL's
+  size and allocation model fit Aurora.
+
+## D-0.9-14: TLS test certificates use DNS names; each case fails for one reason
+
+* **Choice:** BearSSL checks the server name against DNS subjectAltNames only
+  (no IP-address SANs). The local test certificates therefore name
+  `aurora-tls.test` and the client dials the host with `https --connect
+  10.0.2.2` while still checking that name. Each server differs from the valid
+  one in one property and must be rejected for exactly that reason: expired
+  -> `expired`, self-signed -> `not-trusted`, other name ->
+  `bad-server-name`; the valid one is accepted. A public fetch
+  (example.com) checks the same path against the shipped CA bundle.
+* **History:** a first version used IP SANs; every local case (even the
+  valid one) then failed with `bad-server-name`, so the expired/self-signed
+  rejections did not test what they claimed. That was a test bug, found by
+  reporting BearSSL's error by name instead of a raw number, and is fixed.
+* **Why:** a negative TLS test is only evidence if it fails for the intended
+  reason.
+
+<!-- ============ merging 0.8 and 0.9 (version 0.9.0) ============ -->
+
+## D-0.9-15: one HID report-descriptor parser, 0.8's
+
+* **Choice:** 0.9d's stand-alone stub (`kernel/lib/usbhid.c`) is removed;
+  the fuzz target `hid` runs 0.8's parser (`kernel/drivers/hid_parse.c`, the
+  one `usb_hid.c` uses) and `hid_get` on every field it reports. The 0.9
+  corpus moved with it.
+* **Why:** both defined `hid_parse` (the merged kernel did not link), and a
+  fuzz target is only evidence for the code the driver runs.
+
+## D-0.9-16: USB descriptors parsed in one portable, fuzzed place
+
+* **Choice:** the configuration-descriptor walks in `xhci.c`, `usb_hid.c`
+  and `usb_msc.c`, plus string and hub descriptors, move into
+  `kernel/drivers/usb_desc.c` (host test `usbdesc`, fuzz target `usbdesc`).
+  A descriptor that runs past the buffer ends the walk; endpoints with number
+  0, reserved address bits or a zero packet size are dropped (number 0 would
+  have aliased the control endpoint's device-context slot); only alternate
+  setting 0 is used (Aurora never sends SET_INTERFACE); the configuration
+  buffer is cleared before each read so a short reply cannot reuse the
+  previous device's bytes.
+* **Why:** every parser of untrusted input needs a fuzz target from 0.9 on,
+  and three copies of the same walk could not have one.
+
+## D-0.9-17: crash consistency through the NVMe path
+
+* **Choice:** the write log also wraps the 0.8 block-layer `/home`
+  (`hw_attach_home`), and `tools/crashcheck.py --device nvme` boots with
+  `/home` on an NVMe GPT partition. Besides replaying the log, it records
+  QEMU's own NVMe trace events (`pci_nvme_write`, `pci_nvme_flush_ns`) and
+  requires the device's sequence of writes and FLUSH commands to equal the
+  write log's. Every cut point is checked under two power-loss models: the
+  ordered prefix (0.9e) and a volatile write cache (everything before the
+  last completed FLUSH survives; of the later writes a random subset
+  survives, in random order). The NVMe driver never sets FUA; PFS orders its
+  commit with FLUSH only (data + catalog, FLUSH, superblock, FLUSH).
+* **Why:** the 0.9e claim covered virtio-blk only; the device-side trace
+  shows that the driver issues FLUSH at every PFS barrier, and the cache
+  model checks the claim against a disk that reorders unflushed writes,
+  which the ordered-prefix model alone cannot.
+
+## D-0.9-18: kernel addresses from the 0.8 debug paths stay on the serial port
+
+* **Choice:** the next boot echoes a recovered panic report (`pstore| ...`,
+  which holds RIPs, registers, CR3 and a backtrace) and the pstore region's
+  physical address with `klog_serial`, so they reach the serial port only,
+  not the console, this boot's pstore ring or the UDP log. The full report
+  stays readable through `/dev/pstore`, which is root-only.
+* **Why:** D-0.9's "no kernel pointers in user-visible logs" rule applies to
+  0.8's new log consumers (pstore ring, netlog) as much as to the console.
+
+## D-0.9-19: HPET/TSC beat mixed into the CSPRNG, uncredited
+
+* **Choice:** `hpet_init` samples the TSC at 64 HPET counter changes and
+  mixes them into the pool with a credit of 0 bits.
+* **Why:** cheap extra input; under emulation both clocks derive from the
+  host's clock, so no entropy estimate could be argued (D-0.9-8). RDSEED,
+  boot jitter, interrupt timing and virtio-rng still do the seeding.
+
+## D-0.9-20: task-stack page tables are created at boot
+
+* **Choice:** `vmm_init` creates the page tables for every task-stack slot
+  (`MAX_TASKS`, about 4 pages) instead of on first use.
+* **Why:** `posix fork-1000` lost one page on the merged kernel at both CPU
+  counts: a dead task waiting to be reaped made the next fork take a new
+  slot, and crossing a 2 MiB boundary allocated a page table that was never
+  freed. More kernel tasks after the 0.8 merge moved that boundary into the
+  loop's range; the bound cost is fixed and small.
+
+## D-0.9-21: HDA position survives stalls; the audio test separates QEMU's drops
+
+* **Choice:** the HDA driver uses elapsed time to restore ring laps that
+  LPIB alone cannot show (a CPU that did not look for longer than one lap),
+  so a long stall becomes a counted underrun. The hardware test records
+  QEMU's `hda_audio_overrun` trace and accepts, besides silence gaps backed
+  by counted underruns, exactly one 2048-frame hole per overrun QEMU
+  reported; every other frame must be bit-exact and in order.
+* **Why:** on a loaded host both happened: the driver lost data after long
+  stalls without noticing, and QEMU 11's hda-codec (timer mode only) drops
+  its 8 KiB backend buffer when the audio backend falls behind. The second
+  is outside Aurora; the test now proves the guest's part frame by frame
+  instead of failing on, or ignoring, the emulator's.

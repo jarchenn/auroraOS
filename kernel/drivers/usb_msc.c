@@ -4,6 +4,7 @@
  * ("usb0", ...) with its GPT partitions. 512-byte logical blocks only;
  * LUN 0 only. */
 #include "drivers/usb.h"
+#include "drivers/usb_desc.h"
 #include "drivers/blkdev.h"
 #include "drivers/virtio.h"
 #include "core/log.h"
@@ -106,24 +107,27 @@ static int msc_flush(struct blkdev *d)
 
 static const struct blk_ops ops = { msc_read, msc_write, msc_flush, NULL };
 
-bool usb_msc_probe(struct usb_dev *d, const uint8_t *cfg, uint16_t total)
+bool usb_msc_probe(struct usb_dev *d, const struct usb_desc_config *c)
 {
     if (nmsc >= MAX_MSC)
         return false;
     struct msc *m = &mscs[nmsc];
     memset(m, 0, sizeof *m);
     m->dev = d;
-    bool bot_iface = false;
-    for (uint16_t p = 0; p + 2 <= total && cfg[p] >= 2; p = (uint16_t)(p + cfg[p])) {
-        if (cfg[p + 1] == 4 && p + 8 <= total) {
-            bot_iface = cfg[p + 5] == 8 && cfg[p + 6] == 6 && cfg[p + 7] == 0x50;
-        } else if (cfg[p + 1] == 5 && bot_iface && p + 7 <= total && (cfg[p + 3] & 3) == 2 && d->neps < 4) {
+    for (int ii = 0; ii < c->niface && (!m->in || !m->out); ii++) {
+        const struct usb_desc_iface *ifc = &c->iface[ii];
+        if (ifc->cls != 8 || ifc->sub != 6 || ifc->proto != 0x50)
+            continue; /* SCSI transparent, bulk-only transport */
+        for (int ei = 0; ei < ifc->nep && d->neps < 4; ei++) {
+            const struct usb_desc_ep *de = &ifc->ep[ei];
+            if ((de->attr & 3) != 2 || ((de->addr & 0x80) ? m->in : m->out))
+                continue; /* bulk; one endpoint per direction */
             struct usb_ep *ep = &d->eps[d->neps++];
             memset(ep, 0, sizeof *ep);
-            ep->addr = cfg[p + 2];
+            ep->addr = de->addr;
             ep->dci = (ep->addr & 0xF) * 2 + ((ep->addr & 0x80) ? 1 : 0);
             ep->type = (ep->addr & 0x80) ? 6 : 2;
-            ep->mps = (uint16_t)((cfg[p + 4] | cfg[p + 5] << 8) & 0x7FF);
+            ep->mps = de->mps;
             ep->buf = dma16k(&ep->buf_phys);
             ep->buf_len = XFER_SECTORS * 512;
             if (!ep->buf)

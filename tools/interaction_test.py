@@ -19,7 +19,7 @@ sys.stdout.reconfigure(errors="replace")  # guest output may contain any bytes
 import aurora_env as env  # noqa: E402
 from qemu_harness import Guest, GuestError  # noqa: E402
 
-OUT = env.BUILD / "test-results"
+OUT = env.RESULTS
 IMG = env.BUILD / "test" / "aurora.img"
 TITLE_H = 30
 TOOLBAR_H, HEADER_H, ROW_H, SIDEBAR_W = 44, 26, 26, 150
@@ -462,8 +462,19 @@ def s_limits(d):
                 events.append({"type": "key", "data": {"down": True, "key": {"type": "qcode", "data": k}}})
             for k in reversed(keys):
                 events.append({"type": "key", "data": {"down": False, "key": {"type": "qcode", "data": k}}})
+        before = d.g.serial().count("@@KEY key=")
         d.g.command("input-send-event", events=events)
-        time.sleep(0.02)
+        # The burst itself stays back-to-back (that is the test); the next
+        # burst waits until the server has seen this one, because QEMU's
+        # i8042 holds only one burst and drops the rest if a starved guest
+        # has not drained it yet (0.9.0 merge run under load).
+        presses = sum(len(char_keys(ch)) for ch in burst[i:i + 7])
+        t_end = time.time() + 15
+        while d.g.serial().count("@@KEY key=") < before + presses:
+            if time.time() > t_end:
+                raise GuestError(f"burst {burst[i:i + 7]!r}: the server saw "
+                                 f"{d.g.serial().count('@@KEY key=') - before} of {presses} key presses")
+            time.sleep(0.01)
     time.sleep(0.5)
     d.g.key("ret")
     d.g.wait_for(r"@@TERM rapidburst0123456789abcdefghijklmnopqrstuvwxyz\s*$", timeout=10, since=since)
@@ -475,6 +486,9 @@ def s_limits(d):
     since = d.g.mark()
     d.terminal("open /home/full.txt")
     d.g.wait_for(r"@@NOTES_LOAD path=/home/full.txt result=0 len=16384", timeout=10, since=since)
+    # Notes logs the load before the server moves keyboard focus to it; a key
+    # typed in between went to the Terminal (0.9.0 merge run, screenshot).
+    d.g.wait_for(r"@@FOCUS id=\d+ app=Notes", timeout=10, since=since)
     since = d.g.mark()
     d.g.type_text("Q")
     d.g.wait_for(r"@@NOTES_FULL len=16384", timeout=10, since=since)
@@ -636,7 +650,7 @@ def s_user_programs(d):
     d.terminal("crash")
     # 0.6: a fault is a signal; the wait status is the signal number.
     d.g.wait_for(r"@@PROC_EXIT pid=\d+ name=crash status=11 reason=segmentation fault: write unmapped at 0 ", timeout=10, since=since)
-    for mode, sig, pat in (("kernel", 11, r"read denied at ffffffff80000000"), ("stack", 11, r"write unmapped at 7fff"),
+    for mode, sig, pat in (("kernel", 11, r"read denied at ffffffff80000000"), ("stack", 11, r"write unmapped at 7ff[0-9a-f]"),
                            ("ud", 4, r"invalid opcode"), ("gp", 11, r"general protection fault")):
         since = d.g.mark()
         d.terminal(f"crash {mode}")
@@ -653,8 +667,10 @@ def s_memory_isolation(d):
     d.terminal("memtest write SECRET-42 4000 &")
     m = d.g.wait_for(r"@@TERM memtest: pid (\d+) wrote SECRET-42 at (0x[0-9a-f]+)", timeout=10, since=since)
     writer, addr = m.group(1), m.group(2)
-    m2 = d.terminal("memtest read", r"@@TERM memtest: pid (\d+) reads (\S+) at (0x[0-9a-f]+)")
-    if m2.group(3) != addr or m2.group(2) != "untouched":
+    # 0.9b: ASLR places each process's data differently; the reader maps its
+    # own page at the writer's address and must not see the writer's data.
+    m2 = d.terminal(f"memtest read {addr[2:]}", r"@@TERM memtest: pid (\d+) reads (\S+) at (0x[0-9a-f]+)")
+    if m2.group(3) != addr or m2.group(2) == "SECRET-42":
         raise GuestError(f"isolation broken: reader saw {m2.group(2)!r} at {m2.group(3)} (writer {addr})")
     since = d.g.mark()
     d.terminal("memtest peek ffffffff80000000")
@@ -663,7 +679,8 @@ def s_memory_isolation(d):
     d.g.wait_for(r"@@PROC_EXIT pid=\d+ name=memtest status=11 reason=segmentation fault: read denied at ffff800000100000", timeout=10, since=since)
     d.g.wait_for(rf"@@TERM memtest: pid {writer} still sees SECRET-42", timeout=15, since=since)
     d.g.wait_for(rf"@@PROC_EXIT pid={writer} name=memtest status=0", timeout=10, since=since)
-    return f"same VA {addr}: writer kept SECRET-42, reader saw its own 'untouched'; kernel/HHDM reads faulted"
+    return (f"same VA {addr}: writer kept SECRET-42, reader saw its own page ({m2.group(2)!r}); "
+            "kernel/HHDM reads faulted")
 
 
 def s_concurrency(d):

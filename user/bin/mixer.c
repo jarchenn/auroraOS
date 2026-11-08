@@ -82,12 +82,15 @@ static void handle(int i)
             send_byte(c, 'E', NULL, 0); /* window exceeded */
             return;
         }
+        if (!bytes) { /* nothing to queue: acknowledge once, keep no entry (an
+                         empty entry was acknowledged a second time by consume) */
+            send_byte(c, 'A', NULL, 0);
+            break;
+        }
         for (size_t k = 0; k < bytes; k++)
             c->q[(c->head + c->len + k) % QBYTES] = buf[1 + k];
         c->len += bytes;
         c->msg_left[c->nmsg++] = bytes;
-        if (!bytes)
-            send_byte(c, 'A', NULL, 0);
         break;
     }
     case 'V':

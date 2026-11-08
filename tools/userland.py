@@ -126,7 +126,9 @@ HEADER_REPLACEMENTS = [
 
 
 def target_flags(cc_extra=()):
-    return ["--target=x86_64-unknown-none-elf", "-D__aurora__", "-fno-pic", "-fno-pie",
+    # 0.9b: everything in user space is position independent (static PIE,
+    # loaded at a random base by the kernel).
+    return ["--target=x86_64-unknown-none-elf", "-D__aurora__", "-fPIE",
             "-fno-stack-protector", "-fno-stack-check", "-ffunction-sections", "-fdata-sections",
             "-fno-omit-frame-pointer", "-nostdlibinc", "-isystem", (SYSROOT / "include").as_posix(),
             "-O2", "-g"] + env.repro_flags() + list(cc_extra)
@@ -306,9 +308,41 @@ def build_libaurora():
     stamp.write_text(digest)
 
 
+def build_bearssl():
+    """0.9g: BearSSL (TLS 1.2) as a static library in the sysroot. Compiled
+    from its own src tree against newlib; its makefiles are never run."""
+    br = fetch_deps.source_dir("bearssl")
+    if not (br / ".verified").exists():
+        sys.exit("error: BearSSL sources missing; run `make deps`")
+    cc = env.require("clang", env.clang())
+    lib = SYSROOT / "lib"
+    inc = br / "inc"
+    srcdir = br / "src"
+    sources = sorted(p for p in srcdir.rglob("*.c"))
+    flags = target_flags(["-std=gnu99", "-w", "-I", str(inc), "-I", str(srcdir)])
+    stamp = lib / "bearssl.stamp"
+    digest = hashlib.sha256(((br / ".verified").read_text() + " ".join(flags) +
+                             repr([s.name for s in sources]) + (lib / "aurora.stamp").read_text()).encode()).hexdigest()
+    if stamp.exists() and stamp.read_text() == digest and (lib / "libbearssl.a").exists():
+        return inc
+    objdir = BUILD / "bearssl-obj"
+    if objdir.exists():
+        shutil.rmtree(objdir)
+    jobs = [(s, objdir / (s.stem + ".o"), flags) for s in sources]
+    print(f"  BEARSSL compiling {len(jobs)} sources ({br.name})")
+    compile_many(cc, jobs, "bearssl")
+    # Also copy the public headers into the sysroot for user programs.
+    for h in inc.glob("*.h"):
+        shutil.copyfile(h, SYSROOT / "include" / h.name)
+    archive([j[1] for j in jobs], lib / "libbearssl.a")
+    stamp.write_text(digest)
+    return inc
+
+
 def ensure_sysroot():
     build_newlib()
     build_libaurora()
+    build_bearssl()
 
 
 USER_PROGRAM_FLAGS = ["-std=gnu11", "-Wall", "-Wextra", "-Wno-unused-parameter", "-Werror=implicit-function-declaration",
@@ -318,10 +352,14 @@ USER_PROGRAM_FLAGS = ["-std=gnu11", "-Wall", "-Wextra", "-Wno-unused-parameter",
 def link_program(objs, out: Path, script: Path):
     ld = env.require("ld.lld", env.lld())
     lib = SYSROOT / "lib"
-    cmd = [ld, "-nostdlib", "-static", "-z", "max-page-size=0x1000", "-z", "noexecstack", "--build-id=none",
+    # 0.9b: static PIE (ET_DYN, only R_X86_64_RELATIVE relocations, no
+    # text relocations); the kernel's loader applies them.
+    extra = [str(lib / "libbearssl.a")] if (lib / "libbearssl.a").exists() else []
+    cmd = [ld, "-nostdlib", "-static", "-pie", "--no-dynamic-linker", "-z", "text", "-z", "norelro",
+           "-z", "max-page-size=0x1000", "-z", "noexecstack", "--build-id=none", "--hash-style=sysv",
            "--gc-sections", "--no-undefined", "--strip-debug", "-T", str(script), "-o", str(out),
            str(lib / "crt0.o")] + [str(o) for o in objs] + [
-           "--start-group", str(lib / "libaurora.a"), str(lib / "libc.a"), str(lib / "libm.a"), "--end-group"]
+           "--start-group", str(lib / "libaurora.a"), str(lib / "libc.a"), str(lib / "libm.a")] + extra + ["--end-group"]
     r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode != 0:
         print(r.stdout + r.stderr)
@@ -369,6 +407,9 @@ def port_data(with_tests=True) -> dict:
     out = {}
     newlib = fetch_deps.source_dir("newlib")
     out["system/licenses/newlib-COPYING.NEWLIB"] = (newlib / "COPYING.NEWLIB").read_bytes()
+    # 0.9g: the CA bundle (updatable by replacing this file) and BearSSL's license.
+    out["system/etc/cacert.pem"] = (fetch_deps.file_dir("cacert") / "cacert.pem").read_bytes()
+    out["system/licenses/bearssl-LICENSE.txt"] = (fetch_deps.source_dir("bearssl") / "LICENSE.txt").read_bytes()
     lua_h = (fetch_deps.source_dir("lua") / "src" / "lua.h").read_text(errors="replace")
     notice = lua_h[lua_h.index("* Copyright (C) 1994"):]
     notice = notice[:notice.index("*/")]

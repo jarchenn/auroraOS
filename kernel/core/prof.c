@@ -40,11 +40,11 @@ static uint32_t rate_hz;
 static uint32_t pmu_version;
 static uint64_t unexplained_nmis;
 
-/* 0.9 merge: user programs become static PIEs; return p->load_bias there. */
+/* 0.9: user programs are static PIEs loaded at a random base; the host
+ * tools subtract it to symbolize (tools/aurora_prof.py). */
 static uint64_t proc_load_bias(const struct process *p)
 {
-    UNUSED(p);
-    return 0;
+    return p->load_bias;
 }
 
 void prof_init(void)

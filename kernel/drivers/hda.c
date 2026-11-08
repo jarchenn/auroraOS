@@ -25,6 +25,7 @@
 #include "drivers/pci.h"
 #include "drivers/virtio.h"
 #include "drivers/hwinfo.h"
+#include "drivers/hpet.h"
 #include "core/devnode.h"
 #include "core/file.h"
 #include "core/process.h"
@@ -365,12 +366,31 @@ static bool setup_codec(void)
 
 /* ---- stream --------------------------------------------------------------------- */
 
+/* Bytes per second of the one stream format (48 kHz, 16-bit, stereo). */
+#define BYTES_PER_S 192000ull
+
+static uint64_t last_pos_ns;
+
 static void update_position(void) /* alock held */
 {
     if (!running)
         return;
     uint32_t lpib = r32(sd_off + SD_LPIB) % RING;
-    hw_abs += (lpib + RING - last_lpib) % RING;
+    uint64_t adv = (lpib + RING - last_lpib) % RING;
+    /* LPIB only says where the DMA engine is inside the ring. If this CPU
+     * did not look for longer than one lap (341 ms; seen when the VM was
+     * starved by a loaded host), whole laps vanished from hw_abs: the
+     * driver then believed it still had lead, wrote behind the DMA engine
+     * and lost data without counting an underrun (hardware suite,
+     * merge 0.8+0.9). The elapsed time says how many laps were missed. */
+    uint64_t now = time_ns_fine();
+    if (last_pos_ns && now > last_pos_ns) {
+        uint64_t expect = (now - last_pos_ns) / 1000ull * BYTES_PER_S / 1000000ull;
+        if (expect > adv + RING / 2)
+            adv += (expect - adv + RING / 2) / RING * RING;
+    }
+    last_pos_ns = now;
+    hw_abs += adv;
     last_lpib = lpib;
     uint64_t played_seg = hw_abs / SEG * SEG;
     /* Silence segments that have played (never more than a ring). */
@@ -446,6 +466,7 @@ static void stream_start(void)
     hw_abs = 0;
     zero_upto = 0;
     last_lpib = 0;
+    last_pos_ns = time_ns_fine(); /* the DMA engine starts below */
     wpos = SEG; /* one segment of lead over the DMA engine */
     running = true;
     w8(sd_off + SD_CTL, 0x04 | 0x02); /* IOCE, RUN */

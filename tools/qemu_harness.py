@@ -194,6 +194,9 @@ class Guest:
             if fail_on_panic and "LOCKDEP:" in text:
                 # the lock validator (test build) found an ordering bug
                 raise GuestError("lock validator report:\n" + text[text.find("LOCKDEP:") - 20:][:1500])
+            if fail_on_panic and "UBSAN:" in text:
+                # 0.9c: the kernel's undefined-behaviour checker reported something
+                raise GuestError("UBSan report:\n" + text[text.find("UBSAN:") - 20:][:1500])
             if not self.alive():
                 raise GuestError(f"QEMU exited while waiting for {pattern!r}\n--- serial tail ---\n{text[-3000:]}")
             if time.time() > deadline:
@@ -206,13 +209,58 @@ class Guest:
         return self._pos
 
     # ---- input ---------------------------------------------------------
-    def key(self, *keys, hold_ms=40):
-        self.command("send-key", keys=[{"type": "qcode", "data": k} for k in keys], **{"hold-time": hold_ms})
-        time.sleep(0.03)
+    def key(self, *keys, hold_ms=None):
+        """Presses keys (a chord: modifiers first) and releases them.
+
+        By default the presses and releases go to QEMU in ONE
+        input-send-event command, so the key-up can never lag behind the
+        key-down. send-key releases after `hold-time` on a QEMU timer; on a
+        loaded host that timer fired late while the guest kept running, the
+        display server's key repeat (500 ms) kicked in, and typed commands
+        came out as "exxxx..." or overflowed the line (network suite at
+        -smp 4, merge 0.8+0.9). hold_ms keeps the old timed behaviour."""
+        if hold_ms is not None:
+            self.command("send-key", keys=[{"type": "qcode", "data": k} for k in keys], **{"hold-time": hold_ms})
+        else:
+            ev = [{"type": "key", "data": {"down": True, "key": {"type": "qcode", "data": k}}} for k in keys]
+            ev += [{"type": "key", "data": {"down": False, "key": {"type": "qcode", "data": k}}}
+                   for k in reversed(keys)]
+            self.command("input-send-event", events=ev)
+        # Pace by events: a USB boot keyboard reports one key change per
+        # poll (10 ms) from a 16-entry queue in QEMU, and the i8042 buffers
+        # 16 bytes; a chord is 4+ events.
+        time.sleep(0.03 + 0.012 * len(keys) * 2)
 
     def type_text(self, text):
+        # Flow control: the next character is sent only after the display
+        # server has logged every key press of this one (@@KEY, test
+        # builds). Without it a guest starved by a loaded host fell behind,
+        # QEMU's small PS/2 / USB HID queues overflowed and a character was
+        # silently lost ("tcpecho 10.0.2.2 3827" for port 53827 in the -smp 8
+        # stress of the 0.9.0 merge run). A lost key is now an error here.
         for ch in text:
-            self.key(*char_keys(ch))
+            keys = char_keys(ch)
+            start = len(self.serial_path.read_bytes()) if self.serial_path.exists() else 0
+            self.key(*keys)
+            deadline = time.time() + 15
+            while True:
+                try:
+                    with open(self.serial_path, "rb") as f:
+                        f.seek(start)
+                        seen = f.read().count(b"@@KEY key=")
+                except FileNotFoundError:
+                    seen = 0
+                if seen >= len(keys):
+                    break
+                if not self.alive():
+                    raise GuestError(f"QEMU exited while typing {text!r}")
+                if time.time() > deadline:
+                    raise GuestError(f"keystroke {ch!r} of {text!r} never reached the display server "
+                                     f"({seen} of {len(keys)} key presses logged)")
+                time.sleep(0.01)
+        # Let the last key be fully delivered before the caller does
+        # something else (e.g. a mouse drag), so no final keystroke is lost.
+        time.sleep(0.15)
 
     def mouse_move(self, dx, dy):
         """Relative PS/2 motion, split into small steps (the PS/2 protocol
