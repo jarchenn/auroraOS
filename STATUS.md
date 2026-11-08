@@ -454,9 +454,35 @@ Not done in 1.7: FAT12/FAT16, NTFS, ext2 writing, ext3/4 features, files
 over 16 MiB on sticks, hub-port hot-plug, passphrase change and recovery
 keys, encryption in the installer, automatic snapshots.
 
-### Final run of this branch
+### Final run of this branch (2026-11-07, Windows 11 host, QEMU 11.1, commit 1bd72e4)
 
-(filled in below after the run on the last code commit)
+Every guest suite at `-smp 1` and `-smp 4` (`AURORA_TEST_SMP`), the two
+chains running at the same time on a host shared with other agents.
+
+| Suite | -smp 1 | -smp 4 |
+|---|---|---|
+| Host unit tests (`build.py test`, ASan+UBSan) | 20/20 suites, 12,777 checks, 0 failures (new: crypt 67, media 841, media-fuzz 7, vfs_media 117; pfs 89 -> 326, gpt 37 -> 49) | - |
+| Image checks (`build.py check`) | 27/27 (65 user programs) | - |
+| smoke | 5/5 | 5/5 |
+| interaction | 23/23 | 23/23 |
+| desktop | 10/10 | 10/10 |
+| storage | 5/5 | 5/5 |
+| network | 9/9 | 9/9 |
+| posix | 10/10 | 9/10, then 10/10 on a rerun of the suite (below) |
+| smp | 8/8 | 8/8 |
+| hardware | 12/12 | 12/12 |
+| upgrade | 3/3 | 3/3 |
+| guide | 2/2 | 2/2 |
+| **storage2 (1.7)** | **8/8** | **8/8** |
+
+posix at -smp 4: in the first run `fork-1000` reported a system-wide free
+page count one page lower after 1000 cycles (119137 -> 119136); three
+standalone reruns of that scenario and a rerun of the whole suite showed
+119137 -> 119137 and passed 10/10. The scenario compares the free count of
+the whole machine (other CPUs and tasks included), and 1.7 changes nothing
+on the fork/exit path; it is recorded as intermittent under host load, not
+explained. Media fuzzing on the final code: 100,000 mutants per file
+system (FAT32 94,859 mounted, exFAT 42,792, ext2 94,568), no finding.
 
 ## Later items
 
