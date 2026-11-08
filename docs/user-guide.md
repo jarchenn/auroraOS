@@ -120,6 +120,72 @@ The drivers were written for UEFI PCs with NVMe or AHCI storage, USB
 keyboards and mice, Intel HDA audio and an Intel 82574L network card. None
 of them has run on real hardware; expect problems.
 
+## 3a. Setting up without a keyboard
+
+Everything from the first boot to an installed system can be done with a
+mouse or touchpad alone, for example when your only keyboard is a
+Bluetooth one that Aurora cannot use yet. Aurora shows an **on-screen
+keyboard** at the bottom of the screen; you click its keys. It was
+checked in QEMU with no keyboard device at all, only a USB mouse
+(`tools/osk_test.py`); not on a real PC.
+
+**What still needs a keyboard.** The PC's firmware: entering its setup to
+turn Secure Boot off, or its one-time boot menu (often F12) to start from
+the stick. Most firmware does not drive Bluetooth keyboards. If your PC
+already starts from USB sticks with Secure Boot off, you need no keyboard
+at all; otherwise borrow a USB keyboard for that one step. Choosing the
+"(previous)" entry in Aurora's own boot menu (section 4) also needs a
+key; without one the menu starts the first entry after three seconds.
+
+**The on-screen keyboard.**
+
+* It appears by itself on the first-account and login screens when no
+  keyboard has typed anything since the PC started, and stays during the
+  session. The first key typed on a real keyboard hides it.
+* Click a key to type it. Holding the button down repeats the key.
+* **Shift**, **Ctrl**, **Alt** and **AltGr** stick: click Shift, then a
+  letter, for one capital letter; click it twice to keep it on (it turns
+  solid blue), a third time to release it. **Ctrl+C** in the Terminal is:
+  click Ctrl, then c. **Caps Lock** is a normal Caps Lock.
+* The keys show what they type in the current layout (Settings >
+  Keyboard). With `us-intl`, dead keys are drawn in blue: ' then e gives é.
+* It never takes the focus away from the window you are typing in, and
+  windows are moved above it, so the field you type in stays visible.
+* Show or hide it at any time: the **keyboard button** in the menu bar
+  (top right, left of the input-method badge), **Show/Hide On-Screen
+  Keyboard** at the bottom of the **Aurora** menu, or its own **Hide**
+  button. **Settings > Keyboard > On-screen keyboard** chooses
+  **Automatic** (the behaviour above), **Always** or **Off**; Aurora
+  remembers the choice.
+* Password fields still show dots, and the keyboard keeps no record of
+  what was typed.
+
+**Installing from a USB stick with the mouse only** (the steps of
+sections 2 and 3, as `tools/osk_test.py usb-install` performs them):
+
+1. Start the PC from the stick (see "What still needs a keyboard"). The
+   boot menu starts Aurora after one second.
+2. If `/home` is encrypted (1.7), a **passphrase keypad** appears below
+   the prompt: move its arrow with the mouse and click the characters,
+   then **Enter**. Shift gives the next character in upper case.
+3. On the **Welcome to Aurora** screen the cursor is in **User name**.
+   Click the letters of the name (lower-case letters and digits), then
+   **Enter**; the password, **Enter**; the password again, **Enter**.
+4. Close the Welcome window (red button) and click the first icon in the
+   dock to open the **Terminal**.
+5. Click `install --list` and **Enter**: the internal disk is listed, for
+   example `nvme0`, next to the stick `usb0`.
+6. Click `sudo install --yes nvme0` and **Enter**; at
+   `[sudo] password for ...` click your password (nothing is shown) and
+   **Enter**. The installer **erases that disk**, copies Aurora and ends
+   with `install: done; nvme0 now boots Aurora ...`.
+7. **Aurora menu > Shut Down**. Remove the stick and start the PC from the
+   disk; it shows the first-account screen with the on-screen keyboard
+   again (the live system's account was in memory only).
+
+When your Bluetooth keyboard works (and is paired), its first key hides
+the on-screen keyboard; the menu-bar button brings it back.
+
 ## 4. Upgrade and roll back
 
 To upgrade an installed system, boot the **newer** live image (a stick,
@@ -218,7 +284,8 @@ A plain-text editor.
 * **Appearance**: light or dark theme.
 * **Display**: the screen resolution (the windows are moved to fit).
 * **Keyboard**: layout (`us`, or `us-intl` with dead keys for accents),
-  key-repeat delay and rate, and a field to try them.
+  key-repeat delay and rate, a field to try them, and the on-screen
+  keyboard (Automatic, Always, Off; section 3a).
 * **Shortcuts**: the list above.
 * **About**: version, CPUs, memory, storage and uptime.
 
@@ -312,3 +379,11 @@ the test reads; the release image has no markers to observe. The test
 build logs in as root by itself, so the walkthrough starts at the
 desktop; the login screen is checked by `tools/users_test.py`. What the
 first walkthrough found is listed in `STATUS.md` (1.0f).
+
+Section 3a is checked by `tools/osk_test.py` (`make osk`) in QEMU with no
+keyboard device (no PS/2 controller, only a USB mouse): the first account,
+the Terminal commands, sudo, Notes, the on-screen keyboard's buttons and
+settings, the passphrase keypad, and the USB-stick install with
+`sudo install --yes nvme0`. The installed disk there runs the copied test
+build, which logs in as root by itself; the first-account screen with the
+on-screen keyboard is checked on the release image (`release-image`).

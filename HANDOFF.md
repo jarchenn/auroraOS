@@ -412,6 +412,23 @@ in STATUS.md).
     `sysio_accept` for 1.5's listen/accept, `vfs_pread`/`vfs_pwrite` and
     per-fs sync for 1.7's filesystems, and `make aio`/`make iommu`.
 
+21. **On-screen keyboard** (branch `feature-osk`, from
+    `integration-1.6-1.8` at d1b4b0b; D-OSK-1..7, STATUS.md "On-screen
+    keyboard", user guide 3a, `make osk`): setup with a mouse only. The
+    display server's `osk.c` (hooks in `main.c`/`wm.c`), the
+    `/dev/input` ioctl `AURORA_INPUT_KEYS_SEEN` (0x4903), the kernel keypad
+    for the boot passphrase (`kernel/drivers/bootpad.c`), `C_SET_OSK = 60`
+    and three bytes appended to `struct m_settings`, Settings > Keyboard.
+    Merge notes for 2.0d/2.1: `proto.h` and `m_settings` get appends on both
+    sides (keep both; `C_SET_OSK` has a fixed value); the Settings
+    Bluetooth tab and the OSK's Keyboard-tab controls touch different
+    parts of `settings.c` (the tab count and `tab_x` arithmetic in tests
+    change if a tab is added: `tools/osk_test.py` computes the Keyboard
+    and Display tab positions from 7 tabs of 84 px); Bluetooth key records
+    must reach `input_note_key()` (automatic if `/dev/inputinject` uses
+    `input_usb_event()`). Still needs a keyboard: firmware setup and boot
+    menus, and choosing Limine's "(previous)" entry.
+
 ## Toolchain on the dev machine (installed with winget)
 
 LLVM 23.1.5, llvm-mingw 20261020, QEMU 11.1.0, Python 3.12.10, GNU make

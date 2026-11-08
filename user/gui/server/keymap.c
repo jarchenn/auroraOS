@@ -291,3 +291,37 @@ bool keymap_feed(uint16_t sc, bool pressed, struct key_out *o)
         append(o->text, sym);
     return true;
 }
+
+/* ---- OSK: key labels from the loaded layout ----------------------------------------- */
+
+bool keymap_has_altgr(void)
+{
+    for (int i = 0; i < NSC; i++)
+        if (km.sym[i][2] != 0)
+            return true;
+    return false;
+}
+
+bool keymap_altgr_down(void) { return ralt && keymap_has_altgr(); }
+
+bool keymap_label(uint16_t sc, int layer, char out[8])
+{
+    out[0] = 0;
+    if (sc >= NSC || layer < 0 || layer > 3)
+        return false;
+    uint32_t *s = km.sym[sc];
+    uint32_t sym = s[layer];
+    if (!sym && layer >= 2)
+        return false; /* nothing on the AltGr layer: no label there */
+    if (caps && layer < 2 && is_letter(s[0]))
+        sym = layer ? s[0] : s[1];
+    bool dead = (sym & DEADBIT) != 0;
+    uint32_t cp = dead ? dead_chars[sym & 0xFF] : sym;
+    if (cp) {
+        size_t n = utf8_encode(cp, out);
+        out[n] = 0;
+    }
+    return dead;
+}
+
+bool keymap_is_letter_key(uint16_t sc) { return sc < NSC && is_letter(km.sym[sc][0]); }

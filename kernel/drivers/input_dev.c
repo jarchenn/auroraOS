@@ -27,6 +27,16 @@ static struct {
 
 static int input_wq;
 
+/* OSK: physical key records since boot (AURORA_INPUT_KEYS_SEEN). */
+static uint32_t keys_seen;
+
+void input_note_key(void)
+{
+    uint32_t n = __atomic_load_n(&keys_seen, __ATOMIC_RELAXED);
+    if (n < 0x7FFFFFFFu)
+        __atomic_store_n(&keys_seen, n + 1, __ATOMIC_RELAXED);
+}
+
 /* 0.8e: records from USB keyboards and mice, already decoded. */
 #define USB_RING 256
 static struct aurora_input_event usb_ring[USB_RING];
@@ -279,6 +289,9 @@ static size_t drain(struct aurora_input_event *out, size_t cap)
     }
     while (n < cap && usb_pop(&out[n]))
         n++;
+    for (size_t i = 0; i < n; i++)
+        if (out[i].type == AURORA_INPUT_KEY)
+            input_note_key();
     return n;
 }
 
@@ -323,6 +336,8 @@ long input_dev_ioctl(struct process *p, struct file *f, uint64_t req, uint64_t a
         return 0;
     case AURORA_INPUT_HAS_WHEEL:
         return ps2_mouse_has_wheel() || usb_hid_has_wheel() ? 1 : 0;
+    case AURORA_INPUT_KEYS_SEEN:
+        return (long)__atomic_load_n(&keys_seen, __ATOMIC_RELAXED);
     default:
         return AE_NOTTY;
     }

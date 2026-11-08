@@ -65,7 +65,7 @@ def scenario(fn):
         try:
             detail = fn()
             results.append({"name": name, "ok": True, "detail": detail, "seconds": round(time.time() - t0, 1)})
-            print(f"PASS  {name}: {detail}", flush=True)
+            print(f"{'SKIP' if detail.startswith('SKIP') else 'PASS'}  {name}: {detail}", flush=True)
         except Exception as e:  # noqa: BLE001
             results.append({"name": name, "ok": False, "detail": str(e)[:3000], "seconds": round(time.time() - t0, 1)})
             print(f"FAIL  {name}: {str(e)[:3000]}", flush=True)
@@ -276,6 +276,10 @@ def s3_virtio_net():
 
 @scenario
 def s3_seabios():
+    if env.iommu_enabled():
+        # merge with 2.0a: the IOMMU lane runs on q35, whose S3 path through
+        # SeaBIOS this scenario was not written for (it is the pc machine's)
+        return "SKIP on the IOMMU lane (q35): SeaBIOS S3 is covered on the pc machine"
     n = 10
     g = autorun_guest("seabios", f"powertest cycles {n}\necho autorun-done\n", firmware="bios")
     with g:
@@ -453,6 +457,10 @@ def battery_lid_button():
 
 @scenario
 def gpe_notify():
+    if env.iommu_enabled():
+        # merge with 2.0a: PCI hot-plug through PIIX's GPE (bus pci.0) does not
+        # exist on q35 (PCIe native hot-plug); covered on the pc machine
+        return "SKIP on the IOMMU lane (q35): the PIIX hot-plug GPE exists only on the pc machine"
     g = autorun_guest("gpe", "echo autorun-ready\npowertest events 120 1\necho autorun-done\n")
     with g:
         g.wait_for(r"@@PT_LISTENING", timeout=300, since=0)

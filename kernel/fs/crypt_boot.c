@@ -19,6 +19,8 @@
 #include "drivers/input_dev.h"
 #include "drivers/serial.h"
 #include "drivers/hpet.h"
+#include "drivers/bootpad.h"
+#include "core/sched.h"
 #include "graphics/console.h"
 #include "memory/physical.h"
 #include "abi/aurora_abi.h"
@@ -134,7 +136,12 @@ static void say(const char *s)
 static void key_pressed(void)
 {
     TEST_EVENT("KEY key=* src=crypt-prompt");
+    input_note_key(); /* OSK: a physical keyboard exists */
 }
+
+/* D-OSK-6: PS/2 mouse packets for the keypad (decoded here: the display
+ * server, which owns them later, does not run yet). */
+static struct mouse_decoder pad_mouse;
 
 /* Next character from the PS/2 or a USB keyboard: printable ASCII, '\n'
  * (Enter), '\b' (Backspace); 0 while none. */
@@ -152,8 +159,21 @@ static char next_char(struct kbd_decoder *kd)
             if (ev.key == KEY_CHAR && ev.ascii >= 0x20 && ev.ascii < 0x7F)
                 return (char)ev.ascii;
         }
+    struct mouse_event me;
+    while (byte_ring_pop(ps2_mouse_ring(), &b))
+        if (mouse_decode(&pad_mouse, b, time_ms(), &me)) {
+            char c = bootpad_pointer(me.dx, me.dy, me.buttons);
+            if (c)
+                return c;
+        }
     struct aurora_input_event ue;
     while (input_usb_take(&ue)) {
+        if (ue.type == AURORA_INPUT_MOUSE) {
+            char c = bootpad_pointer(ue.dx, ue.dy, ue.buttons);
+            if (c)
+                return c;
+            continue;
+        }
         if (ue.type != AURORA_INPUT_KEY)
             continue;
         /* the record carries the set-1 code (0x100 | code for E0 keys) */
@@ -175,6 +195,10 @@ static char next_char(struct kbd_decoder *kd)
 
 static size_t read_pass(const char *prompt, char *buf, size_t cap)
 {
+    mouse_decoder_init(&pad_mouse);
+    if (ps2_mouse_has_wheel())
+        pad_mouse.size = 4;
+    bootpad_open(); /* D-OSK-6: no keyboard needed (first: the console moves above it) */
     say(prompt);
     TEST_EVENT("CRYPT_PROMPT");
     struct kbd_decoder kd;
@@ -183,7 +207,7 @@ static size_t read_pass(const char *prompt, char *buf, size_t cap)
     for (;;) {
         char c = next_char(&kd);
         if (!c) {
-            time_sleep_ms(10); /* lets the usb task and interrupts run */
+            sched_sleep_ms(10); /* lets the usb task run (time_sleep_ms only halted: no USB input arrived) */
             continue;
         }
         random_add_interrupt((uint64_t)(unsigned char)c ^ rdtsc_()); /* keystroke timing, uncredited */
@@ -203,6 +227,7 @@ static size_t read_pass(const char *prompt, char *buf, size_t cap)
     }
     buf[n] = 0;
     say("\n");
+    bootpad_close();
     return n;
 }
 

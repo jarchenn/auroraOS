@@ -534,3 +534,29 @@ only on QEMU models; 2.1: Bluetooth only against the simulator), an actual overf
 checked structurally and by a probing read; a task-stack overflow into its
 guard page is a 0.9 self-test), and the right mouse button (not used by any
 app).
+
+## 18. On-screen keyboard: `make osk` (`tools/osk_test.py`)
+
+Every guest of this suite has **no keyboard device**: `-machine
+i8042=off` removes the PS/2 controller (and with it the PS/2 keyboard and
+mouse), and the only input device is a USB mouse on a `qemu-xhci`
+controller. The harness's `key()` and `type_text()` raise an error in
+this suite; every character is a click on an on-screen key, at the centre
+the display server reports for it (`@@OSK_KEY sc=.. x= y= w= h=`, test
+builds), with flow control on `@@OSK_TAP n=` and `@@KEY`. A run also fails
+if a USB key record (`@@USB_INPUT type=1`) or `@@OSK_KEYBOARD_SEEN` appears.
+
+| Scenario | What it shows |
+|---|---|
+| `first-account` | boot with `login` (the release login path): OSK shown on the first-account screen (`reason=no-keyboard`), golden image `osk-login-light.png`; account created by clicking (password with Shift and `-`); in the session the OSK stays above the dock and the layout equals the test's own model of it; Terminal from the dock: `install --list` (an NVMe disk is listed), `echo osk-typed-OK > osk.txt` + `cat`, Ctrl+C kills `spin` (SIGINT), `sudo id` with the password (uid 0, not echoed); no `@@FOCUS` change while typing; Notes: text, Ctrl+S, a name in the save dialog, Enter; Shut Down; `osk.txt` and the note read back from the data disk with the host PFS reader; the release `display` binary has no `KEY key=`/`OSK_TAP` strings |
+| `controls` | Settings > Keyboard > Off hides it; the menu-bar button shows it; its Hide button hides it; the Aurora menu's last item shows it; Always is remembered across a restart and shown on the login screen; golden image `osk-session-dark.png` in the dark appearance; login by clicking |
+| `resolutions` | every mode Settings > Display lists, chosen with the OSK's Down and Enter keys: the OSK fits the screen above the dock, no window reaches under it, every key cell at least 32 px |
+| `usb-install` | the user guide's section 3a: live image from a USB stick with `login`, first account, `install --list` (nvme0 and usb0), `sudo install --yes nvme0` with the password, Shut Down; the NVMe disk boots with `/home` on `nvme0p2` (the copied test kernel logs in as root there; the OSK is shown with the menu-bar button and types in its Terminal) |
+| `boot-passphrase` | `crypt=new`: the kernel's passphrase keypad (D-OSK-6) is clicked for the new passphrase and its repeat, the volume is formatted, the first account follows; after a restart a wrong passphrase is refused and the right one unlocks `/home` |
+| `release-image` | `build/release/aurora.img` (no markers, no autologin): the first-account screen's OSK equals the golden image; the account is typed by clicking at the positions the test's model gives; the session shows the OSK above the dock (screenshot compared) |
+
+Golden images: `tests/golden/osk-login-light.png` and
+`osk-session-dark.png` (the panel only), written with `--update-goldens`
+and checked by eye. Run at `-smp 1` and `-smp 4` (`AURORA_TEST_SMP=4`).
+Results: `build/test-results/osk-smpN.json`, screenshots in
+`build/test-results/osk-smpN/`.

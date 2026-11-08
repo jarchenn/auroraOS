@@ -21,5 +21,9 @@ void input_usb_event(const struct aurora_input_event *e);
 bool input_usb_take(struct aurora_input_event *e);
 /* 2.1: registers /dev/inputinject (user-space input drivers). */
 void input_inject_init(void);
+/* OSK: a physical key was seen (counted for AURORA_INPUT_KEYS_SEEN).
+ * drain() counts its key records itself; the boot passphrase prompt,
+ * which reads the rings directly, calls this. */
+void input_note_key(void);
 
 #endif

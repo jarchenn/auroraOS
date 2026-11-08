@@ -1826,6 +1826,23 @@ D-0.9-N so the two sets never collide.
   the controller as after a reconnect (`usb_raw_resume`); a dropped device
   detaches its raw node.
 
+## D-INT-6: merging feature-osk (on-screen keyboard, boot keypad)
+
+* **Menu bar:** the OSK button sits left of the input-method badge, which
+  sits left of 2.1's Bluetooth item (then power, clock).
+* **Keyboard seen:** keys injected through 2.1's `/dev/inputinject` go
+  through `input_usb_event()`, so they count for
+  `AURORA_INPUT_KEYS_SEEN`; `bt_test` `le-pair-and-type` (no PS/2, no USB
+  keyboard) checks that the on-screen keyboard records a keyboard.
+* **Boot passphrase:** the prompt keeps the integration's per-key `@@KEY`
+  test events and calls the OSK's `input_note_key()`; the keypad and the
+  sleeping wait come from the OSK branch.
+* **Settings:** the OSK menu is on the Keyboard tab (position 2), which the
+  eight-tab layout keeps; `osk_test` finds the tabs by count.
+* **Power on the IOMMU lane (q35):** `s3-seabios` and `gpe-notify` report
+  SKIP there (q35 has no PIIX hot-plug GPE; the SeaBIOS S3 path is the pc
+  machine's); both run on the pc lane.
+
 <!-- 1.7 decisions (storage expansion, branch roadmap-1.7) -->
 
 ## D-1.7-1: removable media in the VFS
@@ -2626,3 +2643,124 @@ D-0.9-N so the two sets never collide.
   to the keyboard and mouse reports; the 0.8e limit refused the whole
   descriptor. The USB HID driver benefits as well; the `hid` host suite and
   fuzz target still pass.
+# On-screen keyboard (branch `feature-osk`)
+
+The user's only keyboard is Bluetooth, and Bluetooth (2.1) had never run
+on their adapter, so the whole first-time setup (first account, login,
+Terminal for `install`, sudo, Notes, Settings, the encrypted-/home
+passphrase) has to work with a pointing device alone.
+
+## D-OSK-1: the on-screen keyboard is part of the display server
+
+* **Choice:** `user/gui/server/osk.c`, drawn by the compositor above the
+  windows and below menus (like the menu bar, the dock and the input
+  method's composition window). It is not a window: it never takes the
+  focus, a press on it never raises or focuses anything, and pointer
+  hover/wheel over it reach no window.
+* **Alternatives:** a privileged client app with a new "inject key"
+  message; a kernel-side virtual keyboard device.
+* **Why:** an inject message would let any client that can reach the
+  socket type into other apps (the login screen included) unless it were
+  guarded by a new trust mechanism; a client window also needs a
+  "never focus" window type and stacking rules. Inside the server the
+  OSK's only input is the server's own pointer from `/dev/input`, so no
+  client can type through it, and it adds no process, socket or system
+  call. The server already owns the display and input; the OSK adds
+  about 400 lines there (hooks in `main.c` are a few lines each).
+
+## D-OSK-2: keys are injected as scan codes into `handle_key`
+
+* **Choice:** a key press on the OSK becomes a set-1 scan code fed to the
+  same `handle_key()` as a physical key (`osk_inject`), so the loaded
+  keymap turns it into the key event and text. Labels come from the
+  loaded keymap (`keymap_label`), including Shift and AltGr layers and
+  us-intl's dead keys (drawn in the accent colour).
+* **Why:** the focused app cannot tell OSK keys from physical ones; global
+  shortcuts (Alt+Tab, Ctrl+W, F10 is not on it), the Terminal's Ctrl+C,
+  Notes' Ctrl+S, the input method and dead keys all work unchanged. Holding
+  the mouse button on a key holds the key, so the server's own key repeat
+  (D-0.7) repeats it.
+
+## D-OSK-3: sticky modifiers
+
+* **Choice:** Shift, Ctrl, Alt and AltGr are sticky: one click latches the
+  modifier for the next key (it is released after that key), a second
+  click locks it (drawn filled, with a bar), a third releases it. Caps Lock
+  is the real Caps Lock key (it toggles in the keymap and lights the LED of
+  any keyboard). Hiding the OSK releases every modifier it holds.
+* **Why:** a pointer cannot hold two keys; latch-for-one-key is what
+  Ctrl+C, Ctrl+S and capital letters need, lock covers Shift+arrows
+  selections.
+
+## D-OSK-4: privacy and privilege
+
+* **Choice:** the OSK gives nothing beyond what a keyboard gives: its keys
+  reach only the focused window, through the same path; it keeps no
+  buffer or history and shows no key preview pop-up (only the pressed
+  key is highlighted while the button is down); password fields stay
+  masked (the toolkit's `secret` fields are unchanged). Its test markers
+  (`@@OSK_TAP n=`) carry a count, never the key; the display server's
+  older `@@KEY key= ascii=` marker (0.7, every key, physical or OSK) and
+  all other markers exist only in test builds (`TEST_EVENT` is compiled
+  out of release builds; `tools/osk_test.py` checks that the release
+  `display` binary holds no `KEY key=`/`OSK_TAP` strings). At the login
+  screen the login app runs as uid 65534; the OSK runs inside the display
+  server, which was already root, and adds no capability to the login
+  screen or to any app. `C_SET_OSK` (show, hide, the remembered mode) is
+  accepted from any client: it changes only the OSK's visibility.
+* **Not done:** the server's test-build `@@KEY` marker still names keys
+  typed into password fields in test builds (as it did before the OSK).
+
+## D-OSK-5: when it is shown, and where
+
+* **Choice:** a kernel counter of physical key records since boot
+  (`AURORA_INPUT_KEYS_SEEN`, ioctl 0x4903 on `/dev/input`; PS/2, USB HID,
+  and keys typed at the boot passphrase prompt) tells the server whether
+  a keyboard exists, so a restarted server knows too. Mode **Automatic**
+  (default): shown while no key has been seen, on the login screen and
+  in the session after it (not in a test build's root autologin, which
+  the harness types into); the first physical key hides it. **Always** and
+  **Off** are the other modes, chosen in Settings > Keyboard and kept in
+  `/home/.display.conf` (`osk=auto|on|off`). The menu-bar keyboard button,
+  the Aurora menu's last item ("Show/Hide On-Screen Keyboard", appended so
+  the other items keep their places) and the OSK's Hide button show or
+  hide it until the next boot. Placement: the bottom of the primary
+  output, above the dock (at the bottom of the screen on the login screen,
+  which has no dock), 15 key widths of 7-16 quarter units (28-64 px per
+  key) and rows of 32-56 px (about 30% of the screen height). The work
+  area ends 6 px above it, so windows are refitted into the space above
+  (S_SCREEN tells apps; a window whose minimum height does not fit is
+  shrunk below it while the OSK is shown); a window dragged under it is
+  moved back up when an OSK key is pressed.
+* **Alternatives:** a draggable panel. Not done: keeping windows clear of
+  it gives the "never covers the focused field" guarantee without a
+  second positioning mode.
+* **Merge note (2.1 Bluetooth):** Bluetooth key records must be counted
+  too: if `/dev/inputinject` feeds `input_usb_event()` they are (drain()
+  counts every key record); otherwise call `input_note_key()` for each
+  injected key record.
+
+## D-OSK-6: a keypad for the boot passphrase prompt
+
+* **Choice:** 1.7's passphrase prompt for an encrypted `/home` is a text
+  prompt in the kernel, before the display server, so the OSK cannot
+  serve it; a Bluetooth keyboard cannot type there either (its stack is
+  not running yet). `kernel/drivers/bootpad.c` draws a keypad (the US
+  characters, Shift, Backspace, Enter, Space) at the bottom of the
+  framebuffer with its own arrow cursor, moved by the PS/2 or USB mouse;
+  the console wraps above it (`console_reserve_bottom`). A physical
+  keyboard works at the same time. Its markers name no key.
+* **Found:** USB input never reached this prompt: it waited with
+  `time_sleep_ms` (HLT in a loop), so the "usb" task that services HID
+  interrupt endpoints never ran on the boot CPU; USB keyboards did not
+  work there either. It now sleeps with `sched_sleep_ms`.
+
+## D-OSK-7: how it is tested
+
+* **Choice:** `tools/osk_test.py` (`make osk`) runs every guest with
+  `-machine i8042=off` (no PS/2 controller at all) and a USB mouse on
+  xHCI as the only input device; the harness's keyboard functions raise
+  an error. Every character is a mouse click on a key whose position the
+  server reports (`@@OSK_KEY`, test builds). Files written by typed
+  commands and Notes are read back from the data disk with the host PFS
+  reader. Golden images (`tests/golden/osk-*.png`) were checked by eye.

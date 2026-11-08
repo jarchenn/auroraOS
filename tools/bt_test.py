@@ -245,6 +245,11 @@ def le_pair_and_type():
     serial = s.g.serial()
     check("USB_HID slot" not in serial, "a USB HID keyboard was attached")
     nkeys = len(re.findall(r"@@USB_INPUT type=1 ", serial))
+    # merge with feature-osk: keys injected through /dev/inputinject count
+    # as a physical keyboard (AURORA_INPUT_KEYS_SEEN), so the on-screen
+    # keyboard stops offering itself; there is no other keyboard here.
+    check("@@OSK_KEYBOARD_SEEN" in serial or re.search(r"@@OSK_SHOW visible=0 reason=keyboard", serial),
+          "the Bluetooth keyboard did not count as a keyboard for the on-screen keyboard")
     check(not s.violations(), f"protocol violations: {s.violations()}")
     return (f"i8042=off, no USB keyboard; passkey {pk:06d} shown by the guest and typed on the simulated "
             f"keyboard; {paired.group(1)}; HID over GATT through the 0.8e report parser; Terminal opened with "

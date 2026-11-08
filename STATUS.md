@@ -1385,6 +1385,58 @@ in `interaction_test.py`'s reboot scenario; 1.3 adds one system call
 (the login policy) before Welcome starts. Recorded as intermittent.
 The known posix `fork-1000` flake did not occur in this run.
 
+## On-screen keyboard (branch `feature-osk`)
+
+Setup with a pointing device only (D-OSK-1..7, user guide 3a,
+`tools/osk_test.py`, `make osk`). Every OSK guest runs with **no keyboard
+device**: `-machine i8042=off` (no PS/2 controller) and a USB mouse on
+xHCI as the only input; the harness's keyboard functions are disabled.
+**QEMU only**; nothing ran on a real PC.
+
+| Criterion | Status | Evidence (`make osk`, -smp 1 and -smp 4) |
+|---|---|---|
+| OSK in the display server, US layout with Shift/Caps/Ctrl/Alt/AltGr/Tab/Esc/arrows/Del/Enter/Backspace, number and symbol row, labels from the keymap (us-intl dead keys in the accent colour) | implemented+tested | golden images `osk-login-light.png`, `osk-session-dark.png` (checked by eye; 0 px differ in both lanes) |
+| Keys are real key events (same `handle_key` path): text, Enter, Ctrl+C, Ctrl+S, sudo password, list navigation | implemented+tested | `first-account`: `install --list`, `echo > file` + `cat`, Ctrl+C kills `spin` (SIGINT), `sudo id` (uid 0, password not echoed), Notes save dialog; `resolutions`: Down/Enter in Settings' list |
+| Sticky modifiers (latch, lock, release) | implemented+tested (latch: Shift, Ctrl in every scenario); lock/release by code review only | `@@OSK_MOD` events |
+| Key repeat while held | implemented (the server's software repeat applies to OSK keys); **not tested** | - |
+| Never takes the focus; never covers a window | implemented+tested | no `@@FOCUS` change while typing in the Terminal; every window above the OSK on the login screen, in the session, and in all 12 display modes (800x600 .. 2560x1440), key cells 32-56 px |
+| Shown automatically when no keyboard was seen since boot (login, first account, session) | implemented+tested | `@@OSK_SHOW visible=1 reason=no-keyboard`; release image: OSK on its first-account screen equals the golden image, account created by clicking, OSK above the dock in the session (`release-image`) |
+| Menu-bar button, Aurora menu entry, Hide button, Settings > Keyboard (Automatic/Always/Off) remembered across a restart | implemented+tested | `controls` |
+| No key logging in release builds; OSK markers carry no key | implemented+tested | release `display` binary has no `KEY key=` / `OSK_TAP` strings (`first-account`); D-OSK-4 for the test-build `@@KEY` marker |
+| USB-stick install with the mouse only | implemented+tested | `usb-install`: `install --list`, `sudo install --yes nvme0` (files verified), installed disk boots with `/home` on `nvme0p2` |
+| Boot passphrase for encrypted `/home` without a keyboard | implemented+tested | `boot-passphrase`: kernel keypad (D-OSK-6) for `crypt=new` (passphrase + repeat) and unlock (wrong, then right) |
+| USB input at the boot passphrase prompt | fixed+tested | the prompt halted with `time_sleep_ms`; the usb task never ran, so no USB key or mouse report arrived (D-OSK-6) |
+| Firmware setup / boot menus, Limine's "(previous)" entry | **need a keyboard** | outside Aurora (user guide 3a) |
+
+### Final run (commit `4e2dab1`, 2026-11-08, -smp 1 and -smp 4 side by side)
+
+Host and image checks: `make test` 33/33 host suites passed (ASan +
+UBSan; syscall reference matches); `make check` 29/29.
+
+| Suite | -smp 1 | -smp 4 |
+|---|---|---|
+| `osk` (new) | 6/6 | 6/6 |
+| `users` | 4/4 | 4/4 |
+| `smoke` | 4/5: `boot-uefi-128M` fails (D-INT-3, open before this branch: the 9.5 MB initramfs does not boot at 128 MiB) | 4/5 (same) |
+| `integration` | 23/23 | 23/23 |
+| `desktop` | 10/10 | 10/10 |
+| `media` | 13/14: `lowmem-128M` fails (D-INT-3) | 13/14 (same) |
+| `storage` | 5/5 | 5/5 |
+| `storage2` | 8/8 | 8/8 |
+| `network` | 10/10 | 10/10 |
+| `posix` | 11/11 | 11/11 |
+| `hardware` | 12/12 | 12/12 |
+| `hardening` | 9/9 | 9/9 |
+| `tls` | 5/5 | 5/5 |
+| `power` | 7/7 | 6/7, re-run 5/7: `s3-100-cycles-devices` (and in the re-run `s3-seabios`) had one cycle where an AP was not parked before S3 (`aps=3 parked=2`). **The base commit `d1b4b0b`, built separately, fails the same way at -smp 4 on this host (5/7, the same two scenarios)**, so it does not come from the OSK; it needs its own look (an AP park timeout under host load?) |
+| `guide` | 2/2 | 2/2 |
+| `network2` | 8/8 | 8/8 |
+| `smp` | 8/8 | 8/8 |
+| `observability` | 6/6 | 6/6 |
+
+Not run: `stress`, `soak`, `crashcheck`, `syscall-fuzz`, the fuzzers,
+`upgrade_test`, `release_test`, `repro`.
+
 ## Later items
 
 | Item | Status | Evidence |

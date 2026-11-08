@@ -7,6 +7,7 @@
 #include "compose.h"
 #include "perf.h"
 #include "ime.h"
+#include "osk.h"
 #include "lib.h"
 #include <aurora.h>
 #include <errno.h>
@@ -62,6 +63,7 @@ static int menu_open;
 static int menu_hover = -1;
 static struct rect menu_rect;
 static struct rect mb_aurora_rect, mb_app_rect, mb_clock_rect, mb_power_rect, mb_bt_rect;
+static struct rect mb_osk_rect; /* OSK: the on-screen keyboard button */
 /* 1.4: power status shown in the menu bar (only on machines with a battery
  * or an AC adapter), refreshed on /dev/power events. */
 static int power_fd = -1;
@@ -74,7 +76,7 @@ struct menu_item {
     int action;
 };
 enum { ACT_NONE = 0, ACT_ABOUT, ACT_SETTINGS, ACT_THEME, ACT_REBOOT, ACT_MINIMIZE, ACT_CLOSE, ACT_CYCLE, ACT_WELCOME,
-       ACT_POWEROFF, ACT_SLEEP, ACT_LOGOUT };
+       ACT_POWEROFF, ACT_SLEEP, ACT_LOGOUT, ACT_OSK };
 
 static struct menu_item aurora_items[] = {
     { "About Aurora", "", ACT_ABOUT },
@@ -86,7 +88,10 @@ static struct menu_item aurora_items[] = {
     { "Log Out", "", ACT_LOGOUT },
     { "Restart", "", ACT_REBOOT },
     { "Shut Down", "", ACT_POWEROFF },
+    { NULL, NULL, ACT_NONE },
+    { "Show On-Screen Keyboard", "", ACT_OSK }, /* OSK: last, so earlier items keep their places */
 };
+#define AURORA_ITEM_OSK (ARRAY_LEN(aurora_items) - 1)
 static struct menu_item app_items[] = {
     { "Minimize", "Ctrl+M", ACT_MINIMIZE },
     { "Close Window", "Ctrl+W", ACT_CLOSE },
@@ -267,6 +272,7 @@ static void save_settings(void)
         return;
     fprintf(f, "dark=%d\nkeymap=%s\nrepeat_delay=%u\nrepeat_rate=%u\nime=%s\n", g_theme->mode, keymap_name(),
             repeat_delay, repeat_rate, ime_selected()); /* 1.6: dark = theme mode, ime */
+    fprintf(f, "osk=%s\n", osk_mode_name(osk_mode()));
     fclose(f);
 }
 
@@ -287,6 +293,8 @@ static void load_settings(void)
                 theme_set_mode(atoi(v));
             else if (!strcmp(line, "ime"))
                 ime_select(v);
+            else if (!strcmp(line, "osk") && osk_mode_from_name(v) >= 0)
+                osk_set_mode(osk_mode_from_name(v));
             else if (!strcmp(line, "keymap"))
                 loaded = keymap_load(v);
             else if (!strcmp(line, "repeat_delay"))
@@ -322,6 +330,9 @@ static void fill_settings(struct m_settings *s)
     str_copy(s->ime, ime_selected(), sizeof s->ime);
     s->nimes = (uint32_t)ime_list(s->imes, 4);
     s->noutputs = (uint32_t)noutputs;
+    s->osk_mode = (uint8_t)osk_mode();
+    s->osk_visible = osk_visible() ? 1 : 0;
+    s->osk_keyboard_seen = osk_keyboard_was_seen() ? 1 : 0;
 }
 
 static void broadcast_settings(void)
@@ -352,6 +363,26 @@ static void layout_menubar(void)
     const char *bt = btstatus_text();
     int32_t btw = bt[0] ? text_width(FONT_UI, bt) + 16 : 0;
     mb_bt_rect = rect_make(mb_power_rect.x - btw, 0, btw, MENUBAR_H);
+    /* OSK: its button sits left of the input-method badge */
+    int32_t bw = MAX(text_width(FONT_UI_BOLD, ime_badge()) + 10, 22);
+    mb_osk_rect = rect_make(mb_bt_rect.x - bw - 6 - 36, 3, 30, MENUBAR_H - 6); /* left of 2.1's Bluetooth item too */
+}
+
+/* OSK: a small keyboard drawn in the menu bar; highlighted while shown. */
+static void paint_osk_button(struct surface *s)
+{
+    const struct theme *t = g_theme;
+    struct rect r = mb_osk_rect;
+    bool on = osk_visible();
+    if (on)
+        draw_round_rect(s, r, 4, t->accent, 255, 0xF);
+    uint32_t c = on ? t->accent_text : t->menubar_text;
+    struct rect k = rect_make(r.x + 4, r.y + 4, r.w - 8, r.h - 8);
+    draw_round_frame(s, k, 2, c, 255);
+    for (int row = 0; row < 2; row++)
+        for (int i = 0; i < 5; i++)
+            draw_fill(s, rect_make(k.x + 3 + i * 4, k.y + 3 + row * 3, 2, 2), c);
+    draw_fill(s, rect_make(k.x + 6, k.y + k.h - 4, k.w - 12, 2), c);
 }
 
 static void paint_menubar(struct surface *s)
@@ -380,6 +411,7 @@ static void paint_menubar(struct surface *s)
     draw_round_rect(s, br, 4, ime_on() ? t->accent : t->menubar_text, ime_on() ? 255 : 40, 0xF);
     text_draw(s, FONT_UI_BOLD, br.x + (bw - text_width(FONT_UI_BOLD, badge)) / 2, ty, badge,
               ime_on() ? t->accent_text : t->menubar_text);
+    paint_osk_button(s);
     if (mb_power_rect.w > 0) {
         /* battery outline, fill by charge, then the percentage */
         int32_t bx = mb_power_rect.x + 6, by = MENUBAR_H / 2 - 5;
@@ -572,6 +604,7 @@ static void compose(struct surface *s, struct rect clip)
     paint_menubar(s);
     if (session_active())
         paint_dock(s); /* 1.3: no dock on the login screen */
+    osk_paint(s);      /* OSK: above the windows, below menus */
     if (resize_id) {
         draw_blend(s, resize_ghost, g_theme->accent, 28);
         draw_frame(s, resize_ghost, g_theme->accent);
@@ -675,6 +708,7 @@ static void start_session(const struct aurora_account *a, const char *method)
     fflush(stdout);
     TEST_EVENT("SESSION user=%s uid=%u home=%s method=%s", session.name, session.uid, session.home, method);
     compositor_damage_all(); /* the dock appears */
+    osk_session(true, !strcmp(method, "autologin")); /* OSK: above the dock now */
     launch_app(APP_WELCOME, NULL);
 }
 
@@ -704,6 +738,7 @@ static void end_session(void)
     TEST_EVENT("SESSION_END user=%s uid=%u", session.name, session.uid);
     memset(&session, 0, sizeof session);
     compositor_damage_all();
+    osk_session(false, false);
     setenv("HOME", "/home", 1);
     setenv("USER", "root", 1);
     show_login();
@@ -786,6 +821,7 @@ static void run_action(int act)
     case ACT_POWEROFF: aurora_power(2); break;
     case ACT_SLEEP: TEST_EVENT("MENU_SLEEP"); aurora_power(3); break;
     case ACT_LOGOUT: end_session(); break;
+    case ACT_OSK: osk_toggle(); break;
     case ACT_MINIMIZE: if (f) wm_minimize(f); break;
     case ACT_CLOSE: if (f) wm_request_close(f); break;
     case ACT_CYCLE: wm_cycle(); break;
@@ -828,6 +864,7 @@ static void publish_screen(void)
         TEST_EVENT("DOCK_ITEM app=%s x=%d y=%d w=%d h=%d", app_names[i], r.x, r.y, r.w, r.h);
     }
     TEST_EVENT("MENUBAR aurora_x=%d app_x=%d", mb_aurora_rect.x + mb_aurora_rect.w / 2, mb_app_rect.x + 10);
+    TEST_EVENT("MENUBAR_OSK x=%d y=%d", mb_osk_rect.x + mb_osk_rect.w / 2, mb_osk_rect.y + mb_osk_rect.h / 2);
 }
 
 static bool set_mode(int32_t w, int32_t h)
@@ -853,6 +890,7 @@ static bool set_mode(int32_t w, int32_t h)
     cur_y = MIN(cur_y, scr_h - 1);
     close_menu();
     layout_menubar();
+    osk_layout(); /* OSK: before the work area is used */
     wm_screen_changed();
     struct rect wa = wm_work_area();
     struct m_screen sm = { scr_w, scr_h, { wa.x, wa.y, wa.w, wa.h }, generation };
@@ -902,8 +940,12 @@ static void handle_press(void)
             open_menu(MENU_AURORA);
         else if (rect_contains(mb_app_rect, cur_x, cur_y))
             open_menu(MENU_APP);
+        else if (rect_contains(mb_osk_rect, cur_x, cur_y))
+            osk_toggle();
         return;
     }
+    if (osk_press(cur_x, cur_y)) /* OSK: never focuses or raises anything */
+        return;
     for (int i = 0; i < 4; i++) {
         if (rect_contains(dock_item_rect(i), cur_x, cur_y)) {
             dock_press = i;
@@ -1007,7 +1049,7 @@ static void dnd_finish(bool cancel)
         return;
     struct window *w = cancel ? NULL : wm_top_at(cur_x, cur_y);
     bool dropped = false;
-    if (w && cur_y >= w->frame.y + TITLE_H && !rect_contains(dock_rect(), cur_x, cur_y)) {
+    if (w && cur_y >= w->frame.y + TITLE_H && !rect_contains(dock_rect(), cur_x, cur_y) && !osk_contains(cur_x, cur_y)) {
         static uint8_t buf[sizeof(struct m_drop) + DRAG_MAX];
         struct m_drop d;
         memset(&d, 0, sizeof d);
@@ -1036,6 +1078,10 @@ static void handle_release(void)
 {
     if (dnd.active) {
         dnd_finish(false);
+        return;
+    }
+    if (osk_captured()) {
+        osk_release(cur_x, cur_y);
         return;
     }
     if (menu_open && rect_contains(menu_rect, cur_x, cur_y)) {
@@ -1109,6 +1155,8 @@ static void handle_motion(void)
         dnd_moved();
         return;
     }
+    if (osk_captured())
+        return; /* OSK: a key is held down */
     if (resize_id) {
         struct window *w = wm_get(resize_id);
         if (!w) {
@@ -1165,7 +1213,7 @@ static void handle_motion(void)
         dock_hover = dh;
     }
     struct window *w = (menu_open || cur_y < MENUBAR_H) ? NULL : wm_top_at(cur_x, cur_y);
-    if (w && rect_contains(dock_rect(), cur_x, cur_y))
+    if (w && (rect_contains(dock_rect(), cur_x, cur_y) || osk_contains(cur_x, cur_y)))
         w = NULL;
     struct window *ctl = (w && cur_y < w->frame.y + TITLE_H && cur_x < w->frame.x + 76) ? w : NULL;
     wm_set_hover_controls(ctl);
@@ -1197,7 +1245,8 @@ static void handle_mouse(const struct aurora_input_event *e)
     else if (!(buttons & 1) && (old & 1))
         handle_release();
     if (e->wheel) {
-        struct window *w = (menu_open || cur_y < MENUBAR_H) ? NULL : wm_top_at(cur_x, cur_y);
+        struct window *w =
+            (menu_open || cur_y < MENUBAR_H || osk_contains(cur_x, cur_y)) ? NULL : wm_top_at(cur_x, cur_y);
         TEST_EVENT("WHEEL delta=%d win=%u", e->wheel, w ? w->id : 0);
         if (w && cur_y >= w->frame.y + TITLE_H)
             send_mouse(w, MK_WHEEL, 0, e->wheel);
@@ -1406,6 +1455,8 @@ static void handle_key(const struct aurora_input_event *e)
         return;
     if (o.key.key == KEY_CAPSLOCK && pressed)
         ioctl(input_fd, AURORA_INPUT_SET_LEDS, (unsigned long)(keymap_caps() ? 4 : 0));
+    if (keymap_is_modifier(o.key.key))
+        osk_keys_changed(); /* OSK: Shift, AltGr and Caps Lock change the labels */
     if (pressed && !keymap_is_modifier(o.key.key) && repeat_rate) {
         repeat_sc = e->code;
         repeat_next = gui_now_ms() + repeat_delay;
@@ -1425,6 +1476,44 @@ static void key_repeat(uint64_t now)
         o.key.mods = keymap_mods();
         deliver_key(&o, true);
     }
+}
+
+/* ---- OSK: the server side of the on-screen keyboard ---------------------------------- */
+
+/* The OSK's keys take the same path as a physical keyboard's. */
+void osk_inject(uint16_t scancode, bool pressed)
+{
+    struct aurora_input_event e;
+    memset(&e, 0, sizeof e);
+    e.type = AURORA_INPUT_KEY;
+    e.flags = pressed ? AURORA_INPUT_PRESSED : 0;
+    e.code = scancode;
+    e.time_ms = (uint32_t)gui_now_ms();
+    handle_key(&e);
+}
+
+/* The work area grew or shrank: windows are refitted into it (the OSK
+ * never covers one), apps learn the new area, the menu its label. */
+void osk_visibility_changed(void)
+{
+    aurora_items[AURORA_ITEM_OSK].label = osk_visible() ? "Hide On-Screen Keyboard" : "Show On-Screen Keyboard";
+    if (menu_open)
+        close_menu();
+    wm_screen_changed();
+    struct rect wa = wm_work_area();
+    struct m_screen sm = { scr_w, scr_h, { wa.x, wa.y, wa.w, wa.h }, generation };
+    broadcast(S_SCREEN, &sm, sizeof sm);
+    broadcast_settings();
+    compositor_damage_all();
+}
+
+/* After an OSK key press: a window dragged under the keyboard comes back
+ * into the work area, so the field being typed in stays visible. */
+void osk_after_key(void)
+{
+    struct window *f = wm_focused();
+    if (f && rect_overlaps(f->frame, osk_rect()))
+        wm_fit(f);
 }
 
 /* ---- messages from apps --------------------------------------------------------------- */
@@ -1703,6 +1792,20 @@ static void handle_message(struct client *c, uint8_t *buf, long n, int *fds, uns
         handle_login(c, &m);
         break;
     }
+    case C_SET_OSK: { /* OSK: 0..2 preference (remembered), 3 show, 4 hide */
+        NEED(struct m_op);
+        struct m_op m;
+        memcpy(&m, p, sizeof m);
+        TEST_EVENT("OSK_REQUEST op=%u from=%s", m.op, c->name);
+        if (m.op <= OSK_OFF) {
+            osk_set_mode((int)m.op);
+            save_settings();
+            broadcast_settings();
+        } else if (m.op == 3 || m.op == 4) {
+            osk_show(m.op == 3);
+        }
+        break;
+    }
     case C_POWER: {
         NEED(struct m_op);
         struct m_op m;
@@ -1771,6 +1874,7 @@ static void read_input(void)
         bool moved = false;
         for (size_t i = 0; i < (size_t)n / sizeof ev[0]; i++) {
             if (ev[i].type == AURORA_INPUT_KEY) {
+                osk_keyboard_seen(); /* OSK: a physical keyboard exists */
                 handle_key(&ev[i]);
             } else if (ev[i].type == AURORA_INPUT_MOUSE) {
                 int32_t ox = cur_x, oy = cur_y;
@@ -1865,6 +1969,11 @@ int main(int argc, char **argv)
     power_fd = open("/dev/power", O_RDONLY | O_CLOEXEC | O_NONBLOCK);
     power_refresh();
     layout_menubar();
+    /* OSK: shown at once if no physical keyboard has sent a key since boot
+     * (the kernel counts them, so a restarted server knows too). */
+    long seen = ioctl(input_fd, AURORA_INPUT_KEYS_SEEN, 0);
+    osk_init(seen > 0);
+    aurora_items[AURORA_ITEM_OSK].label = osk_visible() ? "Hide On-Screen Keyboard" : "Show On-Screen Keyboard";
     publish_screen();
     TEST_EVENT("CURSOR x=%d y=%d", cur_x, cur_y);
     TEST_EVENT("FONTS truetype=%d", fonts ? 1 : 0);
