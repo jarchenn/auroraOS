@@ -97,11 +97,21 @@ class Guest:
                                data_disk=self.data_disk, network=self.network, smp=self.smp,
                                extra=self.extra)
         self.cmdline = cmd
-        self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, cwd=self.tmp)
+        # QEMU's own messages go to a file. They went to a pipe nobody read
+        # while the guest ran: once QEMU had written a pipe buffer's worth
+        # of warnings its next write blocked with the big lock held, and the
+        # whole VM, QMP included, hung (power suite after the 1.4 + 1.6
+        # merge: hda-duplex on the wav audiodev prints "audio: Can not open
+        # `adc' (no host audio driver)", about 100 bytes, each time the
+        # guest sets the ADC up; the 4 KiB pipe was full during the 41st S3
+        # resume).
+        self.qemu_log = self.tmp / "qemu.log"
+        self._qemu_out = open(self.qemu_log, "wb")
+        self.proc = subprocess.Popen(cmd, stdout=self._qemu_out, stderr=subprocess.STDOUT, cwd=self.tmp)
         deadline = time.time() + 20
         while time.time() < deadline:
             if self.proc.poll() is not None:
-                out = self.proc.stdout.read().decode(errors="replace")
+                out = self.qemu_output()
                 raise GuestError(f"QEMU exited early ({self.proc.returncode}): {out}")
             try:
                 self.qmp = socket.create_connection(("127.0.0.1", port), timeout=2)
@@ -132,10 +142,16 @@ class Guest:
                     self.proc.wait(timeout=10)
                 except Exception:
                     pass
+            if getattr(self, "_qemu_out", None):
+                self._qemu_out.close()
+                self._qemu_out = None
             if self.keep_dir:
                 self.keep_dir.mkdir(parents=True, exist_ok=True)
                 if self.serial_path.exists():
                     shutil.copyfile(self.serial_path, self.keep_dir / "serial.log")
+                log = getattr(self, "qemu_log", None)
+                if log and log.exists() and log.stat().st_size:
+                    shutil.copyfile(log, self.keep_dir / "qemu.log")
             shutil.rmtree(self.tmp, ignore_errors=True)
 
     def __enter__(self):
@@ -143,6 +159,13 @@ class Guest:
 
     def __exit__(self, *a):
         self.stop()
+
+    def qemu_output(self) -> str:
+        """What QEMU itself printed (warnings, errors) so far."""
+        try:
+            return self.qemu_log.read_bytes().decode(errors="replace")
+        except (AttributeError, FileNotFoundError):
+            return ""
 
     def alive(self):
         return self.proc and self.proc.poll() is None
