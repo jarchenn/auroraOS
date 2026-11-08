@@ -150,7 +150,7 @@ static uint32_t param(int nid, uint32_t p)
 /* ---- widget graph ------------------------------------------------------------- */
 
 #define MAX_NODES 64
-static struct {
+static struct hda_widget { /* named: see D-1.1-12 */
     uint32_t caps, pincaps, config;
     uint8_t type;
     int nconn;

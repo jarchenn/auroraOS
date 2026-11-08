@@ -316,7 +316,7 @@ bool vmm_map_framebuffer(phys_addr_t pa, size_t bytes)
  * removed (device registers stay mapped for the kernel's lifetime). The
  * same physical page is only mapped once. */
 static uint64_t mmio_next = VMM_MMIO_BASE + PAGE_SIZE;
-static struct { phys_addr_t pa; uint64_t va; uint64_t pages; bool writable; } mmio_maps[64];
+static struct mmio_map { phys_addr_t pa; uint64_t va; uint64_t pages; bool writable; } mmio_maps[64];
 static int mmio_count;
 
 /* Device registers: uncached (PCD|PWT), never executable (NX), writable only

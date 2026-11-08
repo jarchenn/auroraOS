@@ -267,7 +267,7 @@ static void msix_entry(void *ctx)
 /* INTx: GSIs may be shared, so every handler on the line is called. */
 #define INTX_LINES 8
 #define INTX_SHARE 6
-static struct {
+static struct pci_irq_slot { /* named: see D-1.1-12 */
     uint32_t gsi;
     int vector;
     int n;

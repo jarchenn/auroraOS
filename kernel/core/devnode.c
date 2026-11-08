@@ -9,7 +9,7 @@
 #define DEV8_MAX 48
 #define CHUNK 65536
 
-static struct {
+static struct dev8_node { /* named: see D-1.1-12 */
     char path[48];
     const struct dev8_ops *ops;
     void *ctx;

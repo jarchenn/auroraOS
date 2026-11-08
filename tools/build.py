@@ -49,7 +49,10 @@ VARIANTS = {
 # or during AP start-up, so boot/arch code must never be instrumented (it
 # would fault before GS is ready and triple-fault the machine).
 UBSAN_FLAGS = ["-fsanitize=undefined", "-fno-sanitize=function,vptr,float-cast-overflow,float-divide-by-zero",
-               "-fno-sanitize-recover=unreachable,return"]
+               "-fno-sanitize-recover=unreachable,return",
+               # 1.1: check metadata keeps the last 3 path components (kernel/dir/file.c),
+               # not the checkout path, so test builds are reproducible across directories
+               "-fsanitize-undefined-strip-path-components=-3"]
 KCOV_FLAGS = ["-fsanitize-coverage=trace-pc"]
 NO_INSTRUMENT = {"kernel/core/ubsan.c", "kernel/core/kcov.c", "kernel/core/harden.c", "kernel/core/panic.c"}
 KCOV_FILES = {

@@ -792,3 +792,17 @@ Decisions for release 1.1 (D-1.1-N).
 * **Choice:** `sh` treats backslash-newline as a line continuation.
 * **Why:** make passes long recipe lines continued with `\` to the shell
   (POSIX behaviour); Aurora's sh passed a literal newline.
+
+## D-1.1-12: the test variant is reproducible too
+
+* **Choice:** UBSan check metadata keeps only the last three path
+  components (`-fsanitize-undefined-strip-path-components=-3`), and the six
+  anonymous structs whose type names UBSan recorded are named
+  (`dev8_node`, `hda_widget`, `pci_irq_slot`, `coverage_cache_entry`,
+  `mmio_map`, `arp_entry`).
+* **Why:** `repro_test.py` (1.0d) found the test variant differed between
+  two checkouts: UBSan's source locations are not rewritten by
+  `-ffile-prefix-map`, and an anonymous type is named after its file path
+  (`struct (unnamed at C:/.../pci.c:270)`). The release variant was
+  already identical.
+* **Cost:** none at run time; UBSan reports show `kernel/dir/file.c`.
