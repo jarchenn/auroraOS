@@ -152,10 +152,19 @@ partition is never erased.
 
 ## 5. The desktop
 
+**Logging in (1.3).** The first time Aurora starts it asks for an account:
+type a user name (lower-case letters and digits), a password and the
+password again, and press Enter. This first account is an administrator.
+Afterwards the login screen asks for the password; after a wrong one,
+wait a second before the next try (the wait grows with each failure).
+Your files live in `/home/<name>`, which other users cannot open.
+**Log Out** in the Aurora menu ends the session. Without a data disk the
+account lasts until the next restart, like every file in `/home`.
+
 The screen has three parts:
 
 * **Menu bar** (top): the **Aurora** menu (About Aurora, Settings, Welcome
-  Guide, Dark Appearance, Restart, Shut Down), the menu of the focused app
+  Guide, Dark Appearance, Log Out, Restart, Shut Down), the menu of the focused app
   (Minimize, Close Window, Next Window) and a clock.
 * **Windows**: drag a window by its title bar; resize it from the
   lower-right corner. The three buttons at the top left close (red),
@@ -256,13 +265,33 @@ empty after a restart. When Aurora runs from the live image, `/home` is in
 memory too (unless the machine has an installed Aurora disk, see below),
 and Notes, Files and Settings say so.
 
-**Users.** The desktop session runs as root (uid 0); file permissions are
-enforced for other users (`chmod`, `id`).
+**Users.** The desktop session runs as the user who logged in (`id`);
+administrators run a command as root with `sudo COMMAND` (their own
+password). Root's own password is not set until you run `sudo passwd
+root`. More in section 7.
 
 Note: a live image started on a machine that already has an installed
 Aurora disk uses that disk's Aurora partition for `/home`.
 
-## 7. Limits
+## 7. Accounts, sandboxes and the audit log
+
+Administrators manage accounts in the Terminal: `sudo useradd NAME`
+(add `--admin` for another administrator, `--quota 50M` for a limit on
+the data disk), `passwd` (your password), `users` (the list), `sudo
+users delete NAME` (the home directory is kept). `su NAME` starts a
+shell as another user with that user's password.
+
+`sandbox` starts a program that can reach only what you grant it:
+`sandbox --rw /home/alice/project --net fetch ...` may read and write
+that folder and use the network, and nothing else of your files; add
+`--ro DIR` for read-only folders and `--dev /dev/audio` for a device.
+Everything the program starts is confined the same way.
+
+Logins, every attempt to become root and everything a sandbox refused
+are recorded in the audit log: `sudo audit show 50`. Nobody can edit or
+delete it, root included. Details: `docs/security.md`.
+
+## 8. Limits
 
 Aurora is an experimental system. Among other things: files in `/home` are
 at most 64 KiB and there are at most 512 of them; there is no TLS
@@ -275,5 +304,7 @@ software rendering; Latin text only. The full list is in `STATUS.md`.
 and 6 in QEMU with the machine of `tools/vm.py`: the same keys, the same
 commands, in the order written here. It uses the `test` build of the image
 (`build/test/aurora.img`), which is the release system plus serial markers
-the test reads; the release image has no markers to observe. What the
+the test reads; the release image has no markers to observe. The test
+build logs in as root by itself, so the walkthrough starts at the
+desktop; the login screen is checked by `tools/users_test.py`. What the
 first walkthrough found is listed in `STATUS.md` (1.0f).

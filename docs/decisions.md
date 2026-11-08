@@ -913,3 +913,187 @@ the old one.
   limits, chain guards, depth limits), so a mutant cannot hang it. The
   same entry point builds as a libFuzzer target with `-DMEDIA_LIBFUZZER`
   for `roadmap-0.9`'s `tools/fuzz_build.py` after the merge.
+
+## D-1.3-1: the kernel is the authority for accounts and elevation
+
+* **Choice:** the kernel reads the account file, checks passwords and
+  changes credentials (`SYS_AUTH`: login, su, sudo). `su`, `sudo` and the
+  login screen are ordinary programs that ask it; there are no
+  set-user-ID binaries. The display server stays root (it owns the
+  display and input devices) and starts the session's apps through
+  `/system/bin/runas` (setgid, setuid, `HOME`, `USER`, chdir, exec).
+* **Why:** Aurora has no set-user-ID mechanism, and adding one would put
+  password checking, rate limiting and auditing into user programs that
+  must then be trusted. In the kernel they cannot be bypassed: every
+  attempt is counted and logged no matter which program makes it.
+* **Cost:** a parser and Argon2 calls in the kernel (the parser is
+  fuzzed, D-1.3-12; Argon2 is 1.7's code).
+
+## D-1.3-2: the account file
+
+* **Choice:** `/home/.aurora/accounts`, root 0600 in a root 0700
+  directory, one `name:uid:gid:flags:home:hash` line per account (PHC
+  string or `!`), read on every use (at most 16 KiB, 32 accounts) and
+  replaced atomically (`vfs_write_file`) on change. Uids from 1000, a
+  private group per user (gid = uid), homes `/home/<name>` with mode
+  0700. Root (uid 0, home `/home`, admin) always exists and is locked
+  until it gets a password. The parser refuses bad lines one by one
+  (control characters, field count, non-canonical numbers and base64,
+  bad names and home paths, cost limits, duplicates) and never reads
+  past the buffer.
+* **Why:** `/system` is read-only and rebuilt by upgrades, `/home` is the
+  persistent (and, since 1.7, optionally encrypted) disk. One file keeps
+  updates atomic; reading it each time keeps the kernel free of a cache
+  that could disagree with the disk. Root's home stays `/home`, so root
+  sessions (test builds) behave as before 1.3.
+* **Limit:** without a data disk, accounts live in RAM until restart.
+
+## D-1.3-3: Argon2id t=3, m=32 MiB, p=1, outside the big kernel lock
+
+* **Choice:** 1.7's Argon2id (no second implementation) with the cost of
+  the 1.7 disk key; 16-byte salts from 1.7's key-material pool
+  (`crypt_random`), 32-byte tags; the derivation runs with the big
+  kernel lock released (`bkl_release_all`/`bkl_reacquire`), on page-backed
+  memory shared with 1.7 (`crypt_kdf_mem_alloc`); the account file is
+  read again afterwards; tags compared in constant time; unknown and
+  locked accounts cost one derivation against a hash that never matches.
+* **Why:** 32 MiB is memory-hard enough for an offline attacker and fits
+  the 256 MiB the smallest supported machine has; under QEMU TCG one
+  check takes a few hundred milliseconds. Holding the BKL that long would
+  stall every CPU and trip the lock validator's long-hold report.
+* **Later:** salts from 0.9's `random_bytes()` after the merge (the same
+  replacement as D-1.7-6).
+
+## D-1.3-4: sudo for administrators, su with the target's password, rate limits
+
+* **Choice:** `sudo` elevates with the caller's own password if the
+  account has the `admin` flag; `su USER` takes USER's password (root
+  needs none). Attempts are rate limited per key (the caller's uid; the
+  account name for logins): after a failure, attempts are refused with
+  `EAGAIN` for 1, 2, 4, 8, 16, then 32 s; success resets. Every attempt
+  and every refusal is audited. No lockout.
+* **Why:** the sudo model needs no shared root password; su keeps the
+  traditional path for a system where root has one. A growing back-off
+  makes guessing slow (one guess per 32 s per uid at most) without
+  letting another user lock an administrator out, which a lockout would.
+
+## D-1.3-5: the login screen and sessions
+
+* **Choice:** the display server starts the `login` app as uid 65534 when
+  no session runs (no dock, launches refused) and restarts it if it is
+  closed. It sends name and password to the server (`C_LOGIN`), which
+  calls `SYS_AUTH` login (root only) and starts Welcome as the user. The
+  first-account form appears only while no account can log in, and the
+  server refuses to create an account otherwise. Log Out kills the
+  session user's processes (pids checked against the kernel's process
+  list) and shows the login screen again. Test builds log in as root
+  unless the kernel command line contains `login` (`AURORA_POLICY_AUTOLOGIN`
+  is compiled only into test kernels); such logins are not written to
+  the audit log.
+* **Why:** the existing suites drive a root desktop and must keep doing
+  so without weakening the release build (where the switch does not
+  exist). Not logging the automatic login keeps test disks unchanged by
+  a boot (the upgrade suite compares user files byte for byte).
+
+## D-1.3-6: search permission on every directory of a path
+
+* **Choice:** every path system call (and exec) checks x permission on
+  each existing ancestor directory for non-root callers (`users_walk`,
+  called from `get_path` and the ELF loader).
+* **Why:** before 1.3 only the final node's mode was checked, so a 0700
+  home would not have protected a 0644 file inside it. This is the POSIX
+  rule, and the acceptance test "user A cannot read user B's home"
+  depends on it.
+
+## D-1.3-7: sandboxes are grants checked by path, for every uid
+
+* **Choice:** a sandbox holds up to 8 directories (read and/or write),
+  8 device paths and the flags net, display and ipc. A process applies it
+  to itself (`SYS_SANDBOX`), normally the `sandbox` launcher just before
+  `exec`; fork, spawn and exec inherit it; applying another one only
+  narrows (each access bit, device and flag must be covered; otherwise
+  `EPERM`). Checks compare normalised paths with the grants: read for
+  open/stat/access/chdir/exec, write for writing, chmod, chown and
+  truncate, and "strictly inside a writable grant" for creating,
+  removing and renaming entries. Root is confined like anyone. The
+  harmless devices (null, zero, random, urandom, the controlling tty)
+  are always allowed; descriptors already held keep working.
+* **Why:** paths are what users grant ("this folder"), and Aurora has no
+  symbolic or hard links, so a normalised path inside a grant cannot
+  reach outside it. Checking every uid makes a sandbox meaningful for
+  services that run as root. Treating held descriptors as capabilities
+  lets a launcher hand a program exactly the files it should use.
+* **Limit:** no per-file grants; at most 8 directories; reading the
+  directory above a grant is not possible (a program sees only its
+  grants).
+
+## D-1.3-8: what a sandbox can never do
+
+* **Choice:** inside a sandbox, `SYS_AUTH` and account changes, power,
+  media mount/eject, snapshot changes, quota changes and test operations
+  fail with `EPERM`; `kill` reaches only processes of the same sandbox or
+  of sandboxes created inside it; local sockets need `--display` (the
+  display server only) or `--ipc` (anything else); TCP/UDP sockets, name
+  resolution and ping need `--net`.
+* **Why:** each of these would let a sandboxed program act outside its
+  grants with the user's (or root's) authority.
+
+## D-1.3-9: the audit log is written by the kernel, append-only for everyone
+
+* **Choice:** `/home/.aurora/audit.log` (root 0600), one line per event
+  (`<epoch> seq=<n> <event>`), each opened, written and closed so it is
+  committed before the system call returns; rotated to `audit.log.1` at
+  48 KiB (PFS files are limited to 64 KiB). User space can append only
+  through `SYS_AUDIT` (tagged with uid and pid, 20 per minute per
+  non-root uid); every write-open, truncate, create, remove, rename,
+  chmod, chown and snapshot restore below `/home/.aurora` is refused for
+  every caller, root included. Control characters in event text become
+  `?`. Denials are logged at most 64 times per sandbox.
+* **Why:** the roadmap asks for an append-only log of logins,
+  elevations and denials that persists on /home's disk; making the
+  kernel its only writer gives append-only semantics without a new file
+  attribute in PFS. The caps keep a hostile program from rotating
+  evidence out quickly.
+* **Limit:** root can still destroy it by writing the raw disk or
+  reinstalling; two generations (96 KiB) of history.
+
+## D-1.3-10: system calls 260-263
+
+* **Choice:** four multiplexed calls: `SYS_AUTH` (260), `SYS_ACCOUNT`
+  (261), `SYS_SANDBOX` (262), `SYS_AUDIT` (263), structures in
+  `aurora_abi.h`, wrappers in libc (`aurora_auth`, `aurora_account_*`,
+  `aurora_sandbox_*`, `aurora_audit*`, `aurora_read_password`). Numbers
+  264-279 stay free for 1.3 follow-ups. `docs/syscalls.md` is
+  regenerated.
+
+## D-1.3-11: the C library's user database comes from the kernel
+
+* **Choice:** `getpwnam`, `getpwuid`, `getpwent`, `getgrgid`,
+  `getgrnam` and `getlogin` use the public account list (`SYS_ACCOUNT`
+  list, read once per process for the `getpw*` family); uids without an
+  account fall back to 0.6's fixed table (root, and "user" for 1000).
+* **Why:** `ls -l`, `id` and the shell show real names; the fallback
+  keeps programs that use uid 1000 without an account (permtest, the
+  quota test) working.
+
+## D-1.3-12: how 1.3 is tested
+
+* **Choice:** host suite `users` (parser, PHC and base64, Argon2id
+  verification, sandbox grant logic, audit rotation over the RAM file
+  system, 20,000 mutants each of the account file and hash strings per
+  run under ASan + UBSan); guest suite `tools/users_test.py`: the login
+  screen driven with the PS/2 keyboard and mouse, and three boot-script
+  scenarios (home isolation, sandbox, elevation) whose tools read
+  passwords from standard input (`-S`); the data disk is read on the
+  host with the independent PFS reader of `tools/upgrade_test.py` to show
+  that the audit log and accounts are stored.
+* **Found by the fuzzer:** an embedded NUL in a name field ("r\0ot"
+  read as "r"); lines with control characters are now refused.
+
+## D-1.3-13: ftruncate needs a descriptor open for writing
+
+* **Choice:** `ftruncate` on a descriptor opened read-only fails with
+  `EBADF`, and on the audit log or account file with `EPERM`.
+* **Why:** before 1.3 any descriptor could truncate its file, so a user
+  could truncate another user's readable file, and root a read-only
+  descriptor of the log. Found while protecting the log.

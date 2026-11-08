@@ -102,6 +102,12 @@ pair of files.
 * **System calls** (`kernel/core/syscall.c`): `int $0x80`, numbers and
   structures in `kernel/include/abi/aurora_abi.h`, user pointers copied
   and checked; reference generated into [syscalls.md](syscalls.md).
+* **Users and sandboxes** (1.3, `kernel/core/accounts.c`, `sandbox.c`,
+  `audit.c`, `sys_users.c`): the account file and Argon2id password
+  checks, login/su/sudo with rate limits, search permission on every
+  directory of a path, narrow-only sandboxes inherited by children and
+  checked on every path, device, socket and privileged call, and the
+  kernel-written audit log; see [security.md](security.md).
 * **Files** (`kernel/fs`): one VFS tree with `/system` (the initramfs,
   read only, data used in place), `/home` (PFS on disk, or a RAM
   filesystem), `/tmp` (RAM) and device nodes under `/dev` (display,
@@ -193,7 +199,7 @@ at 1 and 4 CPUs and fails on a panic or a lock-validator report. See
 | Directory | Contents |
 |---|---|
 | `kernel/arch/x86_64/` | entry, GDT/TSS, IDT, interrupt stubs + dispatch, page tables, per-CPU data, SMP start-up, context switch |
-| `kernel/core/` | boot-info validation, logging/test markers, panic, pstore, event queues, scheduler, processes, signals, syscalls, ELF validation, local sockets, ptys, device nodes, power, main |
+| `kernel/core/` | boot-info validation, logging/test markers, panic, pstore, event queues, scheduler, processes, signals, syscalls, ELF validation, local sockets, ptys, device nodes, power, main; 1.3 accounts, sandboxes, audit log |
 | `kernel/memory/` | bitmap physical allocator, virtual layout, heap core + kernel heap, user address spaces, TLB shootdown |
 | `kernel/fs/` | path rules, VFS, ramfs, initramfs parser, PFS, GPT, FAT32 writer, ESP install/upgrade (`espboot.c`) |
 | `kernel/drivers/` | serial, framebuffer, PS/2 + decoders, ACPI, LAPIC/IOAPIC, PIT, HPET, RTC, PCI (MSI/MSI-X), virtio, AHCI, NVMe, block layer, xHCI, USB HID and mass storage, e1000e, HDA, display and input devices |

@@ -101,6 +101,18 @@ Test artefacts (JSON results, serial logs, screenshots) go to
     against Aurora's own Python implementations (no host tool); nothing ran
     on real sticks.
 
+13. 1.3 (branch `roadmap-1.3`, multi-user and sandboxing; STATUS.md
+    "1.3", D-1.3-1..13, docs/security.md): login screen, accounts in
+    `/home/.aurora/accounts` with Argon2id hashes (1.7's code), `su`,
+    `sudo`, `useradd`, `passwd`, `users`, private 0700 homes with search
+    permission checked on every directory, `sandbox` (kernel-enforced,
+    inherited, narrow-only grants), an append-only audit log on /home's
+    disk (`audit`), system calls 260-263, `make users`. Test builds log
+    in as root unless the kernel command line has `login`. Open: salts
+    from 0.9's `random_bytes()` after that merge (same as D-1.7-6); the
+    account file parser as a libFuzzer target for 0.9's
+    `tools/fuzz_build.py`; no screen lock, no user switching, no groups.
+
 ## Toolchain on the dev machine (installed with winget)
 
 LLVM 23.1.5, llvm-mingw 20261020, QEMU 11.1.0, Python 3.12.10, GNU make

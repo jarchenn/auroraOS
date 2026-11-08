@@ -1,7 +1,9 @@
 # Security policy
 
 Aurora OS is an experimental hobby operating system. It has not been
-audited, it runs its desktop session as root, and it has run only in QEMU.
+audited, and it has run only in QEMU. Since 1.3 it has user accounts, a
+login screen, sandboxes and an audit log ([docs/security.md](docs/security.md)
+describes them and their limits).
 Do not use it to protect anything valuable. Security reports are still
 welcome: they are how the system gets better.
 
@@ -42,7 +44,8 @@ build's supply chain (pinned third-party downloads in
 `tools/fetch_deps.py`).
 
 Known and documented limitations are not vulnerabilities by themselves,
-for example: the desktop session runs as uid 0; there is no TLS, so
+for example: root can read every file and is not confined by the audit
+log (see `docs/security.md`, "Limits"); there is no TLS, so
 `fetch` over HTTP is readable and modifiable by the network; Limine's
 loader is not signed for Secure Boot; anyone with physical access can boot
 another system. `STATUS.md` lists the known limitations.
