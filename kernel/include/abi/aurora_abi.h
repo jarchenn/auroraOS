@@ -114,6 +114,22 @@ enum aurora_syscall {
     SYS_PROCLIST = 110,     /* (struct aurora_procs *) */
     SYS_TESTOP = 111,       /* (op, arg, void *out): test builds only (TLB shootdown test) */
     SYS_COUNT = 112,
+
+    /* 1.5: networking expansion (numbers from 240 on). Addresses are struct aurora_sockaddr6 */
+    SYS_SOCKET2 = 240,      /* (family AURORA_AF_*, type AURORA_SOCK_*, flags O_NONBLOCK|O_CLOEXEC) -> fd */
+    SYS_BIND2 = 241,        /* (fd, const struct aurora_sockaddr6 *) */
+    SYS_LISTEN = 242,       /* (fd, backlog): TCP */
+    SYS_ACCEPT2 = 243,      /* (fd, struct aurora_sockaddr6 *peer or 0, flags O_NONBLOCK|O_CLOEXEC) -> fd */
+    SYS_CONNECT2 = 244,     /* (fd, const struct aurora_sockaddr6 *, timeout_ms) -> 0, -EINPROGRESS (non-blocking) */
+    SYS_SENDTO2 = 245,      /* (fd, buf, len, flags AURORA_SOCK_MSG_*, const struct aurora_sockaddr6 * or 0) -> bytes */
+    SYS_RECVFROM2 = 246,    /* (fd, buf, len, flags AURORA_SOCK_MSG_*, struct aurora_sockaddr6 * or 0, timeout_ms) -> bytes */
+    SYS_SOCKNAME = 247,     /* (fd, which 0 local / 1 peer, struct aurora_sockaddr6 *) */
+    SYS_SOCKOPT = 248,      /* (fd, op AURORA_SO_*, int64 value) -> value: get or set an option */
+    SYS_SHUTDOWN = 249,     /* (fd, how 0 read / 1 write / 2 both) */
+    SYS_RESOLVE2 = 250,     /* (name, uint32 qtype 1 A / 28 AAAA, struct aurora_sockaddr6 *out, max, const struct aurora_resolve *) -> count */
+    SYS_NETINFO6 = 251,     /* (struct aurora_netinfo6 *) */
+    SYS_PING6 = 252,        /* (const struct aurora_sockaddr6 *, uint16 seq, timeout_ms) -> round trip ms */
+    SYS_PF = 253,           /* (op AURORA_PF_*, void *arg, uint64 n): packet filter; changes need root */
 };
 
 /* errno values (negated in system call results). Identical to newlib. */
@@ -160,6 +176,17 @@ enum aurora_syscall {
 #define AURORA_ETIMEDOUT 116
 #define AURORA_EHOSTUNREACH 118
 #define AURORA_ENOTSUP 134
+/* 1.5 sockets */
+#define AURORA_EOPNOTSUPP 95
+#define AURORA_EAFNOSUPPORT 106
+#define AURORA_ENOPROTOOPT 109
+#define AURORA_ENETUNREACH 114
+#define AURORA_EINPROGRESS 119
+#define AURORA_EALREADY 120
+#define AURORA_EMSGSIZE 122
+#define AURORA_EADDRNOTAVAIL 125
+#define AURORA_EISCONN 127
+#define AURORA_ENOTCONN 128
 /* A name that does not resolve is reported as ENOENT. */
 
 /* open() flags: newlib's <sys/_default_fcntl.h> values */
@@ -414,6 +441,98 @@ struct aurora_netinfo {
     uint16_t reserved2;
     uint32_t ip, netmask, gateway, dns; /* network byte order */
     uint64_t rx_packets, tx_packets;
+};
+
+/* 1.5: dual-stack sockets. One address structure for both families: for
+ * AURORA_AF_INET the address is the IPv4-mapped IPv6 address
+ * ::ffff:a.b.c.d. A socket opened as AURORA_AF_INET6 talks to both
+ * families (v4-mapped peers) unless AURORA_SO_V6ONLY is set. */
+#define AURORA_AF_INET 2
+#define AURORA_AF_INET6 10
+struct aurora_sockaddr6 {
+    uint16_t family;   /* AURORA_AF_INET or AURORA_AF_INET6 */
+    uint16_t port;     /* host byte order */
+    uint32_t scope_id; /* interface for link-local addresses (1 = the NIC) */
+    uint8_t addr[16];
+};
+#define AURORA_SOCK_MSG_PEEK 0x2
+#define AURORA_SOCK_MSG_DONTWAIT 0x40 /* 1.5 socket calls (the 0.7 local-socket AURORA_MSG_DONTWAIT is a different value) */
+#define AURORA_SOCK_MSG_NOSIGNAL 0x4000
+/* SYS_SOCKOPT ops: AURORA_SO_GET(x) reads, AURORA_SO_SET(x) writes. */
+#define AURORA_SO_GET(x) ((x) & 0xFF)
+#define AURORA_SO_SET(x) (((x) & 0xFF) | 0x100)
+#define AURORA_SO_ERROR 1      /* pending error (-errno or 0), cleared by reading */
+#define AURORA_SO_V6ONLY 2
+#define AURORA_SO_NODELAY 3    /* accepted; segments are sent as soon as the window allows */
+#define AURORA_SO_RCVBUF 4
+#define AURORA_SO_SNDBUF 5
+#define AURORA_SO_REUSEADDR 6
+#define AURORA_SO_KEEPALIVE 7  /* accepted, no keep-alive probes are sent */
+#define AURORA_SO_TYPE 8
+#define AURORA_SO_TCPINFO 9    /* get: the address of a struct aurora_tcpinfo (value = pointer) */
+#define AURORA_SO_NREAD 10     /* bytes ready to read (FIONREAD) */
+
+struct aurora_tcpinfo {
+    uint32_t state, mss, snd_wscale, rcv_wscale;
+    uint32_t sack_ok, cwnd, ssthresh, srtt_ms, rttvar_ms, rto_ms;
+    uint64_t retransmits, fast_retransmits, timeouts, sacked_retransmits, ooo_segments, bytes_acked, bytes_received;
+    uint32_t snd_wnd, rcv_wnd;
+};
+
+struct aurora_resolve {
+    uint64_t timeout_ms;            /* 0: 3000 */
+    struct aurora_sockaddr6 server; /* family 0: the configured server */
+};
+
+struct aurora_netinfo6 {
+    uint8_t ipv6_up;          /* a link-local address passed DAD */
+    uint8_t naddr;
+    uint8_t has_router, ndns;
+    uint32_t mtu;
+    struct {
+        uint8_t addr[16];
+        uint8_t prefix_len, flags; /* flags: 1 link-local, 2 SLAAC (EUI-64), 4 temporary (RFC 8981), 8 tentative */
+        uint16_t reserved;
+        uint32_t valid_s, preferred_s;
+    } addr[6];
+    uint8_t router[16];
+    uint8_t dns[2][16];
+    uint64_t rx6, tx6, ns_sent, na_sent, ra_received, dad_failures;
+    /* fragment reassembly (IPv4 and IPv6) */
+    uint64_t frags, reassembled, frag_overlaps, frag_duplicates, frag_poisoned, frag_too_big, frag_bad, frag_timeouts,
+        frag_evicted;
+    uint64_t tcp_listen_drops, tcp_syn_received;
+};
+
+/* SYS_PF: a stateful packet filter (pf.conf syntax in docs/networking.md). */
+#define AURORA_PF_LOAD 1        /* (const struct aurora_pf_rule *rules, n | AURORA_PF_DEFAULT_BLOCK) */
+#define AURORA_PF_ENABLE 2      /* (0, 1 enable / 0 disable) */
+#define AURORA_PF_STATUS 3      /* (struct aurora_pf_status *) */
+#define AURORA_PF_GET_RULES 4   /* (struct aurora_pf_rule *, cap) -> count */
+#define AURORA_PF_GET_STATES 5  /* (struct aurora_pf_stateinfo *, cap) -> count */
+#define AURORA_PF_FLUSH 6       /* flush the state table */
+#define AURORA_PF_DEFAULT_BLOCK (1ull << 32)
+struct aurora_pf_rule {
+    uint8_t action;      /* 0 pass, 1 block */
+    uint8_t dir;         /* 0 any, 1 in, 2 out */
+    uint8_t af;          /* 0 any, 4, 6 */
+    uint8_t proto;       /* 0 any, else the IP protocol number */
+    uint8_t quick, keep_state, src_len, dst_len; /* prefix lengths in the 128-bit (mapped) space; 0 = any */
+    uint8_t src[16], dst[16];
+    uint16_t sport_lo, sport_hi, dport_lo, dport_hi; /* 0..0 = any */
+};
+struct aurora_pf_status {
+    uint8_t enabled, default_block;
+    uint16_t nrules;
+    uint32_t nstates;
+    uint64_t passed, blocked, state_hits, states_created, implicit_passes, state_table_full;
+};
+struct aurora_pf_stateinfo {
+    uint8_t proto, af, dir, reserved;
+    uint16_t lport, rport;
+    uint8_t laddr[16], raddr[16];
+    uint64_t packets;
+    uint32_t expires_ms, reserved2;
 };
 
 struct aurora_sysinfo {

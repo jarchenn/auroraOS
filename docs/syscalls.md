@@ -19,7 +19,7 @@ Unknown numbers return `-ENOSYS`. Structures use fixed-width types only;
 their layouts are in `kernel/include/abi/aurora_abi.h` and are checked
 against the libc at compile time (`user/libc/src/abi_check.c`).
 
-## Calls (89)
+## Calls (103)
 
 Arguments and results are as written in the ABI header. "libc" lists the
 functions in Aurora's libc layer (`user/libc/src`) that issue the call. A "-"
@@ -59,7 +59,7 @@ takes and return 0 (actions) or the value asked for (getters), or -errno.
 | 26 | `SYS_NANOSLEEP` | (uint64 ns) | 0 or -EINTR |  | `nanosleep` |
 | 27 | `SYS_CLOCK_GETTIME` | (clock, struct aurora_timespec *) | - |  | `clock_gettime` |
 | 28 | `SYS_UMASK` | (mask) | old mask |  | `umask` |
-| 29 | `SYS_GETRANDOM` | (void *buf, uint64 len) | len |  | `getentropy` |
+| 29 | `SYS_GETRANDOM` | (void *buf, uint64 len) | len |  | `getrandom`, `getentropy` |
 | 30 | `SYS_ALARM` | (uint32 seconds) | seconds left on the old alarm |  | `alarm` |
 
 ### Memory
@@ -145,7 +145,26 @@ takes and return 0 (actions) or the value asked for (getters), or -errno.
 | 110 | `SYS_PROCLIST` | (struct aurora_procs *) | - |  | `aurora_proclist` |
 | 111 | `SYS_TESTOP` | (op, arg, void *out) | - | test builds only (TLB shootdown test) | `aurora_testop` |
 
-## Error numbers (43)
+### 1.5: networking expansion (numbers from 240 on). Addresses are struct aurora_sockaddr6
+
+| No. | Call | Arguments | Result | Notes | libc |
+|---:|---|---|---|---|---|
+| 240 | `SYS_SOCKET2` | (family AURORA_AF_*, type AURORA_SOCK_*, flags O_NONBLOCK\|O_CLOEXEC) | fd |  | `socket` |
+| 241 | `SYS_BIND2` | (fd, const struct aurora_sockaddr6 *) | - |  | `bind` |
+| 242 | `SYS_LISTEN` | (fd, backlog) | - | TCP | `listen` |
+| 243 | `SYS_ACCEPT2` | (fd, struct aurora_sockaddr6 *peer or 0, flags O_NONBLOCK\|O_CLOEXEC) | fd |  | `accept4` |
+| 244 | `SYS_CONNECT2` | (fd, const struct aurora_sockaddr6 *, timeout_ms) | 0, -EINPROGRESS (non-blocking) |  | `connect` |
+| 245 | `SYS_SENDTO2` | (fd, buf, len, flags AURORA_SOCK_MSG_*, const struct aurora_sockaddr6 * or 0) | bytes |  | `sendto` |
+| 246 | `SYS_RECVFROM2` | (fd, buf, len, flags AURORA_SOCK_MSG_*, struct aurora_sockaddr6 * or 0, timeout_ms) | bytes |  | `recvfrom` |
+| 247 | `SYS_SOCKNAME` | (fd, which 0 local / 1 peer, struct aurora_sockaddr6 *) | - |  | `sock_domain`, `name_of` |
+| 248 | `SYS_SOCKOPT` | (fd, op AURORA_SO_*, int64 value) | value | get or set an option | `getsockopt`, `setsockopt` |
+| 249 | `SYS_SHUTDOWN` | (fd, how 0 read / 1 write / 2 both) | - |  | `shutdown` |
+| 250 | `SYS_RESOLVE2` | (name, uint32 qtype 1 A / 28 AAAA, struct aurora_sockaddr6 *out, max, const struct aurora_resolve *) | count |  | `aurora_resolve2`, `getaddrinfo` |
+| 251 | `SYS_NETINFO6` | (struct aurora_netinfo6 *) | - |  | `aurora_netinfo6`, `have_global_v6` |
+| 252 | `SYS_PING6` | (const struct aurora_sockaddr6 *, uint16 seq, timeout_ms) | round trip ms |  | `aurora_ping6` |
+| 253 | `SYS_PF` | (op AURORA_PF_*, void *arg, uint64 n) | - | packet filter; changes need root | `aurora_pf` |
+
+## Error numbers (53)
 
 | Name | Value |
 |---|---:|
@@ -192,3 +211,13 @@ takes and return 0 (actions) or the value asked for (getters), or -errno.
 | `ETIMEDOUT` | 116 |
 | `EHOSTUNREACH` | 118 |
 | `ENOTSUP` | 134 |
+| `EOPNOTSUPP` | 95 |
+| `EAFNOSUPPORT` | 106 |
+| `ENOPROTOOPT` | 109 |
+| `ENETUNREACH` | 114 |
+| `EINPROGRESS` | 119 |
+| `EALREADY` | 120 |
+| `EMSGSIZE` | 122 |
+| `EADDRNOTAVAIL` | 125 |
+| `EISCONN` | 127 |
+| `ENOTCONN` | 128 |

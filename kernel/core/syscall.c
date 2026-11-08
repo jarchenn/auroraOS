@@ -27,6 +27,9 @@
 #include "memory/physical.h"
 #include "fs/vfs.h"
 #include "net/net.h"
+#include "net/net_internal.h"
+#include "net/frag.h"
+#include "net/pf.h"
 #include "kalloc.h"
 #include "lib.h"
 
@@ -89,6 +92,16 @@ long errno_from(long e)
     case AE_NOTSUP: return -AURORA_ENOTSUP;
     case AE_BUSY: return -AURORA_EBUSY;
     case AE_NODEV: return -AURORA_ENODEV;
+    case AE_INPROGRESS: return -AURORA_EINPROGRESS;
+    case AE_NOTCONN: return -AURORA_ENOTCONN;
+    case AE_ISCONN: return -AURORA_EISCONN;
+    case AE_AFNOSUPPORT: return -AURORA_EAFNOSUPPORT;
+    case AE_MSGSIZE: return -AURORA_EMSGSIZE;
+    case AE_ADDRNOTAVAIL: return -AURORA_EADDRNOTAVAIL;
+    case AE_OPNOTSUPP: return -AURORA_EOPNOTSUPP;
+    case AE_NOPROTOOPT: return -AURORA_ENOPROTOOPT;
+    case AE_NETUNREACH: return -AURORA_ENETUNREACH;
+    case AE_ALREADY: return -AURORA_EALREADY;
     default: return -AURORA_EIO;
     }
 }
@@ -885,6 +898,319 @@ static long install_new(struct process *p, struct file *f, uint64_t flags)
     return fd;
 }
 
+/* ---- 1.5: dual-stack sockets, listen/accept, the packet filter ------------------ */
+
+static int sa_in(struct process *p, uint64_t u, struct netaddr *a, uint16_t *port)
+{
+    struct aurora_sockaddr6 sa;
+    if (copy_from_user(p, &sa, u, sizeof sa))
+        return AE_FAULT;
+    memcpy(a->b, sa.addr, 16);
+    if (sa.family == AURORA_AF_INET) {
+        if (!netaddr_is_v4(a))
+            return AE_INVAL;
+    } else if (sa.family != AURORA_AF_INET6) {
+        return AE_AFNOSUPPORT;
+    }
+    *port = sa.port;
+    return 0;
+}
+
+static int sa_out(struct process *p, uint64_t u, const struct netaddr *a, uint16_t port)
+{
+    if (!u)
+        return 0;
+    struct aurora_sockaddr6 sa;
+    memset(&sa, 0, sizeof sa);
+    sa.family = netaddr_is_v4(a) ? AURORA_AF_INET : AURORA_AF_INET6;
+    sa.port = port;
+    sa.scope_id = ip6_is_linklocal(a) ? 1 : 0;
+    memcpy(sa.addr, a->b, 16);
+    return copy_to_user(p, u, &sa, sizeof sa) ? AE_FAULT : 0;
+}
+
+static int sock_flags_of(struct process *p, uint64_t fd, uint64_t msgflags)
+{
+    struct file *f = proc_fd_get(p, (int)fd);
+    int fl = 0;
+    if ((f && (f->flags & AURORA_O_NONBLOCK)) || (msgflags & AURORA_SOCK_MSG_DONTWAIT))
+        fl |= SOCKF_NONBLOCK;
+    if (msgflags & AURORA_SOCK_MSG_PEEK)
+        fl |= SOCKF_PEEK;
+    return fl;
+}
+
+static long sys_socket2(struct process *p, uint64_t family, uint64_t type, uint64_t flags)
+{
+    if (flags & ~(uint64_t)(AURORA_O_NONBLOCK | AURORA_O_CLOEXEC))
+        return AE_INVAL;
+    int s = sock_open2((int)family, (uint32_t)type);
+    if (s < 0)
+        return s;
+    struct file *f = file_new(FK_SOCKET, AURORA_O_RDWR);
+    if (!f) {
+        sock_close(s);
+        return AE_NOMEM;
+    }
+    f->handle = s;
+    return install_new(p, f, flags);
+}
+
+static long sys_bind2(struct process *p, uint64_t fd, uint64_t usa)
+{
+    int s = sock_of(p, fd);
+    if (s < 0)
+        return s;
+    struct netaddr a;
+    uint16_t port;
+    int r = sa_in(p, usa, &a, &port);
+    if (r)
+        return r;
+    if (port && port < 1024 && p->uid != 0)
+        return AE_ACCES; /* privileged ports */
+    return sock_bind2(s, &a, port);
+}
+
+static long sys_accept2(struct process *p, uint64_t fd, uint64_t upeer, uint64_t flags)
+{
+    int s = sock_of(p, fd);
+    if (s < 0)
+        return s;
+    if (flags & ~(uint64_t)(AURORA_O_NONBLOCK | AURORA_O_CLOEXEC))
+        return AE_INVAL;
+    struct netaddr a;
+    uint16_t port = 0;
+    int ns = sock_accept(s, &a, &port, sock_flags_of(p, fd, 0));
+    if (ns < 0)
+        return ns;
+    struct file *f = file_new(FK_SOCKET, AURORA_O_RDWR);
+    if (!f) {
+        sock_close(ns);
+        return AE_NOMEM;
+    }
+    f->handle = ns;
+    long nfd = install_new(p, f, flags);
+    if (nfd >= 0 && sa_out(p, upeer, &a, port)) {
+        proc_fd_close(p, (int)nfd);
+        return AE_FAULT;
+    }
+    return nfd;
+}
+
+static long sys_connect2(struct process *p, uint64_t fd, uint64_t usa, uint64_t timeout)
+{
+    int s = sock_of(p, fd);
+    if (s < 0)
+        return s;
+    struct netaddr a;
+    uint16_t port;
+    int r = sa_in(p, usa, &a, &port);
+    if (r)
+        return r;
+    return sock_connect2(s, &a, port, timeout ? timeout : 30000, sock_flags_of(p, fd, 0));
+}
+
+#define NET_IO_MAX 65536u
+
+static long sys_sendto2(struct process *p, uint64_t fd, uint64_t ubuf, uint64_t len, uint64_t flags, uint64_t usa)
+{
+    int s = sock_of(p, fd);
+    if (s < 0)
+        return s;
+    struct netaddr a;
+    uint16_t port = 0;
+    if (usa) {
+        int r = sa_in(p, usa, &a, &port);
+        if (r)
+            return r;
+    }
+    uint64_t n = MIN(len, (uint64_t)NET_IO_MAX);
+    char *tmp = kmalloc(n ? n : 1);
+    if (!tmp)
+        return AE_NOMEM;
+    long r = n ? copy_from_user(p, tmp, ubuf, n) : 0;
+    if (r == 0)
+        r = sock_sendto2(s, tmp, n, usa ? &a : NULL, port, sock_flags_of(p, fd, flags));
+    kfree(tmp);
+    return r;
+}
+
+static long sys_recvfrom2(struct process *p, uint64_t fd, uint64_t ubuf, uint64_t len, uint64_t flags, uint64_t usa,
+                          uint64_t timeout)
+{
+    int s = sock_of(p, fd);
+    if (s < 0)
+        return s;
+    uint64_t n = MIN(len, (uint64_t)NET_IO_MAX);
+    char *tmp = kmalloc(n ? n : 1);
+    if (!tmp)
+        return AE_NOMEM;
+    struct netaddr a;
+    memset(&a, 0, sizeof a);
+    uint16_t port = 0;
+    long r = sock_recvfrom2(s, tmp, n, &a, &port, timeout, sock_flags_of(p, fd, flags));
+    if (r > 0 && copy_to_user(p, ubuf, tmp, (uint64_t)r))
+        r = AE_FAULT;
+    kfree(tmp);
+    if (r >= 0 && usa && sa_out(p, usa, &a, port))
+        r = AE_FAULT;
+    return r;
+}
+
+static long sys_sockname(struct process *p, uint64_t fd, uint64_t which, uint64_t usa)
+{
+    int s = sock_of(p, fd);
+    if (s < 0)
+        return s;
+    struct netaddr a;
+    uint16_t port = 0;
+    int r = sock_name(s, which != 0, &a, &port);
+    if (r)
+        return r;
+    if (sock_family(s) == AURORA_AF_INET6 && netaddr_is_v4(&a) && netaddr_v4(&a) == 0 && which == 0)
+        a = ip6_unspecified;
+    struct aurora_sockaddr6 sa;
+    memset(&sa, 0, sizeof sa);
+    /* A v6 socket reports v4 peers as AF_INET6 v4-mapped addresses. */
+    sa.family = (sock_family(s) == AURORA_AF_INET6) ? AURORA_AF_INET6 : AURORA_AF_INET;
+    sa.port = port;
+    memcpy(sa.addr, a.b, 16);
+    return copy_to_user(p, usa, &sa, sizeof sa) ? AE_FAULT : 0;
+}
+
+static long sys_sockopt(struct process *p, uint64_t fd, uint64_t op, uint64_t value)
+{
+    int s = sock_of(p, fd);
+    if (s < 0)
+        return s;
+    if ((op & 0xFF) == AURORA_SO_TCPINFO) {
+        struct aurora_tcpinfo ti;
+        long r = sock_option(s, (int)op, 0, &ti);
+        if (r)
+            return r;
+        return copy_to_user(p, value, &ti, sizeof ti) ? AE_FAULT : 0;
+    }
+    long r = sock_option(s, (int)op, (int64_t)value, NULL);
+    if ((op & 0xFF) == AURORA_SO_ERROR && !(op & 0x100) && r < 0)
+        return -errno_from(r); /* the pending error as a positive errno value */
+    return r;
+}
+
+static long sys_resolve2(struct process *p, uint64_t uname, uint64_t qtype, uint64_t uout, uint64_t max, uint64_t uopt)
+{
+    char name[256];
+    int r = copy_string_from_user(p, uname, name, sizeof name);
+    if (r < 0)
+        return r;
+    struct aurora_resolve opt;
+    memset(&opt, 0, sizeof opt);
+    if (uopt && copy_from_user(p, &opt, uopt, sizeof opt))
+        return AE_FAULT;
+    struct netaddr srv;
+    uint16_t sport = 0;
+    bool have_srv = false;
+    if (opt.server.family) {
+        memcpy(srv.b, opt.server.addr, 16);
+        sport = opt.server.port;
+        have_srv = true;
+    }
+    struct netaddr out[8];
+    int n = net_resolve2(name, (uint16_t)qtype, have_srv ? &srv : NULL, sport, out, (int)MIN(max, 8ull),
+                         opt.timeout_ms ? MIN(opt.timeout_ms, 60000ull) : 3000);
+    if (n <= 0)
+        return n;
+    for (int i = 0; i < n; i++)
+        if (sa_out(p, uout + (uint64_t)i * sizeof(struct aurora_sockaddr6), &out[i], 0))
+            return AE_FAULT;
+    return n;
+}
+
+static long sys_netinfo6(struct process *p, uint64_t u)
+{
+    struct aurora_netinfo6 ni;
+    net_info6(&ni);
+    const struct reasm_stats *st = &g_reasm.stats;
+    ni.frags = st->fragments;
+    ni.reassembled = st->reassembled;
+    ni.frag_overlaps = st->overlaps;
+    ni.frag_duplicates = st->duplicates;
+    ni.frag_poisoned = st->poisoned_drops;
+    ni.frag_too_big = st->too_big;
+    ni.frag_bad = st->bad_align + st->inconsistent;
+    ni.frag_timeouts = st->timeouts;
+    ni.frag_evicted = st->evicted;
+    ni.tcp_listen_drops = tcp_listen_drops();
+    ni.tcp_syn_received = tcp_syns_received();
+    return copy_to_user(p, u, &ni, sizeof ni) ? AE_FAULT : 0;
+}
+
+static long sys_ping6(struct process *p, uint64_t usa, uint64_t seq, uint64_t timeout)
+{
+    struct netaddr a;
+    uint16_t port;
+    int r = sa_in(p, usa, &a, &port);
+    if (r)
+        return r;
+    uint64_t rtt = 0;
+    r = netaddr_is_v4(&a) ? net_ping(netaddr_v4(&a), (uint16_t)seq, timeout ? MIN(timeout, 30000ull) : 2000, &rtt)
+                          : net_ping6(&a, (uint16_t)seq, timeout ? MIN(timeout, 30000ull) : 2000, &rtt);
+    return r ? r : (long)rtt;
+}
+
+static long sys_pf(struct process *p, uint64_t op, uint64_t arg, uint64_t n)
+{
+    switch (op) {
+    case AURORA_PF_LOAD: {
+        if (p->uid != 0)
+            return AE_PERM;
+        uint64_t count = n & 0xFFFFFFFFull;
+        if (count > PF_MAX_RULES)
+            return AE_INVAL;
+        static struct aurora_pf_rule rules[PF_MAX_RULES];
+        if (count && copy_from_user(p, rules, arg, count * sizeof rules[0]))
+            return AE_FAULT;
+        return net_pf_load(rules, (int)count, (n & AURORA_PF_DEFAULT_BLOCK) != 0);
+    }
+    case AURORA_PF_ENABLE:
+        if (p->uid != 0)
+            return AE_PERM;
+        net_pf_enable(n != 0);
+        return 0;
+    case AURORA_PF_FLUSH:
+        if (p->uid != 0)
+            return AE_PERM;
+        net_pf_flush();
+        return 0;
+    case AURORA_PF_STATUS: {
+        struct aurora_pf_status st;
+        net_pf_status(&st);
+        return copy_to_user(p, arg, &st, sizeof st) ? AE_FAULT : 0;
+    }
+    case AURORA_PF_GET_RULES: {
+        static struct aurora_pf_rule rules[PF_MAX_RULES];
+        int c = net_pf_rules(rules, (int)MIN(n, (uint64_t)PF_MAX_RULES));
+        if (c && copy_to_user(p, arg, rules, (uint64_t)c * sizeof rules[0]))
+            return AE_FAULT;
+        return c;
+    }
+    case AURORA_PF_GET_STATES: {
+        static struct aurora_pf_stateinfo st[PF_MAX_STATES];
+        int c = net_pf_states(st, (int)MIN(n, (uint64_t)PF_MAX_STATES));
+        if (c && copy_to_user(p, arg, st, (uint64_t)c * sizeof st[0]))
+            return AE_FAULT;
+        return c;
+    }
+    default:
+        return AE_INVAL;
+    }
+}
+
+static long sys_shutdown(struct process *p, uint64_t fd, uint64_t how)
+{
+    int s = sock_of(p, fd);
+    return s < 0 ? s : sock_shutdown(s, (int)how);
+}
+
 static long sys_shm_create(struct process *p, uint64_t size, uint64_t flags)
 {
     int err = 0;
@@ -1434,6 +1760,24 @@ void syscall_dispatch(struct interrupt_frame *f)
         r = copy_to_user(p, a, &k, sizeof k);
         break;
     }
+    case SYS_SOCKET2: r = sys_socket2(p, a, b, c); break;
+    case SYS_BIND2: r = sys_bind2(p, a, b); break;
+    case SYS_LISTEN: {
+        int s = sock_of(p, a);
+        r = s < 0 ? s : sock_listen(s, (int)b);
+        break;
+    }
+    case SYS_ACCEPT2: r = sys_accept2(p, a, b, c); break;
+    case SYS_CONNECT2: r = sys_connect2(p, a, b, c); break;
+    case SYS_SENDTO2: r = sys_sendto2(p, a, b, c, d, e); break;
+    case SYS_RECVFROM2: r = sys_recvfrom2(p, a, b, c, d, e, g); break;
+    case SYS_SOCKNAME: r = sys_sockname(p, a, b, c); break;
+    case SYS_SOCKOPT: r = sys_sockopt(p, a, b, c); break;
+    case SYS_SHUTDOWN: r = sys_shutdown(p, a, b); break;
+    case SYS_RESOLVE2: r = sys_resolve2(p, a, b, c, d, e); break;
+    case SYS_NETINFO6: r = sys_netinfo6(p, a); break;
+    case SYS_PING6: r = sys_ping6(p, a, b, c); break;
+    case SYS_PF: r = sys_pf(p, a, b, c); break;
     default: r = AE_NOSYS; break;
     }
     r = errno_from(r);

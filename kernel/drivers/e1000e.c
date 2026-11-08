@@ -40,8 +40,8 @@
 #define RAL0 0x5400
 #define RAH0 0x5404
 
-#define NRX 64
-#define NTX 32
+#define NRX 128
+#define NTX 128
 #define BUFSZ 2048
 
 struct rxd {
@@ -217,7 +217,9 @@ bool e1000e_init(uint8_t mac[6], struct netdev *out)
     wr(TDT, 0);
     wr(TIPG, 0x0060200A);
     wr(TCTL, (1u << 1) | (1u << 3) | (0x0Fu << 4) | (0x3Fu << 12)); /* EN, PSP, CT, COLD */
-    wr(RCTL, (1u << 1) | (1u << 15) | (1u << 26)); /* EN, BAM, SECRC; 2 KiB buffers */
+    /* 1.5: MPE (multicast promiscuous): IPv6 neighbor discovery uses the
+     * all-nodes and solicited-node groups (33:33:...). */
+    wr(RCTL, (1u << 1) | (1u << 4) | (1u << 15) | (1u << 26)); /* EN, MPE, BAM, SECRC; 2 KiB buffers */
     wr(CTRL, (rd(CTRL) | (1u << 6)) & ~(1u << 3)); /* SLU, no LRST */
     /* Interrupts: RX timer, link status change. */
     pci_irq_setup(p, 1, on_irq, NULL, &irq);

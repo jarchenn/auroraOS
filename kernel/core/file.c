@@ -349,11 +349,12 @@ static long sock_read_user(struct process *p, struct file *f, uint64_t ubuf, uin
 {
     /* Receive into a kernel buffer: the socket call may sleep, and the user
      * buffer is only validated once it returns. */
-    uint64_t n = MIN(len, (uint64_t)IO_CHUNK * 4);
+    /* 1.5: up to 64 KiB per call, and O_NONBLOCK is honoured. */
+    uint64_t n = MIN(len, (uint64_t)IO_CHUNK * 16);
     char *tmp = kmalloc(n ? n : 1);
     if (!tmp)
         return AE_NOMEM;
-    long r = sock_recv(f->handle, tmp, n, 0);
+    long r = sock_recv2(f->handle, tmp, n, 0, (f->flags & AURORA_O_NONBLOCK) ? SOCKF_NONBLOCK : 0);
     if (r > 0 && copy_to_user(p, ubuf, tmp, (uint64_t)r))
         r = AE_FAULT;
     kfree(tmp);
@@ -397,13 +398,13 @@ long file_write(struct process *p, struct file *f, uint64_t ubuf, uint64_t len)
     case FK_VFS: return vfs_write_user(p, f, ubuf, len);
     case FK_PIPE_W: return pipe_write(p, f, ubuf, len);
     case FK_SOCKET: {
-        uint64_t n = MIN(len, (uint64_t)IO_CHUNK * 4);
+        uint64_t n = MIN(len, (uint64_t)IO_CHUNK * 16);
         char *tmp = kmalloc(n ? n : 1);
         if (!tmp)
             return AE_NOMEM;
         long r = copy_from_user(p, tmp, ubuf, n);
         if (r == 0)
-            r = sock_send(f->handle, tmp, n);
+            r = sock_send2(f->handle, tmp, n, (f->flags & AURORA_O_NONBLOCK) ? SOCKF_NONBLOCK : 0);
         kfree(tmp);
         return r;
     }

@@ -10,8 +10,8 @@
 #define VIRTIO_NET_F_MAC (1u << 5)
 #define HDR_LEN 10
 #define BUF_SIZE 2048
-#define RX_BUFS 64
-#define TX_BUFS 32
+#define RX_BUFS 128 /* 1.5: was 64 (larger TCP windows) */
+#define TX_BUFS 128 /* 1.5: was 32 */
 
 static struct virtio_dev dev;
 static struct virtq rxq, txq;
