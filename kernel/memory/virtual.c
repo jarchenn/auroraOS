@@ -8,6 +8,12 @@
 #include "core/panic.h"
 #include "core/spinlock.h"
 #include "memory/tlb.h"
+#include "core/sched.h" /* MAX_TASKS */
+
+/* Kernel task stacks: slots in the stack region above the boot stack, each
+ * an unmapped guard page followed by KSTACK_SIZE bytes. */
+#define KSTACK_REGION (VMM_STACK_BASE + 0x100000ull)
+#define KSTACK_SLOT (KSTACK_SIZE + 2 * PAGE_SIZE)
 
 struct vmm_info g_vmm;
 static uint64_t *kernel_pml4;
@@ -172,6 +178,17 @@ void vmm_init(void)
     for (unsigned i = 256; i < 512; i++)
         if (!paging_ensure_pml4_entry(kernel_pml4, i))
             panic("vmm: cannot allocate kernel PDPT %u", i);
+    /* Merge 0.8+0.9 (found by posix fork-1000): the page tables of the
+     * whole task-stack region are created now. Lazily, the first task to
+     * land in a slot beyond the high-water mark took a page-table page
+     * that was never given back, so a fork/exit loop could lose a page
+     * whenever an unreaped dead task pushed the next slot past a 2 MiB
+     * boundary (more 0.8 kernel tasks made that likely). Bounded: about
+     * 4 pages for MAX_TASKS slots. */
+    for (uint64_t va = ALIGN_DOWN(KSTACK_REGION, 0x200000ull);
+         va < KSTACK_REGION + (uint64_t)MAX_TASKS * KSTACK_SLOT; va += 0x200000ull)
+        if (!paging_prepare_4k(kernel_pml4, va))
+            panic("vmm: cannot allocate task-stack page tables");
 
     write_cr3(kernel_pml4_phys);
     g_vmm.table_pages = paging_table_pages;
@@ -212,11 +229,6 @@ bool vmm_map_user(uint64_t *pml4, uint64_t va, phys_addr_t pa, bool writable, bo
 }
 
 uint64_t vmm_user_pte(uint64_t *pml4, uint64_t va) { return paging_get_pte(pml4, va); }
-
-/* Kernel task stacks: slots in the stack region above the boot stack, each
- * an unmapped guard page followed by KSTACK_SIZE bytes. */
-#define KSTACK_REGION (VMM_STACK_BASE + 0x100000ull)
-#define KSTACK_SLOT (KSTACK_SIZE + 2 * PAGE_SIZE)
 
 uint64_t vmm_kstack_alloc(int slot)
 {

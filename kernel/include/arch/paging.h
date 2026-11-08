@@ -15,6 +15,8 @@
 /* Flags for page table operations; NX is dropped automatically if the CPU
  * does not support it (setting it would be a reserved-bit fault). */
 bool paging_map_4k(uint64_t *pml4, uint64_t va, uint64_t pa, uint64_t flags);
+/* Creates the tables down to the page table for va (kernel half), maps nothing. */
+bool paging_prepare_4k(uint64_t *pml4, uint64_t va);
 bool paging_map_2m(uint64_t *pml4, uint64_t va, uint64_t pa, uint64_t flags);
 /* Returns true if a 2 MiB mapping covers va. */
 bool paging_is_2m(uint64_t *pml4, uint64_t va);
