@@ -1,4 +1,4 @@
-# Status — Aurora OS 0.9.0 (+ 2.0a IOMMU, + 2.0d async I/O rings)
+# Status — Aurora OS 0.9.0 (+ 2.0a IOMMU, + 2.0d async I/O rings, + 2.1 Bluetooth)
 
 > **0.9.0** = the 0.8 drivers (real-hardware work, tested on QEMU device
 > models) merged with the 0.9 hardening. The summary of the final merged run
@@ -7,6 +7,91 @@
 > v0.9.0 and is documented in its own section immediately below; it is not
 > yet merged into the integration branch. **2.0d (asynchronous I/O rings)**
 > was built on `roadmap-2.0d` from `roadmap-2.0a`; its section follows.
+> **2.1 (Bluetooth: adapter and input devices)** was built on `roadmap-2.1`
+> from `roadmap-2.0d`; its section comes first.
+
+## 2.1: Bluetooth adapter and input devices
+
+A user-space Bluetooth stack for keyboards and mice (design:
+[docs/bluetooth.md](docs/bluetooth.md); decisions D-2.1-1..10; branch
+`roadmap-2.1` from `roadmap-2.0d`). The kernel gained a generic USB "raw
+interface" node (`/dev/usbraw<N>`) and an input-injection node
+(`/dev/inputinject`); everything Bluetooth runs in `btd` and the portable
+library `user/bt/`. No new system calls. Results are the `test` build in
+QEMU 11.1.0 (TCG) on a shared Windows host, 2026-11-08, against the
+**simulated** adapter `tools/btsim.py` (usbredir). **Nothing has run on
+radio hardware.**
+
+| Sub-milestone / criterion | Status | Evidence |
+|---|---|---|
+| 2.1a HCI-over-USB transport (class E0/01/01: commands on control, events on interrupt IN, ACL on bulk) | implemented+tested (simulator) | `usb_raw.c` + `hci.c`; `make bt` all scenarios; host `bthost` (reassembly, credits, resync); fuzz `bthci` |
+| 2.1a MediaTek MT7921 firmware (RZ608 0e8d:0608), pinned linux-firmware commit + SHA-256, licence in DEPENDENCIES.md | implemented+tested (simulator) | `make bt` `mt7921-firmware`: 533,376 bytes in 2 of the file's 4 sections (the others are empty), every byte checked against the file by the simulator, WMT function on, HCI up (manufacturer 70); host `bthost` `mediatek_firmware_download` (blocks, flags, malformed header, missing file) |
+| 2.1a firmware-free adapter (CSR8510 class) | implemented+tested (simulator) | every session scenario of `make bt` runs on the CSR8510 personality (Bluetooth 4.0, 27-byte LE buffers: every ATT/SMP PDU fragmented) |
+| 2.1a reset, version/features, hung-adapter recovery by USB port reset | implemented+tested (simulator) | `adapter-hang-recovery`: 4 s command timeout, `AURORA_USBRAW_RESET`, bus reset seen by the simulator, re-bind, re-init, devices back |
+| 2.1b command flow control, LE scanning and connection | implemented+tested | simulator records no credit/buffer violation in any scenario; host `bthost` `command_queue_respects_credits`, `advertising_reports` |
+| 2.1b L2CAP fixed channels + LE credit-based channels | implemented+tested | `l2cap-credit-channel` (300-byte SDUs over MPS 64, credits both ways); host `le_credit_based_channel` (segmentation, credit stall/resume, overflow closes), `le_param_update_validation`; fuzz `btl2cap` |
+| 2.1b ATT/GATT client: discovery, reads (incl. Read Blob), writes, notifications | implemented+tested | `le-pair-and-type`, `menubar-battery`; host `btpair` (HOGP against a C GATT server); fuzz `btatt` |
+| 2.1c SMP LE Secure Connections: P-256 ECDH + AES-CMAC (BearSSL), CSPRNG keys | implemented+tested | host `btcrypto`: P-256 sample data sets 1 and 2, f4, f5, f6, g2, ah, c1, s1 (Core spec), RFC 4493, FIPS-197, invalid points/scalars; independent Python implementation (`sim-crypto`) agrees over the air |
+| 2.1c passkey entry and Just Works | implemented+tested | `le-pair-and-type` (SC passkey, 20 rounds), `mouse-legacy-pair` (Just Works); host `btpair` `sc_passkey_pairing_and_hogp`, `sc_just_works` |
+| 2.1c bonds stored with restrictive permissions; removable | implemented+tested (system store) | `bond-permissions` (file root 0600, dir root 0700, uid 1000 cannot read or create); `wrong-passkey` (`bt forget`: line removed, keys overwritten); per-user stores: interface only, waits for 1.3 (D-2.1-5) |
+| 2.1c legacy pairing only if needed (decision) | implemented+tested, D-2.1-6 | `mouse-legacy-pair`; host `legacy_just_works_with_key_distribution` (LTK/EDIV/Rand + IRK, reconnect with them) |
+| 2.1d HID over GATT through the 0.8e report parser to the display server | implemented+tested | `le-pair-and-type` (no PS/2, no USB keyboard: Terminal typing), mouse cursor + wheel; `hid_parse.c` takes report IDs up to 255 (D-2.1-10); host `hid_keyboard_reports`, `hid_mouse_reports`; fuzz `bthid` |
+| 2.1d automatic reconnection | implemented+tested | `disconnect-reconnect`, `reboot-reconnect` (3 bonds from the data disk, all devices back), `kill-btd-recover` |
+| 2.1d keyboard battery in the menu bar | implemented+tested | `menubar-battery` (87 % at connect, 42 % after a notification; screenshot) |
+| 2.1e classic: L2CAP connection-oriented channels, SDP, SSP, HID control + interrupt | implemented+tested (simulator; SSP is the controller's) | `settings-pair-classic` (SDP with continuation states, passkey entry), `classic-reconnect` (device-initiated); host `classic_l2cap_signalling`, `sdp_hid_record`; fuzz `btsdp` |
+| 2.1f Settings > Bluetooth (on/off, nearby devices, pair with passkey display, forget) | implemented+tested (on/off and Forget buttons: not driven by a test; `bt forget` is) | `settings-pair-classic` (Scan, list, Pair, passkey shown in Settings, driven with the Bluetooth keyboard); screenshot `settings-bluetooth.png` |
+| 2.1f `bt` command | implemented+tested | `bt pair NAME`, `bt l2test`, `bt checkperm`, `bt forget`, `bt scan`, `bt status` used by the scenarios |
+| 2.1f menu-bar status item | implemented+tested | `menubar-battery` |
+| Restart safety (service killed mid-session, supervisor restarts it) | implemented+tested | `kill-btd-recover`: SIGKILL; no kernel failure; the kernel released the held Enter key (found by this test, D-2.1-2); init restarted btd; all three devices reconnected |
+| Fuzz targets HCI, L2CAP, ATT, SMP, SDP, HID descriptors | implemented; 3 min each, 0 crashes | `bthci` 1.36M runs, `btl2cap` 1.35M, `btatt` 1.77M, `btsmp` 0.64M, `btsdp` 2.14M, `bthid` 2.13M (libFuzzer, ASan+UBSan); corpora merged and committed; the nightly runs are not set up (no CI runner) |
+
+### 2.1 acceptance tests
+
+| Acceptance test | Result |
+|---|---|
+| MX Keys Mini and M720 pair from Settings (reference machine) | **not run (no hardware access)**; procedure in docs/bluetooth.md |
+| Both reconnect on their own after a reboot (reference machine) | **not run (no hardware access)** |
+| Both work at the login screen | **not run** (no hardware; the 1.3 login screen is not in this base: the input path is the one the display server already uses) |
+| A Bluetooth keyboard types in the Terminal with no USB or PS/2 keyboard | **pass in the simulator** (`le-pair-and-type`, i8042=off); not on hardware |
+| CI: the simulated keyboard pairs, types a test string, disconnects and reconnects | **pass** (`le-pair-and-type`, `disconnect-reconnect`, also after `reboot-reconnect`) |
+| Killing the host-stack service drops the connections without a kernel failure; devices come back after the supervisor restarts it | **pass** (`kill-btd-recover`) |
+| A device with a wrong passkey fails to pair, and the failure is logged | **pass** (`wrong-passkey`; also host `wrong_passkey_is_refused`) |
+| Bond keys are unreadable by other users | **pass** (`bond-permissions`) |
+| HCI, L2CAP, ATT, SMP and SDP fuzz targets run nightly with no new crashes | targets exist and ran 3 minutes each with no crash; **nightly scheduling not set up** |
+
+### 2.1 suite matrix
+
+`roadmap-2.1` at commit 5f301eb (release, test and panic builds), two
+`run_suites.py` invocations side by side on the shared host
+(`AURORA_TCG_TB_MB=256`, separate `AURORA_TEST_RESULTS`), 2026-11-08:
+
+| Suite | -smp 1 | -smp 4 |
+|---|---|---|
+| `make bt` (2.1) | 14/14 | 14/14 |
+| `make aio` | 9/9 | 9/9 |
+| `make smoke` | 5/5 | 5/5 |
+| `make integration` | 23/23 | 23/23 |
+| `make posix` | 10/10 | 10/10 |
+| `make storage` | 5/5 | 5/5 |
+| `make network` | 10/10 | 10/10 |
+| `make desktop` | 10/10 (with the regenerated Settings golden) | 10/10 |
+| `make smp` | 8/8 | 8/8 |
+| `make hardening` | 9/9 | 9/9 |
+| `make hardware` | 12/12 (incl. USB HID without PS/2 and USB mass storage: the xHCI changes) | 12/12 |
+| `make iommu` | 7/7 | 7/7 |
+| `make tls` | 5/5 | 5/5 |
+| crashcheck virtio / nvme | 1000/1000 cuts each | 1000/1000 cuts each |
+| `make test` (host) | 24/24 suites (new: `btcrypto` 41, `bthost` 149, `btpair` 40 checks) | n/a |
+| `make check` | 29/29 | n/a |
+| `make fuzz` (corpus replay) | 16/16 targets ok (6 new Bluetooth targets) | n/a |
+
+No intermittent failure in these runs. Not re-run: the 30-minute `make
+stress`, `make soak`, `make syscall-fuzz`, the IOMMU-on lane for the other
+suites. Development runs of `make bt` before the matrix found and fixed:
+the SDP channel close being taken for a refused pairing, classic bonds
+written with an address type the parser refused (lost after a reboot), a
+key left auto-repeating when btd was killed mid-keystroke (now released by
+the kernel), and known devices not reported to a new discovery.
 
 ## 2.0d: Asynchronous I/O interface (submission/completion rings)
 
