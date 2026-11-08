@@ -484,6 +484,64 @@ on the fork/exit path; it is recorded as intermittent under host load, not
 explained. Media fuzzing on the final code: 100,000 mutants per file
 system (FAT32 94,859 mounted, exFAT 42,792, ext2 94,568), no finding.
 
+## 1.3: multi-user and sandboxing (branch `roadmap-1.3`)
+
+Built on `roadmap-1.7` (its Argon2id is reused). All results are from
+QEMU 11.1 (TCG) and host unit tests. Design: `docs/security.md`;
+decisions: D-1.3-1..13; system calls 260-263.
+
+| Criterion | Status | Evidence |
+|---|---|---|
+| Login screen | implemented+tested (QEMU) | `users login-screen`: booted with `login` (no autologin, as in release): no session and launches refused before a login; first account created with the keyboard; session apps exec'd through `runas` as uid 1000; Log Out from the Aurora menu returns to the login screen; after a power cycle the account logs in again. Release image boots to the same screen (checked by eye, `docs/screenshots` not updated) |
+| User accounts | implemented+tested | `useradd`/`passwd`/`users`/`su` in `users home-isolation` and `elevation`; account file on the disk read on the host: 0600, PHC Argon2id hashes, no password in clear; host `users` (parser, round trip) |
+| Memory-hard password hashing (Argon2) | implemented+tested | Argon2id t=3, m=32 MiB, p=1 (1.7's RFC 9106-tested code); host `users` verifies right/wrong/truncated passwords and the default cost; `$argon2id$v=19$m=32768,t=3,p=1$` in the stored file (`elevation`) |
+| Per-user home directories | implemented+tested | `/home/<name>` 0700 owned by the user (`home-isolation`, checked on the disk image); apps start in `$HOME` (`login-screen`: Terminal in /home/alice) |
+| Controlled elevation to root | implemented+tested | `sudo` (own password, admins only) and `su` (target's password; root locked until `passwd root`): `elevation` and the interactive `sudo id` of `login-screen`; rate limit 1, 2, 4 ... 32 s per uid (`EAGAIN` seen in `elevation` and at the login screen) |
+| Capability-style sandboxing (directories r/rw, devices, network) | implemented+tested | `users sandbox`: `sbtest` 26/26 as alice and 26/26 as root (open/stat/list/create/rename/unlink/mkdir/chdir/exec outside the grant, devices, TCP/UDP sockets, resolve, display, sudo, kill, widen refused; children inherit; narrowing works); `--net` allows sockets; nested widen refused; host `users` grant logic |
+| Audit log of logins, elevations and denied sandbox actions | implemented+tested | `login-screen`, `sandbox`, `elevation`: every event the guest reported stored is in `/home/.aurora/audit.log` read on the host from the data disk; root cannot truncate/rewrite/remove/rename it (EPERM), users cannot read or append except through `SYS_AUDIT`; survives a reboot; rotation host-tested |
+| Acceptance: user A cannot read user B's home | implemented+tested (QEMU) | `home-isolation`: bob cannot read (even a 0666 file), list, write, append, remove or cd in /home/alice; alice cannot read bob's |
+| Acceptance: a sandboxed app cannot open files outside its grant or create sockets without network permission | implemented+tested (QEMU) | `sandbox` (above), as a user and as root |
+| Acceptance: every failed elevation is logged | implemented+tested (QEMU) | `elevation`: 4 failed elevations reported by the tools (bad password, rate limited, not admin, locked root) = 4 `elevate fail` lines, each on the disk; `login-screen`: the interactive failed `sudo` is logged |
+| Fuzzing of the account file parser | implemented+host-tested | host `users`: 20,000 mutants of the account file and 20,000 hash strings per `make test`; a 200,000-mutant run after the fix found nothing; the fuzzer found that an embedded NUL shortened a name ("r\0ot" read as "r"), now refused (D-1.3-12) |
+| Test builds keep driving a root desktop | implemented+tested | autologin as root unless `login` is on the command line (compiled out of release); every existing suite passes (below) |
+
+Not done in 1.3: groups beyond the private group, a screen lock, user
+switching, remote login, per-file sandbox grants, sandbox profiles for
+the dock apps (the `sandbox` launcher is the way to start a confined
+program), salts from 0.9's CSPRNG (after that merge).
+
+### Final run of this branch (2026-11-08, Windows 11 host, QEMU 11.1, code commit 37b8125)
+
+Every suite run one at a time (the host is shared), at `-smp 1` and
+`-smp 4` (`AURORA_TEST_SMP`).
+
+| Suite | -smp 1 | -smp 4 |
+|---|---|---|
+| Host unit tests (`build.py test`, ASan+UBSan) | 21/21 (20 suites + syscall reference; new: users, 188,262 checks) | - |
+| Image checks (`build.py check`) | 27/27 (75 user programs) | - |
+| smoke | 5/5 | 5/5 |
+| interaction | 23/23 | 23/23 |
+| desktop | 10/10 | 10/10 |
+| storage | 5/5 | 5/5 |
+| network | 9/9 | 9/9 |
+| posix | 10/10 (fork-1000: 118760 -> 118760) | 10/10 (118709 -> 118709) |
+| smp | 7/8, then 8/8 on a rerun of the suite (below) | 8/8 |
+| hardware | 12/12 | 12/12 |
+| storage2 (1.7) | 8/8 | 8/8 |
+| **users (1.3)** | **4/4** | **4/4** |
+| upgrade (1.0e) | 3/3 | 3/3 |
+| guide (1.0f) | 2/2 | 2/2 |
+
+smp at -smp 1: in the first run `boot-smp-2` timed out waiting for the
+Terminal to echo `cpus` (the scenario presses Enter for Welcome right
+at `AURORA_DESKTOP_READY` and opens the Terminal; the log of that boot
+was overwritten by a later scenario, so the cause is not confirmed).
+Three standalone runs of `boot-smp-2` and a rerun of the whole suite
+passed (8/8). The same Welcome-versus-Terminal focus race is documented
+in `interaction_test.py`'s reboot scenario; 1.3 adds one system call
+(the login policy) before Welcome starts. Recorded as intermittent.
+The known posix `fork-1000` flake did not occur in this run.
+
 ## Later items
 
 | Item | Status | Evidence |
@@ -517,7 +575,9 @@ system (FAT32 94,859 mounted, exFAT 42,792, ext2 94,568), no finding.
   suite (`main.lua`, heavy and non-portable parts) was not run.
 * Files in `/home` and `/tmp` keep the 64 KiB size limit of 0.3 (programs
   and data in `/system` are not limited).
-* The desktop session runs as root; there is no login and no set-user-ID.
+* Since 1.3 the desktop has a login screen and per-user sessions (test
+  builds log in as root automatically); there is no set-user-ID, no screen
+  lock and one session at a time (`docs/security.md`).
 * Without a data disk, `/home` is in RAM and resets on restart. The apps say
   which mode is active.
 * Two keyboard layouts (US, US-International). QEMU's i8042 buffers 16 bytes, so input injected

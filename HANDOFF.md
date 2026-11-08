@@ -33,6 +33,7 @@ make posix               # 0.6 acceptance (10 scenarios incl. the Lua test suite
 make desktop             # 0.7 acceptance (10 scenarios incl. golden screenshots)
 make hardware            # 0.8 drivers on QEMU models (12 scenarios; not real hardware)
 make storage2            # 1.7 sticks (FAT32/exFAT/ext2 interop, eject, hot-pull), snapshots, quotas, encryption
+make users               # 1.3 login screen, home isolation, sandboxes, elevation, audit log
 AURORA_TEST_NIC=e1000e make network   # any suite on the e1000e NIC model
 python tools/desktop_test.py --update-goldens   # regenerate tests/golden (inspect them!)
 python tools/aurora_cc.py prog.c -o prog   # cross-compile a program
