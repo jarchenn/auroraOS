@@ -369,7 +369,7 @@ def expected_user_files():
     return {
         "user-a.txt": b"user-file-from-version-A\nsecond line\n",
         "docs/binary.dat": BIN,
-        "docs/pwd.bin": (A_DIR / "user" / "pwd").read_bytes(),
+        "docs/pwd.bin": (A_DIR / "stripped" / "pwd").read_bytes(),  # /system/bin holds the stripped copy (D-INT-2)
     }
 
 
