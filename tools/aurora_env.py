@@ -5,14 +5,17 @@ x86-64 (qemu-system-x86_64, `pc` machine). The host may be x86-64 or arm64; on
 arm64 hosts QEMU emulates the guest (TCG). KVM/WHPX acceleration is never
 required.
 """
+import functools
 import os
 import platform
+import re
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-BUILD = ROOT / "build"
+BUILD = Path(os.environ["AURORA_BUILD_DIR"]).resolve() if os.environ.get("AURORA_BUILD_DIR") else ROOT / "build"
 # Where guest suites put logs, screenshots and JSON results. Two runs at
 # different -smp counts can go side by side with AURORA_TEST_RESULTS set
 # (relative to the repository; always absolute, QEMU runs in a temp dir).
@@ -59,17 +62,157 @@ def require(tool, path):
     return path
 
 
+# 1.0d reproducible builds: the build directory must not reach any output.
+# Every compile maps the source root to "." (debug info, __FILE__, macro
+# expansion) and records "." as the compilation directory (D-1.0-2).
+def _path_forms(p: Path):
+    s = str(p)
+    return [s] + ([s.replace("\\", "/")] if "\\" in s else [])
+
+
+def external_build() -> bool:
+    """True when AURORA_BUILD_DIR puts the build directory outside the
+    source tree (1.0e); the ROOT mapping alone then misses its paths."""
+    try:
+        BUILD.relative_to(ROOT)
+        return False
+    except ValueError:
+        return True
+
+
+def repro_flags():
+    # An external build directory is mapped to "./build", the name the
+    # default build directory gets through the ROOT mapping, so a build
+    # with AURORA_BUILD_DIR is byte-identical to one without it. clang
+    # matches prefixes without regard to the separator on Windows and keeps
+    # the remainder as given, so build-directory paths are passed to the
+    # compiler with forward slashes (userland.target_flags, build_gui);
+    # with backslashes the default build would record ".\build\..." and
+    # this mapping "./build\...". The ROOT and BUILD prefixes do not
+    # overlap, so the order of the options does not matter.
+    flags = [f"-ffile-prefix-map={f}=." for f in _path_forms(ROOT)]
+    if external_build():
+        flags += [f"-ffile-prefix-map={f}=./build" for f in _path_forms(BUILD)]
+    # 1.1 (D-1.1-2): clang's own headers (stddef.h & co.) are recorded in
+    # the kernel's debug info; their directory depends on where the
+    # compiler is installed, on the host and on Aurora alike. Last, so it
+    # wins over the ROOT mapping when the compiler lives in the tree.
+    res = resource_dir()
+    if res:
+        flags += [f"-ffile-prefix-map={f}=/clang-resource" for f in _path_forms(Path(res))]
+    return flags + ["-fdebug-compilation-dir=."]
+
+
+@functools.lru_cache(maxsize=None)
+def resource_dir():
+    """clang -print-resource-dir of the compiler in use, or None."""
+    cc = clang()
+    if not cc:
+        return None
+    try:
+        r = subprocess.run([cc, "-print-resource-dir"], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    out = r.stdout.strip()
+    return out if r.returncode == 0 and out else None
+
+
+def portable(text: str) -> str:
+    """`text` with the source root (and an external build directory)
+    replaced, for build stamps and digests that must not depend on where
+    the tree is checked out or built."""
+    if external_build():
+        for f in _path_forms(BUILD):
+            text = text.replace(f, "<ROOT>/build")
+        # ... and the options that exist only because of that directory.
+        text = text.replace("-ffile-prefix-map=<ROOT>/build=./build ", "")
+    for f in _path_forms(ROOT):
+        text = text.replace(f, "<ROOT>")
+    return text
+
+
+def source_date_epoch():
+    """SOURCE_DATE_EPOCH (reproducible-builds.org) as an int, or None."""
+    v = os.environ.get("SOURCE_DATE_EPOCH", "").strip()
+    return int(v) if v.isdigit() else None
+
+
+# 1.0d pinned toolchain (D-1.0-3). Every tool whose output reaches an image:
+# the LLVM release that compiles, links and archives, and the Python and
+# zlib that pack the initramfs (zlib.compress) and the FAT image. Limine and
+# the third-party sources are pinned by digest in tools/fetch_deps.py.
+# `tools/build.py release` refuses to run with other versions.
+LLVM_PIN = "23.1.5"
+# Where tools/toolchain.py host-llvm puts its clang/lld (1.1).
+HOST_LLVM_BIN = ROOT / "build" / "host-llvm" / "bin"
+PYTHON_PIN = "3.12.10"
+ZLIB_PIN = "1.3.1"
+
+
+@functools.lru_cache(maxsize=None)
+def tool_version(path):
+    """First x.y.z in `path --version`, or None."""
+    try:
+        r = subprocess.run([path, "--version"], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    m = re.search(r"(\d+\.\d+\.\d+)", r.stdout + r.stderr)
+    return m.group(1) if m else None
+
+
+def _llvm(name, envvar=None):
+    """An LLVM tool: $envvar if set; otherwise the first copy of the pinned
+    version on PATH or in the standard install folders; otherwise the first
+    copy found (tools/build.py release then refuses it)."""
+    if envvar and os.environ.get(envvar):
+        return _find([name], (), env=envvar)
+    cands = []
+    # 1.1 (D-1.1-2): the host build of the pinned LLVM source
+    # (tools/toolchain.py host-llvm) comes first; AURORA_LLVM_DIR overrides.
+    pref = [Path(os.environ["AURORA_LLVM_DIR"])] if os.environ.get("AURORA_LLVM_DIR") else []
+    pref.append(HOST_LLVM_BIN)
+    for c in [str(d / (name + EXE)) for d in pref] + [shutil.which(name)] + [str(Path(d) / (name + EXE)) for d in _WIN_LLVM]:
+        if c and Path(c).exists() and c not in cands:
+            cands.append(c)
+    for c in cands:
+        if tool_version(c) == LLVM_PIN:
+            return c
+    return cands[0] if cands else None
+
+
 def clang():
-    return _find(["clang"], _WIN_LLVM, env="AURORA_CC")
+    return _llvm("clang", "AURORA_CC")
 
 
 def lld():
-    return _find(["ld.lld"], _WIN_LLVM, env="AURORA_LD")
+    return _llvm("ld.lld", "AURORA_LD")
 
 
 def llvm_tool(name):
     """llvm-ar and friends (user-space archives, 0.6)."""
-    return require(name, _find([name], _WIN_LLVM))
+    return require(name, _llvm(name))
+
+
+def toolchain_id() -> str:
+    """Identity of the compiler, for build stamps: a different compiler
+    rebuilds everything."""
+    cc = clang()
+    return f"{cc} {tool_version(cc) if cc else None}"
+
+
+def toolchain_mismatches():
+    """[(tool, found, pinned)] for every pinned tool that differs."""
+    import zlib
+    out = []
+    for name, path in (("clang", clang()), ("ld.lld", lld()), ("llvm-ar", _llvm("llvm-ar"))):
+        v = tool_version(path) if path else None
+        if v != LLVM_PIN:
+            out.append((name, f"{v} ({path})", LLVM_PIN))
+    if platform.python_version() != PYTHON_PIN:
+        out.append(("python", platform.python_version(), PYTHON_PIN))
+    if zlib.ZLIB_RUNTIME_VERSION != ZLIB_PIN:
+        out.append(("zlib", zlib.ZLIB_RUNTIME_VERSION, ZLIB_PIN))
+    return out
 
 
 def host_cc():

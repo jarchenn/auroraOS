@@ -28,101 +28,64 @@ BUILD = env.BUILD
 SYSROOT = BUILD / "sysroot"
 LIBC_DIR = ROOT / "user" / "libc"
 
-# Conditionals in newlib's Makefile.inc files and their value for Aurora.
-TRUE_CONDS = {
-    "HAVE_STDIO_DIR", "HAVE_POSIX_DIR", "HAVE_SIGNAL_DIR", "HAVE_UNIX_DIR",
-    "HAVE_LONG_DOUBLE", "NEWLIB_RETARGETABLE_LOCKING", "HAVE_LIBC_MACHINE_X86_64",
-}
-
-LIBC_DIRS = ["argz", "stdlib", "ctype", "search", "stdio", "string", "signal", "time",
-             "locale", "reent", "errno", "misc", "unix", "posix", "machine/x86_64"]
-LIBM_DIRS = ["math", "common", "complex"]
-
-# newlib files replaced by Aurora's libc layer (user/libc/src).
-EXCLUDE = {
-    "libc/misc/lock.c",          # retargetable locks: src/locks.c
-    "libc/signal/signal.c",      # signal(): src/signal.c (on sigaction)
-    "libc/signal/raise.c",       # raise(): kill(getpid())
-    "libc/stdlib/system.c",      # system(): posix_spawn of /system/bin/sh
-    "libc/posix/posix_spawn.c",  # native SYS_SPAWN: src/spawn.c
-    "libc/posix/_isatty.c",      # isatty via TCGETS, not "is a character device"
-    "libc/unix/getcwd.c",        # SYS_GETCWD
-    "libc/unix/ttyname.c",
-    "libc/unix/ttyname_r.c",
-    "libc/unix/getpwent.c",      # fixed user table: src/misc.c
-    "libc/unix/getlogin.c",
-    "libc/reent/getreent.c",     # unused with _REENT_THREAD_LOCAL
-    "libc/unix/getut.c",         # no utmp
-    "libc/unix/getpass.c",       # BSD sigblock interface
-}
-
-# Extra compiler flags for single newlib files.
-FILE_FLAGS = {
-    "libc/posix/fnmatch.c": ["-D_GNU_SOURCE"],  # FNM_CASEFOLD / FNM_LEADING_DIR
-}
-
-# Small, deterministic edits to installed newlib headers (anchor, text to
-# insert after it). Each anchor must exist exactly once.
-HEADER_PATCHES = [
-    ("sys/features.h", "#include <_newlib_version.h>\n", """
-/* Aurora (0.6): POSIX options implemented by Aurora's libc layer. */
-#ifdef __aurora__
-#define _POSIX_THREADS 1
-#define _POSIX_TIMEOUTS 1
-#define _POSIX_TIMERS 1
-#define _POSIX_MONOTONIC_CLOCK 200112L
-#define _POSIX_CPUTIME 1
-#define _POSIX_THREAD_CPUTIME 1
-#define _POSIX_SPAWN 1
-#define _POSIX_READER_WRITER_LOCKS 200112L
-#define _POSIX_SPIN_LOCKS 200112L
-#define _POSIX_BARRIERS 200112L
-#define _POSIX_THREAD_SAFE_FUNCTIONS 1
-#define _POSIX_THREAD_ATTR_STACKSIZE 1
-#define _UNIX98_THREAD_MUTEX_ATTRIBUTES 1
-/* POSIX types for read()/write() (newlib's legacy default is int). */
-#define _READ_WRITE_RETURN_TYPE _ssize_t
-#define _READ_WRITE_BUFSIZE_TYPE __size_t
-#endif
-"""),
-    ("sys/stat.h", "int\tmknod (const char *__path, mode_t __mode, dev_t __dev );\n#endif\n", """#ifdef __aurora__
-int lstat (const char *__restrict __path, struct stat *__restrict __buf );
-#endif
-"""),
-    ("setjmp.h", "int\tsetjmp (jmp_buf __jmpb) __returns_twice;\n", """#ifdef __aurora__
-/* BSD names without signal-mask handling (src/setjmp_alias.S). */
-void _longjmp (jmp_buf __jmpb, int __retval) __dead2;
-int _setjmp (jmp_buf __jmpb) __returns_twice;
-#endif
-"""),
-    ("regex.h","#define\t_REGEX_H_\n", "\n#include <sys/types.h> /* off_t (Aurora) */\n"),
-    ("stdio.h", "/* getline - see __getline for now */\n", """#ifdef __aurora__
-ssize_t getdelim (char **, size_t *, int, FILE *);
-ssize_t getline (char **, size_t *, FILE *);
-#endif
-"""),
-    ("sys/signal.h", "#define SA_NOCLDSTOP 1  /* only value supported now for sa_flags */\n", """#ifdef __aurora__
-#define SA_SIGINFO 0x2
-#define SA_ONSTACK 0x4
-#define SA_RESTART 0x10000000
-#define SA_NODEFER 0x40000000
-#define SA_RESETHAND 0x80000000
-#define SA_NOMASK SA_NODEFER
-#define SA_ONESHOT SA_RESETHAND
-#endif
-"""),
-]
+# newlib's configuration for Aurora lives in user/libc/newlib.cfg (1.1: a
+# data file, so tools/native/abt.c builds the same libc on Aurora). It
+# holds the Makefile.inc conditionals that are true, the directories, the
+# files replaced by Aurora's libc layer, per-file flags, and small
+# deterministic edits of installed headers.
+NEWLIB_CFG = LIBC_DIR / "newlib.cfg"
 
 
-# Replacements in installed headers (old text, new text; old must occur
-# exactly once).
-HEADER_REPLACEMENTS = [
-    # newlib's generic sigaddset() & co. macros use bit `sig` (and overflow
-    # an int at signal 31), unlike its own sigset.c functions and Aurora's
-    # kernel, which use bit `sig - 1`: use the functions.
-    ("sys/signal.h", "#if !defined(__CYGWIN__) && !defined(__rtems__)\n/* These depend upon the type of sigset_t",
-     "#if !defined(__CYGWIN__) && !defined(__rtems__) && !defined(__aurora__)\n/* These depend upon the type of sigset_t"),
-]
+def _unquote(s: str):
+    """One "..." string with \\n \\t \\\\ \\" escapes at the start of s; returns (text, rest)."""
+    s = s.lstrip(" \t")
+    if not s.startswith('"'):
+        sys.exit(f"error: {NEWLIB_CFG}: expected a quoted string: {s[:40]}")
+    out, i = [], 1
+    while i < len(s) and s[i] != '"':
+        c = s[i]
+        if c == "\\":
+            i += 1
+            c = {"n": "\n", "t": "\t", "\\": "\\", '"': '"'}.get(s[i])
+            if c is None:
+                sys.exit(f"error: {NEWLIB_CFG}: bad escape")
+        out.append(c)
+        i += 1
+    return "".join(out), s[i + 1:]
+
+
+def read_newlib_cfg(path=NEWLIB_CFG):
+    cfg = {"true": set(), "libc": [], "libm": [], "exclude": set(), "flags": {}, "patch": [], "replace": []}
+    for line in path.read_text(encoding="ascii").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        kw, _, rest = line.partition(" ")
+        if kw in ("true", "exclude"):
+            cfg[kw].update(rest.split())
+        elif kw in ("libc", "libm"):
+            cfg[kw] += rest.split()
+        elif kw == "flags":
+            f, *fl = rest.split()
+            cfg["flags"].setdefault(f, []).extend(fl)
+        elif kw in ("patch", "replace"):
+            f, _, rest = rest.partition(" ")
+            x, rest = _unquote(rest)
+            y, _ = _unquote(rest)
+            cfg[kw].append((f, x, y))
+        else:
+            sys.exit(f"error: {path}: unknown keyword {kw}")
+    return cfg
+
+
+_CFG = read_newlib_cfg()
+TRUE_CONDS = _CFG["true"]
+LIBC_DIRS = _CFG["libc"]
+LIBM_DIRS = _CFG["libm"]
+EXCLUDE = _CFG["exclude"]
+FILE_FLAGS = _CFG["flags"]
+HEADER_PATCHES = _CFG["patch"]
+HEADER_REPLACEMENTS = _CFG["replace"]
 
 
 def target_flags(cc_extra=()):
@@ -130,8 +93,8 @@ def target_flags(cc_extra=()):
     # loaded at a random base by the kernel).
     return ["--target=x86_64-unknown-none-elf", "-D__aurora__", "-fPIE",
             "-fno-stack-protector", "-fno-stack-check", "-ffunction-sections", "-fdata-sections",
-            "-fno-omit-frame-pointer", "-nostdlibinc", "-isystem", str(SYSROOT / "include"),
-            "-O2", "-g"] + list(cc_extra)
+            "-fno-omit-frame-pointer", "-nostdlibinc", "-isystem", (SYSROOT / "include").as_posix(),
+            "-O2", "-g"] + env.repro_flags() + list(cc_extra)
 
 
 NEWLIB_DEFINES = ["-D_COMPILING_NEWLIB", "-D_LIBC", "-DHAVE_NANOSLEEP", "-DHAVE_FCNTL",
@@ -206,7 +169,7 @@ def tree_digest(paths) -> str:
         base = Path(base)
         files = [base] if base.is_file() else sorted(p for p in base.rglob("*") if p.is_file())
         for f in files:
-            h.update(str(f.relative_to(ROOT)).encode())
+            h.update(f.relative_to(ROOT).as_posix().encode())
             h.update(f.read_bytes())
     return h.hexdigest()
 
@@ -216,7 +179,9 @@ def compile_many(cc, jobs, label):
     def one(job):
         src, obj, flags = job
         obj.parent.mkdir(parents=True, exist_ok=True)
-        r = subprocess.run([cc] + flags + ["-c", str(src), "-o", str(obj)], capture_output=True, text=True)
+        # Forward slashes: clang escapes the backslashes of a .S file's name
+        # in its line markers, which -ffile-prefix-map then misses (1.0d).
+        r = subprocess.run([cc] + flags + ["-c", Path(src).as_posix(), "-o", str(obj)], capture_output=True, text=True)
         return src, r
     failed = []
     with ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as ex:
@@ -248,8 +213,8 @@ def build_newlib():
     lib = SYSROOT / "lib"
     stamp = lib / "newlib.stamp"
     digest = hashlib.sha256((tree_digest([LIBC_DIR / "include", ROOT / "kernel/include/abi"]) +
-                             (newlib / ".verified").read_text() + " ".join(target_flags(NEWLIB_DEFINES)) +
-                             repr(sorted(EXCLUDE)) + repr(HEADER_PATCHES) + repr(HEADER_REPLACEMENTS) + repr(FILE_FLAGS) + repr(sorted(TRUE_CONDS)))
+                             (newlib / ".verified").read_text() + env.portable(" ".join(target_flags(NEWLIB_DEFINES))) +
+                             repr(sorted(EXCLUDE)) + repr(HEADER_PATCHES) + repr(HEADER_REPLACEMENTS) + repr(FILE_FLAGS) + repr(sorted(TRUE_CONDS)) + env.toolchain_id())
                             .encode()).hexdigest()
     if stamp.exists() and stamp.read_text() == digest and (lib / "libc.a").exists():
         return
@@ -266,13 +231,13 @@ def build_newlib():
             if rel_s in EXCLUDE:
                 continue
             obj = objdir / (rel_s.replace("/", "_") + ".o")
-            jobs_c.append((src, obj, target_flags(NEWLIB_DEFINES) + ["-I", str(src.parent)] + FILE_FLAGS.get(rel_s, [])))
+            jobs_c.append((src, obj, target_flags(NEWLIB_DEFINES) + ["-I", src.parent.as_posix()] + FILE_FLAGS.get(rel_s, [])))
     for d in LIBM_DIRS:
         for src in makefile_sources(base / "libm" / d):
             rel_s = src.relative_to(base).as_posix()
             obj = objdir / (rel_s.replace("/", "_") + ".o")
             jobs_m.append((src, obj, target_flags(NEWLIB_DEFINES) +
-                           ["-I", str(src.parent), "-I", str(base / "libm" / "common")]))
+                           ["-I", src.parent.as_posix(), "-I", (base / "libm" / "common").as_posix()]))
     print(f"  NEWLIB compiling {len(jobs_c)} libc and {len(jobs_m)} libm sources")
     compile_many(cc, jobs_c + jobs_m, "newlib")
     lib.mkdir(parents=True, exist_ok=True)
@@ -288,16 +253,16 @@ def build_libaurora():
     srcs = sorted((LIBC_DIR / "src").glob("*.c")) + sorted((LIBC_DIR / "src").glob("*.S"))
     srcs = [s for s in srcs if s.name != "crt0.S"] + [ROOT / "kernel" / "lib" / "crc32.c"]
     flags = target_flags(["-std=gnu11", "-Wall", "-Wextra", "-Wno-unused-parameter", "-Werror=implicit-function-declaration",
-                          "-I", str(LIBC_DIR / "src")])
+                          "-I", (LIBC_DIR / "src").as_posix()])
     digest = hashlib.sha256((tree_digest([LIBC_DIR, ROOT / "kernel/lib/crc32.c", ROOT / "kernel/include/abi"]) +
-                             " ".join(flags) + (lib / "newlib.stamp").read_text()).encode()).hexdigest()
+                             env.portable(" ".join(flags)) + (lib / "newlib.stamp").read_text()).encode()).hexdigest()
     stamp = lib / "aurora.stamp"
     if stamp.exists() and stamp.read_text() == digest and (lib / "libaurora.a").exists():
         return
     objdir = BUILD / "libaurora-obj"
     if objdir.exists():
         shutil.rmtree(objdir)
-    jobs = [(s, objdir / (s.name + ".o"), flags + (["-I", str(ROOT / "kernel/include")] if s.name == "crc32.c" else []))
+    jobs = [(s, objdir / (s.name + ".o"), flags + (["-I", (ROOT / "kernel/include").as_posix()] if s.name == "crc32.c" else []))
             for s in srcs]
     jobs.append((LIBC_DIR / "src" / "crt0.S", lib / "crt0.o", flags))
     print(f"  LIBC   Aurora libc layer ({len(jobs)} sources)")
@@ -317,9 +282,9 @@ def build_bearssl():
     inc = br / "inc"
     srcdir = br / "src"
     sources = sorted(p for p in srcdir.rglob("*.c"))
-    flags = target_flags(["-std=gnu99", "-w", "-I", str(inc), "-I", str(srcdir)])
+    flags = target_flags(["-std=gnu99", "-w", "-I", inc.as_posix(), "-I", srcdir.as_posix()])
     stamp = lib / "bearssl.stamp"
-    digest = hashlib.sha256(((br / ".verified").read_text() + " ".join(flags) +
+    digest = hashlib.sha256(((br / ".verified").read_text() + env.portable(" ".join(flags)) +
                              repr([s.name for s in sources]) + (lib / "aurora.stamp").read_text()).encode()).hexdigest()
     if stamp.exists() and stamp.read_text() == digest and (lib / "libbearssl.a").exists():
         return inc
@@ -374,7 +339,7 @@ def build_ports(variant: str) -> dict:
     objdir = BUILD / variant / "ports" / "lua"
     flags = target_flags(["-std=gnu99", "-DLUA_USE_POSIX", "-w"])
     stamp = objdir / "flags.txt"
-    line = " ".join(flags) + (SYSROOT / "lib" / "aurora.stamp").read_text()
+    line = env.portable(" ".join(flags)) + (SYSROOT / "lib" / "aurora.stamp").read_text()
     force = not stamp.exists() or stamp.read_text() != line
     srcs = [f for f in sorted((lua / "src").glob("*.c")) if f.name != "luac.c"]
     jobs = []
@@ -398,34 +363,39 @@ def build_ports(variant: str) -> dict:
     return {"lua": elf}
 
 
-def port_data(with_tests=True) -> dict:
-    """Read-only data shipped in /system: the licenses of the code linked
-    into user programs, and Lua's test suite (0.6)."""
+def lua_test_files():
+    """Lua's test suite files shipped in test images (0.6): (archive path, file)."""
     tests = fetch_deps.source_dir("lua-tests")
-    out = {}
-    newlib = fetch_deps.source_dir("newlib")
-    out["system/licenses/newlib-COPYING.NEWLIB"] = (newlib / "COPYING.NEWLIB").read_bytes()
-    # 0.9g: the CA bundle (updatable by replacing this file) and BearSSL's license.
-    out["system/etc/cacert.pem"] = (fetch_deps.file_dir("cacert") / "cacert.pem").read_bytes()
-    out["system/licenses/bearssl-LICENSE.txt"] = (fetch_deps.source_dir("bearssl") / "LICENSE.txt").read_bytes()
-    lua_h = (fetch_deps.source_dir("lua") / "src" / "lua.h").read_text(errors="replace")
-    notice = lua_h[lua_h.index("* Copyright (C) 1994"):]
-    notice = notice[:notice.index("*/")]
-    out["system/licenses/lua-LICENSE.txt"] = ("Lua 5.4.9 (https://www.lua.org), MIT license:\n\n" + "\n".join(
-        line.lstrip("*").strip() for line in notice.splitlines()) + "\n").encode()
-    # 0.7: TrueType fonts and the rasterizer's licence text.
-    dejavu = fetch_deps.source_dir("dejavu")
-    for font in ("DejaVuSans.ttf", "DejaVuSans-Bold.ttf", "DejaVuSansMono.ttf"):
-        out["system/fonts/" + font] = (dejavu / "ttf" / font).read_bytes()
-    out["system/licenses/dejavu-LICENSE.txt"] = (dejavu / "LICENSE").read_bytes()
-    stb = (fetch_deps.file_dir("stb_truetype") / "stb_truetype.h").read_text(errors="replace")
-    out["system/licenses/stb_truetype-LICENSE.txt"] = (
-        "stb_truetype.h v1.26 (https://github.com/nothings/stb), used under the public-domain\n"
-        "(Unlicense) alternative below:\n\n" + stb[stb.rindex("This software is available under 2 licenses"):]).encode()
-    if with_tests and (tests / ".verified").exists():
-        for f in sorted(tests.rglob("*")):
+    out = []
+    if (tests / ".verified").exists():
+        for f in sorted(tests.rglob("*"), key=lambda p: p.relative_to(tests).as_posix().split("/")):
             if f.is_file() and f.name != ".verified" and f.suffix in (".lua", ".c", ".txt", ".md", ""):
                 rel_p = f.relative_to(tests).as_posix()
                 if all(part.replace(".", "").replace("_", "").replace("-", "").isalnum() for part in rel_p.split("/")):
-                    out["system/share/lua-tests/" + rel_p] = f.read_bytes()
+                    out.append(("system/share/lua-tests/" + rel_p, f))
+    return out
+
+
+def port_files(gen: Path, abt, with_tests=True) -> dict:
+    """Read-only data shipped in /system: the licenses of the code linked
+    into user programs, and Lua's test suite (0.6). Returns {archive path:
+    file}; the two licence extracts are written into `gen` by abt (1.1:
+    the same tool builds them on Aurora)."""
+    out = {}
+    newlib = fetch_deps.source_dir("newlib")
+    out["system/licenses/newlib-COPYING.NEWLIB"] = newlib / "COPYING.NEWLIB"
+    # 0.9g: the CA bundle (updatable by replacing this file) and BearSSL's license.
+    out["system/etc/cacert.pem"] = fetch_deps.file_dir("cacert") / "cacert.pem"
+    out["system/licenses/bearssl-LICENSE.txt"] = fetch_deps.source_dir("bearssl") / "LICENSE.txt"
+    abt("license-lua", fetch_deps.source_dir("lua") / "src" / "lua.h", gen / "lua-LICENSE.txt")
+    out["system/licenses/lua-LICENSE.txt"] = gen / "lua-LICENSE.txt"
+    # 0.7: TrueType fonts and the rasterizer's licence text.
+    dejavu = fetch_deps.source_dir("dejavu")
+    for font in ("DejaVuSans.ttf", "DejaVuSans-Bold.ttf", "DejaVuSansMono.ttf"):
+        out["system/fonts/" + font] = dejavu / "ttf" / font
+    out["system/licenses/dejavu-LICENSE.txt"] = dejavu / "LICENSE"
+    abt("license-stb", fetch_deps.file_dir("stb_truetype") / "stb_truetype.h", gen / "stb_truetype-LICENSE.txt")
+    out["system/licenses/stb_truetype-LICENSE.txt"] = gen / "stb_truetype-LICENSE.txt"
+    if with_tests:
+        out.update(lua_test_files())
     return out

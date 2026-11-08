@@ -134,6 +134,27 @@ SOURCES = {
         "digest": "fa9ca4d13871dd122f61258a80d01751d603b4d3ee14095d65453b4e846e17d7",
         "top": "dejavu-fonts-ttf-2.37",
     },
+    # 1.1: zlib for tools/native/abt.c (the initramfs compressor, on the
+    # host and on Aurora) and Aurora's git client. SHA-256 as published on
+    # https://zlib.net/ for zlib-1.3.1.tar.gz; the same zlib version as the
+    # Python 3.12.10 that packed initramfs images until 1.0 (D-1.0-3).
+    "zlib": {
+        "version": "1.3.1",
+        "url": "https://zlib.net/fossils/zlib-1.3.1.tar.gz",
+        "algo": "sha256",
+        "digest": "9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23",
+        "top": "zlib-1.3.1",
+    },
+    # 1.1: GNU make for builds on Aurora. SHA-256 of the release tarball,
+    # whose GPG signature (make-4.4.1.tar.gz.sig, key B2508A90102F8AE3B12A0090DEACCAAEDB78137A,
+    # Paul D. Smith) was checked with gpgv against gnu-keyring.gpg on 2026-11-08.
+    "make": {
+        "version": "4.4.1",
+        "url": "https://ftp.gnu.org/gnu/make/make-4.4.1.tar.gz",
+        "algo": "sha256",
+        "digest": "dd16fb1d67bfab79a72f5e8390735c49e3e8e70b4945a15ab1f81ddb78658fb3",
+        "top": "make-4.4.1",
+    },
     # 0.8c: UEFI firmware for the QEMU suites (not shipped in the image).
     # rust-osdev/ovmf-prebuilt builds the tagged edk2 stable release; the
     # SHA-256 is the digest GitHub publishes for the release asset (checked

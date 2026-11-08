@@ -20,16 +20,12 @@ import subprocess
 import sys
 import tempfile
 import zipfile
-import zlib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import aurora_env as env  # noqa: E402
 import fetch_deps  # noqa: E402
-import mkfat  # noqa: E402
-import make_initramfs  # noqa: E402
 import userland  # noqa: E402
-import sounds  # noqa: E402
 
 ROOT = env.ROOT
 BUILD = env.BUILD
@@ -137,6 +133,12 @@ def rel(p: Path) -> str:
     try:
         return str(p.relative_to(ROOT))
     except ValueError:
+        pass
+    # An external AURORA_BUILD_DIR (1.0e) is named as the default build/
+    # would be, so object names (and the build log) do not depend on it.
+    try:
+        return str(Path("build") / p.relative_to(BUILD))
+    except ValueError:
         return str(p)
 
 
@@ -162,6 +164,10 @@ def needs_rebuild(obj: Path, dep: Path, src: Path, extra=()) -> bool:
 
 
 def git_id() -> str:
+    # 1.0d: an explicit build ID (tools/repro_test.py, release builds from
+    # an exported tree) wins over asking git.
+    if os.environ.get("AURORA_BUILD_ID"):
+        return os.environ["AURORA_BUILD_ID"]
     try:
         out = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT,
                              capture_output=True, text=True, timeout=10)
@@ -172,13 +178,45 @@ def git_id() -> str:
     return "local"
 
 
+# 1.1 (D-1.1-1): every build step that is not a compiler, linker or
+# archiver run goes through tools/native/abt.c, which is also what builds
+# the image on Aurora itself (tools/selfhost/build.mk).
+ZLIB_SOURCES = ["adler32.c", "crc32.c", "deflate.c", "trees.c", "zutil.c", "compress.c"]
+
+
+def abt_tool() -> Path:
+    """The Aurora build tool, compiled with the host C compiler."""
+    tool = BUILD / "host-tools" / ("abt" + env.EXE)
+    zdir = fetch_deps.source_dir("zlib")
+    if not (zdir / ".verified").exists():
+        sys.exit("error: zlib sources missing; run `make deps` (tools/fetch_deps.py)")
+    srcs = [ROOT / "tools/native/abt.c"] + [zdir / s for s in ZLIB_SOURCES]
+    if tool.exists() and all(s.stat().st_mtime <= tool.stat().st_mtime for s in srcs):
+        return tool
+    cc = env.require("host-cc", env.host_cc())
+    tool.parent.mkdir(parents=True, exist_ok=True)
+    print(f"  HOSTCC {rel(tool)}")
+    run([cc, "-O2", "-std=c11", "-I", str(zdir)] + [str(s) for s in srcs] + ["-o", str(tool)])
+    return tool
+
+
+def abt(*args):
+    run([str(abt_tool())] + [str(a) for a in args])
+
+
+def source_key(root: Path):
+    """Sort key for source files: path components compared as strings, the
+    same on every host (D-1.1-4; abt ls uses the same order)."""
+    return lambda p: p.relative_to(root).as_posix().split("/")
+
+
 def generate(gen: Path) -> Path:
     gen.mkdir(parents=True, exist_ok=True)
     out = gen / "assets.c"
     srcs = [ROOT / "assets/fonts/spleen-8x16.bdf", ROOT / "assets/fonts/spleen-12x24.bdf",
-            ROOT / "tools/gen_assets.py"]
+            ROOT / "tools/native/abt.c"]
     if not out.exists() or any(s.stat().st_mtime > out.stat().st_mtime for s in srcs):
-        run([sys.executable, str(ROOT / "tools/gen_assets.py"), str(srcs[0]), str(srcs[1]), str(out)])
+        abt("assets", srcs[0], srcs[1], out)
     return out
 
 
@@ -191,12 +229,14 @@ def build_kernel(variant: str) -> Path:
     asset_c = generate(gen)
     defines = [f'-DAURORA_VERSION="{VERSION}"', f'-DAURORA_BUILD_ID="{git_id()}"',
                f'-DAURORA_VARIANT="{variant}"'] + VARIANTS[variant]
-    incs = ["-I" + str(ROOT / "kernel/include"), "-I" + str(ROOT / "kernel"), "-I" + str(gen)]
-    sources = sorted((ROOT / "kernel").rglob("*.c")) + sorted((ROOT / "kernel").rglob("*.S"))
-    sources = [s for s in sources if "host" not in s.parts] + [asset_c]
+    incs = ["-I" + (ROOT / "kernel/include").as_posix(), "-I" + (ROOT / "kernel").as_posix(), "-I" + gen.as_posix()]
+    key = source_key(ROOT / "kernel")
+    sources = sorted((ROOT / "kernel").rglob("*.c"), key=key) + sorted((ROOT / "kernel").rglob("*.S"), key=key)
+    sources = [s for s in sources if "host" not in s.relative_to(ROOT).parts] + [asset_c]
     objs = []
     stamp = vdir / "flags.txt"
-    flagline = " ".join(KERNEL_CFLAGS + defines + UBSAN_FLAGS + KCOV_FLAGS + sorted(NO_INSTRUMENT) + sorted(KCOV_FILES))
+    flagline = env.portable(" ".join(KERNEL_CFLAGS + env.repro_flags() + defines + UBSAN_FLAGS + KCOV_FLAGS +
+                                   sorted(NO_INSTRUMENT) + sorted(KCOV_FILES))) + " " + env.toolchain_id()
     flags_changed = not stamp.exists() or stamp.read_text() != flagline
     vdir.mkdir(parents=True, exist_ok=True)
     if flags_changed:
@@ -210,8 +250,8 @@ def build_kernel(variant: str) -> Path:
             continue
         obj.parent.mkdir(parents=True, exist_ok=True)
         print(f"  CC  {rel(src)}")
-        run([cc] + KERNEL_CFLAGS + instrument_flags(variant, src) + defines + incs +
-            ["-MMD", "-MF", str(dep), "-c", str(src), "-o", str(obj)])
+        run([cc] + KERNEL_CFLAGS + instrument_flags(variant, src) + env.repro_flags() + defines + incs +
+            ["-MMD", "-MF", str(dep), "-c", src.as_posix(), "-o", str(obj)])
     elf = vdir / "kernel.elf"
     script = ROOT / "kernel/linker.ld"
     if (not elf.exists() or any(o.stat().st_mtime > elf.stat().st_mtime for o in objs)
@@ -229,7 +269,7 @@ def compile_obj(cc, flags, src: Path, objdir: Path, force: bool) -> Path:
     if force or needs_rebuild(obj, dep, src):
         obj.parent.mkdir(parents=True, exist_ok=True)
         print(f"  UCC {rel(src)}")
-        run([cc] + flags + ["-MMD", "-MF", str(dep), "-c", str(src), "-o", str(obj)])
+        run([cc] + flags + ["-MMD", "-MF", str(dep), "-c", src.as_posix(), "-o", str(obj)])
     return obj
 
 
@@ -245,14 +285,14 @@ def build_user(variant: str) -> dict:
         uextra.append("-DAURORA_FUZZ=1")  # 0.9d: init runs sysfuzz instead of the desktop
     flags = userland.target_flags(userland.USER_PROGRAM_FLAGS + uextra)
     stamp = udir / "flags.txt"
-    flagline = " ".join(flags) + (userland.SYSROOT / "lib" / "aurora.stamp").read_text()
+    flagline = env.portable(" ".join(flags)) + (userland.SYSROOT / "lib" / "aurora.stamp").read_text()
     force = not stamp.exists() or stamp.read_text() != flagline
     udir.mkdir(parents=True, exist_ok=True)
     stamp.write_text(flagline)
     script = ROOT / "user/linker.ld"
     libs = [userland.SYSROOT / "lib" / n for n in ("crt0.o", "libaurora.a", "libc.a", "libm.a")]
     out = {}
-    kflags = flags + ["-DAURORA_HOST=1", "-I", str(ROOT / "kernel/include"), "-I", str(ROOT / "kernel")]
+    kflags = flags + ["-DAURORA_HOST=1", "-I", (ROOT / "kernel/include").as_posix(), "-I", (ROOT / "kernel").as_posix()]
     for src in sorted((ROOT / "user/bin").glob("*.c")):
         shared = USER_SHARED.get(src.stem)
         obj = compile_obj(cc, kflags if shared else flags, src, objdir, force)
@@ -291,12 +331,12 @@ def build_gui(variant: str, cc, base_flags, udir: Path, force: bool) -> dict:
     gen = BUILD / variant / "gen"
     asset_c = generate(gen)
     stb = fetch_deps.file_dir("stb_truetype")
-    flags = base_flags + ["-DAURORA_HOST=1", "-DAURORA_GUI=1", "-I", str(ROOT / "user/gui/include"),
-                          "-I", str(ROOT / "kernel/include"), "-I", str(gen), "-I", str(stb)]
+    flags = base_flags + ["-DAURORA_HOST=1", "-DAURORA_GUI=1", "-I", (ROOT / "user/gui/include").as_posix(),
+                          "-I", (ROOT / "kernel/include").as_posix(), "-I", gen.as_posix(), "-I", Path(stb).as_posix()]
     if variant == "test":
         flags.append("-DAURORA_TEST=1")
     stamp = gdir / "flags.txt"
-    line = " ".join(flags)
+    line = env.portable(" ".join(flags))
     force = force or not stamp.exists() or stamp.read_text() != line
     gdir.mkdir(parents=True, exist_ok=True)
     stamp.write_text(line)
@@ -324,20 +364,25 @@ def build_gui(variant: str, cc, base_flags, udir: Path, force: bool) -> dict:
 
 def build_initramfs(variant: str, programs: dict) -> Path:
     out = BUILD / variant / "initramfs.img"
-    extra = {f"system/bin/{name}": path.read_bytes() for name, path in programs.items()}
-    extra.update(userland.port_data(with_tests=(variant == "test")))
-    extra["system/share/sounds/test.wav"] = sounds.test_wav()  # 0.8h
+    gen = BUILD / variant / "gen"
+    gen.mkdir(parents=True, exist_ok=True)
+    extra = {f"system/bin/{name}": path for name, path in programs.items()}
+    extra.update(userland.port_files(gen, abt, with_tests=(variant == "test")))
+    wav = gen / "test.wav"
+    abt("wav", wav)
+    extra["system/share/sounds/test.wav"] = wav  # 0.8h
     # 0.8f: the installer copies Limine's UEFI loader onto the new ESP.
     fetch_deps.fetch_limine()
-    extra["system/boot/BOOTX64.EFI"] = (fetch_deps.LIMINE_DIR / "BOOTX64.EFI").read_bytes()
-    extra["system/licenses/limine-LICENSE.txt"] = (fetch_deps.LIMINE_DIR / "LICENSE").read_bytes()
-    raw = make_initramfs.pack(ROOT / "initramfs", extra)
+    extra["system/boot/BOOTX64.EFI"] = fetch_deps.LIMINE_DIR / "BOOTX64.EFI"
+    extra["system/licenses/limine-LICENSE.txt"] = fetch_deps.LIMINE_DIR / "LICENSE"
     # 0.7: compressed ("AZIP", 64-bit size, zlib stream), inflated by the
-    # kernel at boot (kernel/lib/inflate.c).
-    data = b"AZIP" + struct.pack("<Q", len(raw)) + zlib.compress(raw, 9)
-    if not out.exists() or out.read_bytes() != data:
+    # kernel at boot (kernel/lib/inflate.c). Packed by abt since 1.1.
+    lst = BUILD / variant / "initramfs.list"
+    lst.write_text("".join(f"{d}={Path(s).as_posix()}\n" for d, s in sorted(extra.items())))
+    before = out.read_bytes() if out.exists() else None
+    abt("initramfs", out, ROOT / "initramfs", lst)
+    if out.read_bytes() != before:
         print(f"  FS  {rel(out)}")
-        out.write_bytes(data)
     return out
 
 
@@ -359,17 +404,18 @@ def limine_tool() -> Path:
 def build_image(variant: str, elf: Path, initrd: Path) -> Path:
     fetch_deps.fetch_limine()
     lim = fetch_deps.LIMINE_DIR
-    conf = (ROOT / "boot/limine.conf").read_bytes()
     files = {
-        "EFI/BOOT/BOOTX64.EFI": (lim / "BOOTX64.EFI").read_bytes(),
-        "boot/limine/limine-bios.sys": (lim / "limine-bios.sys").read_bytes(),
-        "boot/limine/limine.conf": conf,
-        "boot/aurora/kernel.elf": elf.read_bytes(),
-        "boot/aurora/initramfs.img": initrd.read_bytes(),
+        "EFI/BOOT/BOOTX64.EFI": lim / "BOOTX64.EFI",
+        "boot/limine/limine-bios.sys": lim / "limine-bios.sys",
+        "boot/limine/limine.conf": ROOT / "boot/limine.conf",
+        "boot/aurora/kernel.elf": elf,
+        "boot/aurora/initramfs.img": initrd,
     }
     img = BUILD / variant / "aurora.img"
     print(f"  IMG {rel(img)}")
-    mkfat.build_image(files, img)
+    lst = BUILD / variant / "image.list"
+    lst.write_text("".join(f"{d}={Path(s).as_posix()}\n" for d, s in files.items()))
+    abt("mkfat", img, lst)
     tool = limine_tool()
     if tool:
         r = subprocess.run([str(tool), "bios-install", str(img)], capture_output=True, text=True)
@@ -577,9 +623,18 @@ def cmd_check(args):
 
 
 def cmd_clean(args):
+    # 1.1: the toolchains (tools/toolchain.py: host-llvm, aurora-llvm) take
+    # an hour to rebuild and are kept; `rm -rf build` removes them too.
+    keep = {"host-llvm", "toolchain"}
     if BUILD.exists():
-        shutil.rmtree(BUILD)
-    print("removed build/")
+        for p in BUILD.iterdir():
+            if p.name in keep:
+                continue
+            if p.is_dir():
+                shutil.rmtree(p)
+            else:
+                p.unlink()
+    print("removed build/ (kept the toolchains: " + ", ".join(sorted(keep)) + ")")
 
 
 def cmd_dist(args):
