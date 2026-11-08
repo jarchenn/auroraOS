@@ -124,6 +124,7 @@ HOST_TEST_SOURCES = [
     "kernel/drivers/dmar.c",        # 2.0a
     "kernel/drivers/iova.c",        # 2.0a
     "kernel/drivers/iopt.c",        # 2.0a
+    "kernel/core/aio_ring.c",       # 2.0d
 ]
 
 
@@ -416,7 +417,8 @@ def cmd_test(args):
     flags = ["-std=c11", "-O1", "-g", "-Wall", "-Wextra", "-Wno-unused-parameter", "-DAURORA_HOST=1",
              '-DAURORA_VERSION="host"', '-DAURORA_BUILD_ID="host"', '-DAURORA_VARIANT="host"',
              "-I" + str(ROOT / "kernel/include"), "-I" + str(ROOT / "kernel"), "-I" + str(ROOT / "tests/host"),
-             "-I" + str(ROOT / "user/gui/include")]
+             "-I" + str(ROOT / "user/gui/include"),
+             "-I" + str(ROOT / "kernel/include/abi")]  # 2.0d: <aurora_abi.h> for user/libc/include/aurora_aio.h
     san = ["-fsanitize=address,undefined", "-fno-sanitize-recover=undefined", "-fno-omit-frame-pointer"]
     probe = out / "probe.c"
     probe.write_text("int main(void){return 0;}\n")
@@ -426,7 +428,7 @@ def cmd_test(args):
     failed = 0
     for t in tests:
         exe = out / (t.stem + env.EXE)
-        cmd = [cc] + flags + (san if use_san else []) + [str(t), str(ROOT / "tests/host/harness.c")] + common + ["-o", str(exe)]
+        cmd = [cc] + flags + (san if use_san else []) + [str(t), str(ROOT / "tests/host/harness.c")] + common + ["-pthread", "-o", str(exe)]  # -pthread: 2.0d two-thread ring test
         r = subprocess.run(cmd)
         if r.returncode != 0:
             print(f"FAIL (compile) {t.stem}")

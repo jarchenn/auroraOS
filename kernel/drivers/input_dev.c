@@ -154,7 +154,7 @@ long input_dev_read(struct process *p, struct file *f, uint64_t ubuf, uint64_t l
             int r = copy_to_user(p, ubuf, ev, n * sizeof ev[0]);
             return r ? r : (long)(n * sizeof ev[0]);
         }
-        if (f->flags & AURORA_O_NONBLOCK)
+        if (file_nonblock(f))
             return AE_AGAIN;
         if (task_interrupted(sched_current()))
             return AE_INTR;

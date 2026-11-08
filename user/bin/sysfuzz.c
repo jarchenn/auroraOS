@@ -18,8 +18,14 @@
  * worker prints the stack hash of the coverage that produced it
  * (@@FUZZ_FINDING), and the harness deduplicates findings by that hash.
  *
- * Markers: @@FUZZ_PROGRESS every second (iterations, corpus size, coverage),
- * @@FUZZ_FINDING on a new UBSan report.
+ * 2.0d: the asynchronous I/O ring calls (320-329) are in the pool, and every
+ * worker owns a ring that it drives with garbage: random (half plausible)
+ * SQEs naming its live descriptors, sq_tail/cq_head (and the kernel-owned
+ * header fields) overwritten with random values, and SYS_AIO_ENTER with
+ * random counts and short timeouts, all under coverage feedback.
+ *
+ * Markers: @@FUZZ_PROGRESS every second (iterations, corpus size, coverage,
+ * ring rounds), @@FUZZ_FINDING on a new UBSan report.
  *
  * Usage: sysfuzz [--threads N] [--seconds S] [--seed H]
  */
@@ -37,6 +43,7 @@
 #include <aurora_abi.h>
 #include <aurora.h>
 #include <aurora09.h>
+#include <aurora_aio.h>
 
 /* sysfuzz runs with stdout on the serial console (init execs it directly in
  * the fuzz build), so its markers go out through printf, which is reliable
@@ -75,7 +82,7 @@ static uint8_t covmap[COVMAP / 8];
 static pthread_mutex_t cov_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static uint64_t last_ubsan;
-static uint64_t total_iters, total_new, findings;
+static uint64_t total_iters, total_new, findings, total_ring;
 static pthread_mutex_t stat_lock = PTHREAD_MUTEX_INITIALIZER;
 
 /* System calls that would end or wedge a worker, or reset the machine. */
@@ -114,6 +121,9 @@ struct worker {
     /* corpus of argument tuples that reached new coverage */
     struct { long nr; long a[ARGS]; } corpus[CORPUS];
     int ncorp;
+    struct aring ring; /* 2.0d */
+    int have_ring;
+    uint64_t ring_rounds;
     /* published for the stall detector in main */
     volatile long cur_nr;
     volatile long cur_a[ARGS];
@@ -184,8 +194,73 @@ static void sanitize_block(long nr, long a[ARGS])
         if (a[1] == AURORA_F_SETFL)
             a[2] |= AURORA_O_NONBLOCK; /* never make a descriptor blocking again */
         break;
+    case SYS_AIO_ENTER: a[4] = a[4] & 0x1FFFFF; break; /* wait at most ~2 ms, never forever */
     default: break;
     }
+}
+
+static long do_syscall(long nr, long a, long b, long c, long d, long e, long f);
+
+/* 2.0d: one round of ring garbage on the worker's own ring. */
+static void ring_round(struct worker *w, uint64_t *cov, long *ncov)
+{
+    *ncov = 0;
+    if (!w->have_ring) {
+        if (aring_queue_init(16, &w->ring, 0) != 0)
+            return;
+        w->have_ring = 1;
+    }
+    struct aring *r = &w->ring;
+    unsigned k = (unsigned)(xr(&w->seed) % 9);
+    for (unsigned i = 0; i < k; i++) {
+        struct aurora_aio_sqe *s = aring_get_sqe(r);
+        if (!s)
+            break;
+        uint64_t *q = (uint64_t *)s;
+        for (int j = 0; j < 8; j++)
+            q[j] = (uint64_t)rand_arg(w);
+        if (xr(&w->seed) & 1) { /* plausible: past the generic checks */
+            s->opcode = (uint8_t)(xr(&w->seed) % (AURORA_AIO_OP_COUNT + 1));
+            s->flags = (uint8_t)(xr(&w->seed) & 1);
+            s->reserved0 = 0;
+            s->reserved[0] = s->reserved[1] = s->reserved[2] = 0;
+            s->fd = (int32_t)(w->nfds ? w->fds[xr(&w->seed) % (uint64_t)w->nfds] : 3);
+            s->len = (uint32_t)(xr(&w->seed) % SCRATCH);
+            s->off = (xr(&w->seed) & 1) ? AURORA_AIO_OFF_CURRENT : s->off % 70000;
+            s->op_flags &= (xr(&w->seed) & 1) ? 0xffffu : 0u;
+        }
+        if (s->opcode == AURORA_AIO_OP_CONNECT)
+            s->off = 1 + (s->off & 3); /* connect timeout: a few ms */
+    }
+    uint64_t c = xr(&w->seed) % 32;
+    __atomic_store_n(&r->hdr->sq_tail, c == 0 ? (uint32_t)xr(&w->seed) : r->sqe_tail, __ATOMIC_RELEASE);
+    if (c == 1)
+        __atomic_store_n(&r->hdr->cq_head, (uint32_t)xr(&w->seed), __ATOMIC_RELEASE);
+    if (c == 2) {
+        r->hdr->sq_head = (uint32_t)xr(&w->seed);
+        r->hdr->cq_tail = (uint32_t)xr(&w->seed);
+        r->hdr->sq_mask = (uint32_t)xr(&w->seed);
+    }
+    aurora_kcov(AURORA_KCOV_ENABLE, COV_CAP, NULL);
+    long e = do_syscall(SYS_AIO_ENTER, r->fd, (long)(xr(&w->seed) % 24), (long)(xr(&w->seed) % 3),
+                        (xr(&w->seed) % 8) == 0 ? (long)xr(&w->seed) : 0, (long)(xr(&w->seed) % 2000000), 0);
+    *ncov = aurora_kcov(AURORA_KCOV_READ, COV_CAP, cov);
+    aurora_kcov(AURORA_KCOV_DISABLE, 0, NULL);
+    w->ring_rounds++;
+    /* The kernel trusts none of our indexes; resynchronize with its own, or
+     * start over when we scribbled on them (or the fd was closed by a
+     * random close()). */
+    if (e == -AURORA_EBADF || c == 2 || (xr(&w->seed) % 64) == 0) {
+        if (e != -AURORA_EBADF)
+            close(r->fd);
+        munmap(r->map, r->map_size);
+        w->have_ring = 0;
+        return;
+    }
+    uint32_t khead = __atomic_load_n(&r->hdr->sq_head, __ATOMIC_ACQUIRE);
+    r->sqe_tail = khead;
+    __atomic_store_n(&r->hdr->sq_tail, khead, __ATOMIC_RELEASE);
+    __atomic_store_n(&r->hdr->cq_head, __atomic_load_n(&r->hdr->cq_tail, __ATOMIC_ACQUIRE), __ATOMIC_RELEASE);
 }
 
 static long do_syscall(long nr, long a, long b, long c, long d, long e, long f)
@@ -269,6 +344,17 @@ static void *worker_main(void *arg)
     while (running) {
         /* Pick an input: mutate a corpus entry, or draw a fresh one. */
         long nr, a[ARGS];
+        if ((xr(&w->seed) & 7) == 0) { /* 2.0d: a round of ring garbage */
+            long n = 0;
+            w->beats++;
+            ring_round(w, w->cov, &n);
+            iters++;
+            if (n > 0) {
+                int added = fold_cov(w->cov, n);
+                newcov += added;
+            }
+            continue;
+        }
         if (w->ncorp && (xr(&w->seed) & 3)) {
             int i = (int)(xr(&w->seed) % (uint64_t)w->ncorp);
             nr = w->corpus[i].nr;
@@ -278,6 +364,8 @@ static void *worker_main(void *arg)
         } else {
             do {
                 nr = (long)(xr(&w->seed) % SYS_COUNT_09);
+                if ((xr(&w->seed) & 15) == 0) /* 2.0d: the ring calls, 320-329 */
+                    nr = SYS_AIO_FIRST + (long)(xr(&w->seed) % (SYS_AIO_LAST - SYS_AIO_FIRST + 1));
             } while (masked(nr));
             for (int k = 0; k < ARGS; k++)
                 a[k] = rand_arg(w);
@@ -326,6 +414,7 @@ static void *worker_main(void *arg)
     pthread_mutex_lock(&stat_lock);
     total_iters += iters;
     total_new += newcov;
+    total_ring += w->ring_rounds;
     pthread_mutex_unlock(&stat_lock);
     return NULL;
 }
@@ -393,10 +482,13 @@ int main(int argc, char **argv)
             uint64_t beats = 0;
             for (int i = 0; i < threads; i++)
                 beats += workers[i].beats;
-            aurora_test_event("FUZZ_PROGRESS t=%llu iters=%llu coverage=%u corpus_new=%llu findings=%llu",
+            uint64_t rr = 0;
+            for (int i = 0; i < threads; i++)
+                rr += workers[i].ring_rounds;
+            aurora_test_event("FUZZ_PROGRESS t=%llu iters=%llu coverage=%u corpus_new=%llu findings=%llu ring_rounds=%llu",
                               (unsigned long long)((aurora_uptime_ms() - start) / 1000),
                               (unsigned long long)(beats > it ? beats : it), cov, (unsigned long long)nw,
-                              (unsigned long long)fd);
+                              (unsigned long long)fd, (unsigned long long)rr);
             /* Stall detector: a worker whose beat counter did not move for
              * 10 s is reported with the call it is stuck in. */
             static uint64_t lastbeat[8], stuck_for[8];
@@ -422,7 +514,8 @@ int main(int argc, char **argv)
     for (size_t b = 0; b < sizeof covmap; b++)
         for (int k = 0; k < 8; k++)
             cov += (covmap[b] >> k) & 1;
-    aurora_test_event("FUZZ_DONE iters=%llu coverage=%u findings=%llu seconds=%d",
-                      (unsigned long long)total_iters, cov, (unsigned long long)findings, seconds);
+    aurora_test_event("FUZZ_DONE iters=%llu coverage=%u findings=%llu seconds=%d ring_rounds=%llu",
+                      (unsigned long long)total_iters, cov, (unsigned long long)findings, seconds,
+                      (unsigned long long)total_ring);
     return 0;
 }

@@ -232,6 +232,9 @@ long tcp_send(struct tcb *t, const void *buf, uint64_t len)
             return AE_INVAL;
         uint32_t space = TCP_BUF - t->slen;
         if (space == 0) {
+            struct task *self = sched_current();
+            if (self && self->aio_nowait)
+                return done ? (long)done : AE_AGAIN; /* 2.0d: a ring SEND parks */
             struct process *pr = process_current();
             if (pr && process_kill_pending(pr))
                 return done ? (long)done : AE_INTR;

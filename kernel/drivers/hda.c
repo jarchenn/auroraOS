@@ -444,7 +444,7 @@ static long a_write(void *ctx, struct file *f, uint64_t pos, const void *buf, si
         spin_unlock_irqrestore(&alock, fl);
         if (n)
             continue;
-        if (f->flags & AURORA_O_NONBLOCK)
+        if (file_nonblock(f))
             break;
         if (task_interrupted(sched_current()))
             return done ? (long)done : AE_INTR;

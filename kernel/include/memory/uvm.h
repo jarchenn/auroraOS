@@ -23,6 +23,7 @@ struct shm_obj {
     int refs;            /* descriptors + regions */
     uint64_t npages;
     phys_addr_t *pages;
+    bool nofork;         /* 2.0d: ring memory: fork leaves its regions out of the child */
 };
 
 struct vma {

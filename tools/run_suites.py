@@ -2,7 +2,7 @@
 """Runs several guest test suites one after another and summarizes them.
 
 Usage: python tools/run_suites.py [--smp N] [--out DIR] suite...
-Suites: smoke interaction posix desktop storage network smp hardening
+Suites: smoke interaction posix desktop storage network smp hardening aio
 hardware tls crashcheck-virtio crashcheck-nvme (the last two run
 tools/crashcheck.py with 1,000 cut points, 150 rounds).
 Each suite's output goes to DIR/<suite>-smp<N>.log; the last line of each

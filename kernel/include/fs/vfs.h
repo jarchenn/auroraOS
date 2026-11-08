@@ -107,6 +107,10 @@ int vfs_open(const char *path, unsigned flags);
 int vfs_close(int fd);
 int vfs_read(int fd, void *buf, size_t n);   /* bytes read or error */
 int vfs_write(int fd, const void *buf, size_t n);
+/* 2.0d: at an explicit offset; the handle's offset does not move and
+ * VFS_O_APPEND is not applied (the offset is used as given). */
+int vfs_pread(int fd, void *buf, size_t n, uint32_t offset);
+int vfs_pwrite(int fd, const void *buf, size_t n, uint32_t offset);
 int vfs_seek(int fd, uint32_t offset);
 int vfs_mkdir(const char *path);
 int vfs_create(const char *path);            /* empty file; EEXIST if present */

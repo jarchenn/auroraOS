@@ -254,6 +254,38 @@ TEST(vfs_read_write_offsets)
     vfs_close(fd);
 }
 
+/* 2.0d: positional I/O for the ring's READ/WRITE with an offset. */
+TEST(vfs_pread_pwrite)
+{
+    fresh_vfs();
+    int fd = vfs_open("/home/p.txt", VFS_O_WRITE | VFS_O_READ | VFS_O_CREATE | VFS_O_APPEND);
+    CHECK(fd >= 0);
+    CHECK_EQ(vfs_write(fd, "abcdef", 6), 6);
+    CHECK_EQ(vfs_tell(fd), 6);
+    CHECK_EQ(vfs_pwrite(fd, "XY", 2, 1), 2); /* at the offset given, not appended */
+    CHECK_EQ(vfs_tell(fd), 6);               /* the handle's offset did not move */
+    char buf[16] = { 0 };
+    CHECK_EQ(vfs_pread(fd, buf, 16, 0), 6);
+    CHECK(memcmp(buf, "aXYdef", 6) == 0);
+    CHECK_EQ(vfs_pread(fd, buf, 4, 4), 2);
+    CHECK_EQ(vfs_pread(fd, buf, 4, 6), 0);   /* at EOF */
+    CHECK_EQ(vfs_pread(fd, buf, 4, 999), 0); /* past EOF */
+    CHECK_EQ(vfs_pwrite(fd, "!", 1, 10), 1); /* gap is zero-filled */
+    CHECK_EQ(vfs_pread(fd, buf, 16, 0), 11);
+    CHECK_EQ(buf[8], 0);
+    CHECK_EQ(buf[10], '!');
+    CHECK_EQ(vfs_tell(fd), 6);
+    CHECK_EQ(vfs_pwrite(fd, "x", 1, 0xFFFFFFFFu), VFS_EFBIG);
+    CHECK_EQ(vfs_pread(99, buf, 1, 0), VFS_EBADF);
+    vfs_close(fd);
+    fd = vfs_open("/home/p.txt", VFS_O_READ);
+    CHECK_EQ(vfs_pwrite(fd, "x", 1, 0), VFS_EBADF);
+    vfs_close(fd);
+    fd = vfs_open("/home/p.txt", VFS_O_WRITE);
+    CHECK_EQ(vfs_pread(fd, buf, 1, 0), VFS_EBADF);
+    vfs_close(fd);
+}
+
 TEST(vfs_limits)
 {
     fresh_vfs();
@@ -326,6 +358,7 @@ void run_tests(void)
     RUN(normalize_rules);
     RUN(initramfs_validation);
     RUN(vfs_mounts_and_readonly);
+    RUN(vfs_pread_pwrite);
     RUN(vfs_errors);
     RUN(vfs_read_write_offsets);
     RUN(vfs_limits);

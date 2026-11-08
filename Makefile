@@ -11,7 +11,7 @@ B := $(PYTHON) tools/build.py
 MEM ?= 256M
 SMP ?= 1
 
-.PHONY: all help deps run run-bios debug test smoke integration storage network smp stress posix desktop hardware soak check clean dist iommu hardening fuzz fuzz-run crashcheck tls syscall-fuzz
+.PHONY: all help deps run run-bios debug test smoke integration storage network smp stress posix desktop hardware soak check clean dist iommu hardening fuzz fuzz-run crashcheck tls syscall-fuzz aio
 
 all:
 	$(B) build --variant release
@@ -74,6 +74,11 @@ hardware:
 iommu:
 	$(B) build --variant test
 	$(PYTHON) tools/iommu_test.py
+
+# 2.0d asynchronous I/O rings: acceptance, stress, leak checks, benchmarks
+aio:
+	$(B) build --variant test
+	$(PYTHON) tools/aio_test.py
 
 soak:
 	$(B) build --variant test

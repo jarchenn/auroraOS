@@ -36,4 +36,6 @@
 #define AE_NOTSUP (-130)
 #define AE_BUSY (-131)         /* device already in use */
 #define AE_NODEV (-132)
+#define AE_TIME (-133)         /* 2.0d: a ring timeout expired */
+#define AE_CANCELED (-134)     /* 2.0d: a ring operation was cancelled */
 #endif

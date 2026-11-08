@@ -662,7 +662,7 @@ static int create_process(const char *path, const struct argblock *a, struct pro
         if (sa) {
             for (uint32_t i = 0; i < sa->nfds && i < AURORA_SPAWN_FDS; i++) {
                 struct file *f = proc_fd_get(parent, sa->fd_map[i]);
-                if (f) {
+                if (f && file_inheritable(f)) { /* 2.0d: rings stay behind */
                     file_ref(f);
                     p->fds[i].f = f;
                 }
@@ -687,7 +687,7 @@ static int create_process(const char *path, const struct argblock *a, struct pro
                         p->sig[i].handler = AURORA_SIG_DFL;
         } else {
             for (int i = 0; i < PROC_MAX_FDS; i++)
-                if (parent->fds[i].f && !parent->fds[i].cloexec) {
+                if (parent->fds[i].f && !parent->fds[i].cloexec && file_inheritable(parent->fds[i].f)) {
                     file_ref(parent->fds[i].f);
                     p->fds[i].f = parent->fds[i].f;
                 }
@@ -806,7 +806,9 @@ long proc_fork(struct process *p, const struct interrupt_frame *f)
     set_tty(c, p->tty);
     c->start_ms = time_ms();
     for (int i = 0; i < PROC_MAX_FDS; i++) {
-        if (p->fds[i].f) {
+        /* 2.0d: rings are not inherited (D-2.0d-4): the child gets neither
+         * the descriptor nor the mapping (mm_clone leaves it out). */
+        if (p->fds[i].f && file_inheritable(p->fds[i].f)) {
             file_ref(p->fds[i].f);
             c->fds[i] = p->fds[i];
         }
@@ -904,8 +906,8 @@ long proc_execve(struct process *p, struct interrupt_frame *f, uint64_t upath, u
     args_summary(&a, p->args, sizeof p->args);
     argblock_free(&a);
     for (int i = 0; i < PROC_MAX_FDS; i++)
-        if (p->fds[i].f && p->fds[i].cloexec)
-            proc_fd_close(p, i);
+        if (p->fds[i].f && (p->fds[i].cloexec || !file_inheritable(p->fds[i].f)))
+            proc_fd_close(p, i); /* 2.0d: exec also closes rings (their mapping is gone) */
     for (int i = 0; i < AURORA_NSIG; i++) {
         if (p->sig[i].handler != AURORA_SIG_IGN)
             p->sig[i].handler = AURORA_SIG_DFL;
