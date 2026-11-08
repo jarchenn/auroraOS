@@ -189,7 +189,7 @@ def main():
     ap.add_argument("--target", default="all", help="build.mk goal in the guest (all, kernel, sysroot, user)")
     ap.add_argument("--compiler", action="store_true",
                     help="the compiler rebuild: llvm-tblgen and a sample of clang's objects built on Aurora")
-    ap.add_argument("--sample", type=int, default=120, help="clang objects in the --compiler sample")
+    ap.add_argument("--sample", type=int, default=120, help="clang objects in the --compiler sample; 0: all of bin/clang (objects, libraries, link)")
     args = ap.parse_args()
     if args.host:
         sys.exit(host_mode(args))

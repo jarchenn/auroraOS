@@ -162,7 +162,7 @@ def edge_command(e, rule, rsp_name):
         cmd = cmd[:-1]
     parts = []
     for part in cmd.split(" && "):
-        part = part.strip()
+        part = re.sub(r'^\S*cmd\.exe /C "', "", part.strip()).strip()  # post-build steps nest another cmd /C
         if not part or part == "cd ." or part.startswith("cd /D") or ":" == part or "cmake.exe" in part:
             continue
         parts.append(guest(part).replace("\\", "/"))
@@ -226,6 +226,9 @@ def main():
         body.append("\t@mkdir -p $(@D) aurora-rsp")
         if rsp is not None:
             body.append(f"\t$(file >{rsp_name},{rsp})")
+        if "EXECUTABLE_LINKER" in e["rule"]:
+            # single-threaded lld, as in build.mk; the output is the same
+            cmds = [c + " -Wl,--threads=1" if c.startswith(("$(CC)", G_TC)) else c for c in cmds]
         for c in cmds:
             body.append("\t" + c)
         body.append("")
@@ -245,11 +248,15 @@ def main():
                     ship.add(p.resolve())
     import subprocess
     ninja = toolchain.ninja_bin()
+    seen_dep = set()  # headers repeat across compiles: stat each once
     for i in range(0, len(compile_outs), 200):
         r = subprocess.run([str(ninja), "-C", str(BUILD), "-t", "deps"] + compile_outs[i:i + 200],
                            capture_output=True, text=True)
         for line in r.stdout.splitlines():
             if line.startswith("    "):
+                if line in seen_dep:
+                    continue
+                seen_dep.add(line)
                 p = Path(line.strip())
                 if not p.is_absolute():
                     p = BUILD / p

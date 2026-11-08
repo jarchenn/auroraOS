@@ -116,7 +116,7 @@ bin/llvm-tblgen -gen-intrinsic-enums -I/work/llvm/src/llvm/include/llvm/IR -I/wo
 echo @@COMPILER phase=tablegen status=$?
 make -k -f /work/llvm/sample.mk -j{jobs}
 echo @@COMPILER phase=sample status=$?
-tar -c -f /dev/disk/nvme0 bin/llvm-tblgen aurora-out lib tools utils
+tar -c -f /dev/disk/nvme0 bin/llvm-tblgen{clang} aurora-out lib tools utils
 echo @@COMPILER phase=exported status=$?
 echo @@COMPILER done
 poweroff
@@ -129,7 +129,10 @@ def compiler_mode(args, st):
     the program) and a sample of clang's own objects with the host's exact
     commands; everything is compared with the host's build of the same
     files, and the rebuilt llvm-tblgen regenerates one of LLVM's tablegen
-    outputs, compared with the host's."""
+    outputs, compared with the host's. With --sample 0 the second step is
+    the whole of bin/clang (every object, library and the link), and the
+    clang built on Aurora is compared with the clang that built it (the
+    toolchain package's, the host's cross build)."""
     import hashlib
     import subprocess
     out = st.OUT
@@ -184,7 +187,8 @@ def compiler_mode(args, st):
     with open(disk, "r+b") as f:
         f.truncate(max(size * 2, 1536 << 20))
     log(f"input archive: {len(files)} files, {size / 1e6:.1f} MB ({time.time() - t:.0f} s)")
-    script = COMPILER_SCRIPT.format(jobs=args.jobs)
+    full = args.sample == 0
+    script = COMPILER_SCRIPT.format(jobs=args.jobs, clang=" bin/clang" if full else "")
     img = hwimage.build(work / "boot.img", variant="release", autorun_script=script)
     g = qemu_harness.Guest(img, memory=args.memory, smp=args.smp, name="compiler", keep_dir=out / "compiler",
                            extra=["-drive", f"file={disk},format=raw,if=none,id=nvc",
@@ -217,7 +221,8 @@ def compiler_mode(args, st):
             if not m.isfile():
                 continue
             name = m.name
-            if not (name.endswith(".o") or name == "bin/llvm-tblgen" or name.startswith("aurora-out/")):
+            if not (name.endswith((".o", ".a")) or name in ("bin/llvm-tblgen", "bin/clang")
+                    or name.startswith("aurora-out/")):
                 continue
             data = tf.extractfile(m).read()
             ref = host / ("include/llvm/IR/IntrinsicEnums.inc" if name.startswith("aurora-out/") else name)
@@ -227,17 +232,30 @@ def compiler_mode(args, st):
     objs = [r for r in rows if r["file"].endswith(".o")]
     tbl = [r for r in rows if r["file"] == "bin/llvm-tblgen"]
     inc = [r for r in rows if r["file"].startswith("aurora-out/")]
+    libs = [r for r in rows if r["file"].endswith(".a")]
+    cl = [r for r in rows if r["file"] == "bin/clang"]
+    if full:
+        pkg = hashlib.sha256((toolchain.PACKAGE / "bin" / "clang").read_bytes()).hexdigest()
+        res.update(clang_built=bool(cl), clang_sha256=cl[0]["aurora"] if cl else None, package_clang_sha256=pkg,
+                   clang_identical=bool(cl and cl[0]["identical"] and cl[0]["aurora"] == pkg),
+                   libraries=len(libs), libraries_identical=sum(r["identical"] for r in libs))
     t_tblgen = phases.get("tblgen", 0) - phases.get("unpacked", 0)
     t_sample = phases.get("sample", 0) - phases.get("tablegen", 0)
     res.update(phases=phases, files=rows, objects=len(objs), objects_identical=sum(r["identical"] for r in objs),
                tblgen_identical=bool(tbl and tbl[0]["identical"]), tablegen_output_identical=bool(inc and inc[0]["identical"]),
                tblgen_seconds=round(t_tblgen, 1), sample_seconds=round(t_sample, 1))
-    res["ok"] = bool(objs) and all(r["identical"] for r in rows) and res["tblgen_identical"] and res["tablegen_output_identical"]
+    res["ok"] = (bool(objs) and all(r["identical"] for r in rows) and res["tblgen_identical"]
+                 and res["tablegen_output_identical"] and (not full or res["clang_identical"]))
     (out / "selfhost-compiler.json").write_text(json.dumps(res, indent=2))
     log(f"objects compiled on Aurora: {res['objects_identical']}/{len(objs)} identical to the host's; "
         f"llvm-tblgen {'IDENTICAL' if res['tblgen_identical'] else 'DIFFERENT'}; "
         f"IntrinsicEnums.inc from the rebuilt llvm-tblgen {'IDENTICAL' if res['tablegen_output_identical'] else 'DIFFERENT'}")
-    log(f"time on Aurora: llvm-tblgen (compile + link) {t_tblgen:.0f} s, {args.sample}-object clang sample {t_sample:.0f} s")
+    if full:
+        log(f"bin/clang built on Aurora: {res['clang_sha256']}; the clang that built it: {res['package_clang_sha256']}: "
+            f"{'IDENTICAL' if res['clang_identical'] else 'DIFFERENT'}; libraries {res['libraries_identical']}/{len(libs)} identical")
+        log(f"time on Aurora: llvm-tblgen (compile + link) {t_tblgen:.0f} s, all of bin/clang {t_sample:.0f} s")
+    else:
+        log(f"time on Aurora: llvm-tblgen (compile + link) {t_tblgen:.0f} s, {args.sample}-object clang sample {t_sample:.0f} s")
     return 0 if res["ok"] else 1
 
 
