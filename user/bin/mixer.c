@@ -1,6 +1,8 @@
 /* mixer: the user-space audio service (0.8h). Started by init when
  * /dev/audio exists; it is the device's only opener. Clients connect to
- * the local socket "system.audio" and send messages:
+ * the local socket "system.audio" and send messages. Since 1.0 every
+ * message in both directions starts with the tag and a version byte
+ * (mixproto.h, docs/abi/audio-protocol.md); the payloads follow:
  *
  *   'P' + PCM      signed 16-bit LE stereo frames at 48 kHz (<= 16 KiB);
  *                  answered with 'A' once consumed (clients keep at most
@@ -29,8 +31,9 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
+#include "mixproto.h"
 
-#define SOCKET_NAME "system.audio"
+#define SOCKET_NAME MIX_SOCKET
 #define MAX_CLIENTS 8
 #define PERIOD 1024 /* frames */
 #define QBYTES (64 * 1024)
@@ -83,13 +86,14 @@ static void drop(int i)
 
 static void send_byte(struct client *c, char b, const void *extra, size_t n)
 {
-    char msg[256];
+    char msg[512];
     msg[0] = b;
-    if (n > sizeof msg - 1)
-        n = sizeof msg - 1;
+    msg[1] = MIX_PROTO_VERSION;
+    if (n > sizeof msg - MIX_HDR)
+        n = sizeof msg - MIX_HDR;
     if (n)
-        memcpy(msg + 1, extra, n);
-    write(c->fd, msg, 1 + n);
+        memcpy(msg + MIX_HDR, extra, n);
+    write(c->fd, msg, MIX_HDR + n);
 }
 
 static void handle(int i)
@@ -102,11 +106,18 @@ static void handle(int i)
             drop(i);
         return;
     }
+    if (n < MIX_HDR || buf[1] != MIX_PROTO_VERSION) { /* 1.0b */
+        uint8_t e = MIX_E_VERSION;
+        send_byte(c, 'E', &e, 1);
+        aurora_test_event("MIXER_PROTO_DROP tag=%u version=%u", buf[0], n >= MIX_HDR ? buf[1] : 0);
+        return;
+    }
     switch (buf[0]) {
     case 'P': {
-        size_t bytes = ((size_t)n - 1) & ~(size_t)3;
+        size_t bytes = ((size_t)n - MIX_HDR) & ~(size_t)3;
         if (bytes > QBYTES - c->len || c->nmsg >= 8) {
-            send_byte(c, 'E', NULL, 0); /* window exceeded */
+            uint8_t e = MIX_E_WINDOW;
+            send_byte(c, 'E', &e, 1); /* window exceeded */
             return;
         }
         if (!bytes) { /* nothing to queue: acknowledge once, keep no entry (an
@@ -115,18 +126,18 @@ static void handle(int i)
             break;
         }
         for (size_t k = 0; k < bytes; k++)
-            c->q[(c->head + c->len + k) % QBYTES] = buf[1 + k];
+            c->q[(c->head + c->len + k) % QBYTES] = buf[MIX_HDR + k];
         c->len += bytes;
         c->msg_left[c->nmsg++] = bytes;
         break;
     }
     case 'V':
-        if (n >= 2)
-            c->volume = buf[1] > 100 ? 100 : buf[1];
+        if (n >= MIX_HDR + 1)
+            c->volume = buf[MIX_HDR] > 100 ? 100 : buf[MIX_HDR];
         break;
     case 'M':
-        if (n >= 2)
-            master = buf[1] > 100 ? 100 : buf[1];
+        if (n >= MIX_HDR + 1)
+            master = buf[MIX_HDR] > 100 ? 100 : buf[MIX_HDR];
         break;
     case 'D':
         c->want_drain = true;

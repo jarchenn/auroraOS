@@ -428,7 +428,7 @@ static int load_image(const char *path, const struct argblock *a, const struct p
      *   [strings][16 random bytes][program headers] ... aligned ...
      *   argc, argv[], NULL, envp[], NULL, auxv[], AT_NULL  <- RSP */
     size_t phbytes = (size_t)img.phnum * 56;
-    int nauxv = 10;
+    int nauxv = 11; /* 1.0b: + AURORA_AT_ABI_VERSION */
     size_t ptrs = 1 + (size_t)a->argc + 1 + (size_t)a->envc + 1 + (size_t)nauxv * 2;
     size_t total = ALIGN_UP(a->bytes + 16 + 8 + phbytes, 16) + ALIGN_UP(ptrs * 8, 16); /* +8: phdr alignment */
     if (ok && total > AURORA_USER_STACK_SIZE / 2)
@@ -467,7 +467,8 @@ static int load_image(const char *path, const struct argblock *a, const struct p
         uint64_t aux[][2] = {
             { AURORA_AT_PHDR, ph_va }, { AURORA_AT_PHENT, 56 }, { AURORA_AT_PHNUM, img.phnum },
             { AURORA_AT_PAGESZ, PAGE_SIZE }, { AURORA_AT_ENTRY, img.entry + bias }, { AURORA_AT_UID, uid },
-            { AURORA_AT_GID, gid }, { AURORA_AT_RANDOM, rnd_va }, { AURORA_AT_BASE, bias }, { AURORA_AT_NULL, 0 },
+            { AURORA_AT_GID, gid }, { AURORA_AT_RANDOM, rnd_va }, { AURORA_AT_BASE, bias },
+            { AURORA_AT_ABI_VERSION, AURORA_ABI_VERSION }, { AURORA_AT_NULL, 0 },
         };
         for (size_t i = 0; i < ARRAY_LEN(aux); i++) {
             v[k++] = aux[i][0];
@@ -777,6 +778,8 @@ long proc_spawn(struct process *p, uint64_t upath, uint64_t uargv, uint64_t uenv
         r = copy_from_user(p, &sa, uattr, sizeof sa);
         if (r)
             return r;
+        if (sa.pad || !abi_spare_zero(sa.spare, sizeof sa.spare))
+            return AE_INVAL; /* 1.0b: room for 1.x, must be zero */
         sap = &sa;
     }
     struct argblock a;
@@ -848,6 +851,8 @@ long proc_thread_create(struct process *p, uint64_t uattr)
     int r = copy_from_user(p, &ta, uattr, sizeof ta);
     if (r)
         return r;
+    if (!abi_spare_zero(ta.spare, sizeof ta.spare))
+        return AE_INVAL; /* 1.0b */
     if (ta.entry >= 0x0000800000000000ull || ta.stack >= 0x0000800000000000ull || (ta.stack & 7))
         return AE_INVAL;
     struct interrupt_frame *fr = new_frame(ta.entry, ta.stack);

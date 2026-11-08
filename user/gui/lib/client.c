@@ -103,6 +103,8 @@ bool ui_init(int app, const char *name)
             return false;
         struct msg_hdr hd;
         memcpy(&hd, buf, sizeof hd);
+        if (PROTO_VERSION_MAJOR(hd.version) != PROTO_MAJOR)
+            continue; /* 1.0b: not a protocol this client speaks */
         if (hd.type == S_WELCOME && n >= (long)(sizeof hd + sizeof(struct m_welcome))) {
             struct m_welcome w;
             memcpy(&w, buf + sizeof hd, sizeof w);
@@ -285,7 +287,7 @@ static struct ui_buffer *free_buffer(struct window *w)
     pick->id = next_buf++;
     struct m_attach a = { pick->id, (uint32_t)pick->w, (uint32_t)pick->h, (uint32_t)pick->w };
     uint8_t msg[sizeof(struct msg_hdr) + sizeof a];
-    struct msg_hdr h = { C_ATTACH, 0, w->id };
+    struct msg_hdr h = { C_ATTACH, PROTO_VERSION, w->id };
     memcpy(msg, &h, sizeof h);
     memcpy(msg + sizeof h, &a, sizeof a);
     if (aurora_sendmsg(conn, msg, sizeof msg, &pick->fd, 1, 0) < 0)
@@ -589,6 +591,10 @@ static void handle(uint8_t *buf, long n, int *fds, unsigned nfds)
         return;
     struct msg_hdr h;
     memcpy(&h, buf, sizeof h);
+    if (PROTO_VERSION_MAJOR(h.version) != PROTO_MAJOR) {
+        TEST_EVENT("PROTO_DROP side=client type=%u version=%#x", h.type, h.version);
+        return; /* 1.0b: a message of another protocol major version */
+    }
     uint8_t *p = buf + sizeof h;
     size_t len = (size_t)n - sizeof h;
     struct window *w = h.win ? by_id(h.win) : NULL;

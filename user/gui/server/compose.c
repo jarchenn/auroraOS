@@ -59,7 +59,7 @@ static bool alloc_buffers(int32_t w, int32_t h)
     scene.stride = out.stride = w;
     surface_reset_clip(&scene);
     surface_reset_clip(&out);
-    struct aurora_display_attach a = { out_fd, (uint32_t)w, (uint32_t)h, (uint32_t)w };
+    struct aurora_display_attach a = { out_fd, (uint32_t)w, (uint32_t)h, (uint32_t)w, { 0 } };
     return ioctl(disp, AURORA_DISP_ATTACH, &a) == 0;
 }
 

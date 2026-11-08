@@ -470,6 +470,8 @@ static long sys_dup3(struct process *p, int oldfd, int newfd, uint32_t flags)
     struct file *f = proc_fd_get(p, oldfd);
     if (!f || newfd < 0 || newfd >= PROC_MAX_FDS)
         return AE_BADF;
+    if (flags & ~(uint32_t)AURORA_O_CLOEXEC)
+        return AE_INVAL; /* 1.0b: unknown flags are refused, so 1.x can define them */
     if (oldfd == newfd)
         return flags ? AE_INVAL : newfd;
     file_ref(f);
@@ -507,8 +509,14 @@ static long sys_fcntl(struct process *p, int fd, int cmd, uint64_t arg)
     }
 }
 
+/* 1.0b: descriptor-creating calls refuse flags they do not know, so that
+ * 1.x can define new ones (O_NONBLOCK and O_CLOEXEC are the 1.0 set). */
+#define FD_FLAGS_OK(fl) (((fl) & ~(uint64_t)(AURORA_O_NONBLOCK | AURORA_O_CLOEXEC)) == 0)
+
 static long sys_pipe2(struct process *p, uint64_t ufds, uint32_t flags)
 {
+    if (!FD_FLAGS_OK(flags))
+        return AE_INVAL;
     if (!user_range_ok(p, ufds, 8, true))
         return AE_FAULT;
     struct file *r, *w;
@@ -1169,6 +1177,8 @@ static long sys_resolve2(struct process *p, uint64_t uname, uint64_t qtype, uint
     memset(&opt, 0, sizeof opt);
     if (uopt && copy_from_user(p, &opt, uopt, sizeof opt))
         return AE_FAULT;
+    if (!abi_spare_zero(opt.spare, sizeof opt.spare))
+        return AE_INVAL; /* 1.0b */
     struct netaddr srv;
     uint16_t sport = 0;
     bool have_srv = false;
@@ -1276,6 +1286,8 @@ static long sys_shutdown(struct process *p, uint64_t fd, uint64_t how)
 
 static long sys_shm_create(struct process *p, uint64_t size, uint64_t flags)
 {
+    if (!FD_FLAGS_OK(flags))
+        return AE_INVAL;
     int err = 0;
     struct file *f = file_shm_create(size, &err);
     return f ? install_new(p, f, flags) : err;
@@ -1283,6 +1295,8 @@ static long sys_shm_create(struct process *p, uint64_t size, uint64_t flags)
 
 static long sys_socketpair(struct process *p, uint64_t ufds, uint64_t flags)
 {
+    if (!FD_FLAGS_OK(flags))
+        return AE_INVAL;
     if (!user_range_ok(p, ufds, 8, true))
         return AE_FAULT;
     struct file *a, *b;
@@ -1309,6 +1323,8 @@ static long sys_local(struct process *p, uint64_t nr, uint64_t uname, uint64_t a
     int r = copy_string_from_user(p, uname, name, sizeof name);
     if (r < 0)
         return r;
+    if (!FD_FLAGS_OK(nr == SYS_LOCAL_LISTEN ? flags : arg))
+        return AE_INVAL;
     struct file *f;
     r = users_check_flag(p, nr == SYS_LOCAL_LISTEN ? "listen" : "connect",
                          nr == SYS_LOCAL_CONNECT && !strcmp(name, "system.display") ? AURORA_SB_DISPLAY : AURORA_SB_IPC);
@@ -1330,6 +1346,8 @@ static long sys_accept(struct process *p, int fd, uint64_t flags)
     struct file *lf = proc_fd_get(p, fd);
     if (!lf)
         return AE_BADF;
+    if (!FD_FLAGS_OK(flags))
+        return AE_INVAL;
     struct file *f;
     file_ref(lf); /* 0.9: survive a concurrent close during the block (see SYS_READ) */
     int r = local_accept(lf, false, &f); /* blocks unless the listener is O_NONBLOCK */
@@ -1345,6 +1363,8 @@ static long sys_sendmsg(struct process *p, int fd, uint64_t umsg)
     struct aurora_msg m;
     if (copy_from_user(p, &m, umsg, sizeof m))
         return AE_FAULT;
+    if (!abi_spare_zero(m.spare, sizeof m.spare))
+        return AE_INVAL; /* 1.0b */
     int32_t fds[AURORA_MSG_FDS];
     if (m.nfds > AURORA_MSG_FDS)
         return AE_INVAL;
@@ -1364,6 +1384,8 @@ static long sys_recvmsg(struct process *p, int fd, uint64_t umsg)
     struct aurora_msg m;
     if (copy_from_user(p, &m, umsg, sizeof m))
         return AE_FAULT;
+    if (!abi_spare_zero(m.spare, sizeof m.spare))
+        return AE_INVAL; /* 1.0b */
     uint32_t nfds = MIN(m.nfds, AURORA_MSG_FDS), flags = 0;
     file_ref(f); /* 0.9: survive a concurrent close during a block (see SYS_READ) */
     long r = local_recv(p, f, m.buf, m.len, m.fds, &nfds, &flags, (m.flags & AURORA_MSG_DONTWAIT) != 0);
@@ -1501,6 +1523,7 @@ static long sys_sysinfo(struct process *p, uint64_t u)
     si.procs = (uint32_t)process_count();
     si.threads = (uint32_t)process_thread_count();
     si.cpus = g_ncpus_online;
+    si.abi_version = AURORA_ABI_VERSION; /* 1.0b */
     return copy_to_user(p, u, &si, sizeof si);
 }
 

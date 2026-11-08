@@ -1481,6 +1481,17 @@ static void handle_message(struct client *c, uint8_t *buf, long n, int *fds, uns
     }
     struct msg_hdr h;
     memcpy(&h, buf, sizeof h);
+    if (PROTO_VERSION_MAJOR(h.version) != PROTO_MAJOR) {
+        /* 1.0b: another major version (0 = a client from before 1.0) */
+        for (unsigned i = 0; i < nfds; i++)
+            close(fds[i]);
+        struct m_name e;
+        memset(&e, 0, sizeof e);
+        str_copy(e.name, "version", sizeof e.name);
+        send_to(c, S_ERROR, 0, &e, sizeof e);
+        TEST_EVENT("PROTO_DROP side=server app=%s type=%u version=%#x", c->name, h.type, h.version);
+        return;
+    }
     uint8_t *p = buf + sizeof h;
     size_t len = (size_t)n - sizeof h;
     struct window *w = h.win ? wm_lookup(c, h.win) : NULL;
