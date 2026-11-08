@@ -103,6 +103,7 @@ HOST_TEST_SOURCES = [
     "kernel/fs/path.c",
     "kernel/fs/vfs.c",
     "kernel/fs/ramfs.c",
+    "kernel/fs/workfs.c",  # 1.1
     "kernel/fs/initramfs.c",
     "user/gui/apps/terminal/cmdline.c",
     "user/gui/lib/textbuf.c",
@@ -293,10 +294,15 @@ def build_user(variant: str) -> dict:
     libs = [userland.SYSROOT / "lib" / n for n in ("crt0.o", "libaurora.a", "libc.a", "libm.a")]
     out = {}
     kflags = flags + ["-DAURORA_HOST=1", "-I", (ROOT / "kernel/include").as_posix(), "-I", (ROOT / "kernel").as_posix()]
+    zdir = fetch_deps.source_dir("zlib")
+    zinc = ["-I", zdir.as_posix()]
     for src in sorted((ROOT / "user/bin").glob("*.c")):
         shared = USER_SHARED.get(src.stem)
-        obj = compile_obj(cc, kflags if shared else flags, src, objdir, force)
+        zlib = src.stem in USER_ZLIB
+        obj = compile_obj(cc, (kflags if shared else flags) + (zinc if zlib else []), src, objdir, force)
         objs = [obj] + [compile_obj(cc, kflags, ROOT / k, objdir, force) for k in (shared or [])]
+        if zlib:
+            objs += [compile_obj(cc, flags + ["-w"] + zinc, zdir / z, objdir, force) for z in USER_ZLIB_SOURCES]
         elf = udir / src.stem
         deps = objs + [script] + libs
         if not elf.exists() or any(d.stat().st_mtime > elf.stat().st_mtime for d in deps):
@@ -314,6 +320,12 @@ def build_user(variant: str) -> dict:
 USER_SHARED = {
     "install": ["kernel/fs/gpt.c", "kernel/fs/fat32.c"],
 }
+
+# 1.1: user programs linked with zlib (third_party, pinned), compiled with
+# the program's flags plus -w. Same lists in tools/selfhost/build.mk.
+USER_ZLIB = {"git"}
+USER_ZLIB_SOURCES = ["adler32.c", "compress.c", "crc32.c", "deflate.c", "inffast.c", "inflate.c", "inftrees.c",
+                     "trees.c", "uncompr.c", "zutil.c"]
 
 
 # 0.7 desktop: the display server and the apps, all user processes. They

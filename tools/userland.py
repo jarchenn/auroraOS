@@ -55,7 +55,8 @@ def _unquote(s: str):
 
 
 def read_newlib_cfg(path=NEWLIB_CFG):
-    cfg = {"true": set(), "libc": [], "libm": [], "exclude": set(), "flags": {}, "patch": [], "replace": []}
+    cfg = {"true": set(), "libc": [], "libm": [], "exclude": set(), "flags": {}, "patch": [], "replace": [],
+           "header": []}
     for line in path.read_text(encoding="ascii").splitlines():
         line = line.strip()
         if not line or line.startswith("#"):
@@ -68,6 +69,9 @@ def read_newlib_cfg(path=NEWLIB_CFG):
         elif kw == "flags":
             f, *fl = rest.split()
             cfg["flags"].setdefault(f, []).extend(fl)
+        elif kw == "header":
+            frm, to = rest.split()
+            cfg["header"].append((frm, to))
         elif kw in ("patch", "replace"):
             f, _, rest = rest.partition(" ")
             x, rest = _unquote(rest)
@@ -86,6 +90,7 @@ EXCLUDE = _CFG["exclude"]
 FILE_FLAGS = _CFG["flags"]
 HEADER_PATCHES = _CFG["patch"]
 HEADER_REPLACEMENTS = _CFG["replace"]
+MACHINE_HEADERS = _CFG["header"]
 
 
 def target_flags(cc_extra=()):
@@ -139,28 +144,48 @@ def makefile_sources(directory: Path):
 
 
 def install_headers(newlib: Path):
+    """newlib's headers + Aurora's overrides + the patches of newlib.cfg in
+    sysroot/include. Built in memory, byte for byte (as abt newlib-headers
+    does), and only changed files are rewritten, so a reinstall does not
+    touch the timestamps of headers that stay the same (1.1). libc++'s
+    headers (include/c++, tools/toolchain.py runtimes) are left alone."""
     inc = SYSROOT / "include"
-    if inc.exists():
-        shutil.rmtree(inc)
-    shutil.copytree(newlib / "newlib" / "libc" / "include", inc)
-    for src in (LIBC_DIR / "include").rglob("*"):
-        if src.is_file():
-            dst = inc / src.relative_to(LIBC_DIR / "include")
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(src, dst)
-    shutil.copyfile(ROOT / "kernel" / "include" / "abi" / "aurora_abi.h", inc / "aurora_abi.h")
+    want = {}
+    src_inc = newlib / "newlib" / "libc" / "include"
+    for f in sorted(src_inc.rglob("*")):
+        if f.is_file():
+            want[f.relative_to(src_inc).as_posix()] = f.read_bytes()
+    for f in sorted((LIBC_DIR / "include").rglob("*")):
+        if f.is_file():
+            want[f.relative_to(LIBC_DIR / "include").as_posix()] = f.read_bytes()
+    want["aurora_abi.h"] = (ROOT / "kernel" / "include" / "abi" / "aurora_abi.h").read_bytes()
+    for frm, to in MACHINE_HEADERS:
+        want[to] = (newlib / "newlib" / frm).read_bytes()
     for rel_path, anchor, text in HEADER_PATCHES:
-        p = inc / rel_path
-        s = p.read_text()
+        s = want[rel_path].decode("latin-1")
         if s.count(anchor) != 1:
             sys.exit(f"error: newlib header patch anchor not found exactly once in {rel_path}")
-        p.write_text(s.replace(anchor, anchor + text))
+        want[rel_path] = s.replace(anchor, anchor + text).encode("latin-1")
     for rel_path, old, new in HEADER_REPLACEMENTS:
-        p = inc / rel_path
-        s = p.read_text()
+        s = want[rel_path].decode("latin-1")
         if s.count(old) != 1:
             sys.exit(f"error: newlib header replacement not found exactly once in {rel_path}")
-        p.write_text(s.replace(old, new))
+        want[rel_path] = s.replace(old, new).encode("latin-1")
+    if inc.exists():
+        for f in sorted(inc.rglob("*"), reverse=True):
+            rel = f.relative_to(inc).as_posix()
+            if rel == "c++" or rel.startswith("c++/"):
+                continue
+            if f.is_file() and rel not in want and not rel.startswith("bearssl"):
+                f.unlink()
+            elif f.is_dir() and not any(f.iterdir()):
+                f.rmdir()
+    for rel, data in want.items():
+        dst = inc / rel
+        if dst.exists() and dst.read_bytes() == data:
+            continue
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_bytes(data)
 
 
 def tree_digest(paths) -> str:
@@ -214,7 +239,8 @@ def build_newlib():
     stamp = lib / "newlib.stamp"
     digest = hashlib.sha256((tree_digest([LIBC_DIR / "include", ROOT / "kernel/include/abi"]) +
                              (newlib / ".verified").read_text() + env.portable(" ".join(target_flags(NEWLIB_DEFINES))) +
-                             repr(sorted(EXCLUDE)) + repr(HEADER_PATCHES) + repr(HEADER_REPLACEMENTS) + repr(FILE_FLAGS) + repr(sorted(TRUE_CONDS)) + env.toolchain_id())
+                             repr(sorted(EXCLUDE)) + repr(HEADER_PATCHES) + repr(HEADER_REPLACEMENTS) + repr(FILE_FLAGS) + repr(sorted(TRUE_CONDS)) + env.toolchain_id() +
+                             NEWLIB_CFG.read_text())
                             .encode()).hexdigest()
     if stamp.exists() and stamp.read_text() == digest and (lib / "libc.a").exists():
         return
@@ -360,7 +386,55 @@ def build_ports(variant: str) -> dict:
     if not elf.exists() or any(d.stat().st_mtime > elf.stat().st_mtime for d in objs + libs + [script]):
         print("  ULD    lua")
         link_program(objs, elf, script)
-    return {"lua": elf}
+    return {"lua": elf, "make": build_make(variant)}
+
+
+# 1.1: GNU make (user/ports/make/config.h replaces configure). The same
+# list is in tools/selfhost/build.mk.
+MAKE_SOURCES = ["src/" + n + ".c" for n in (
+    "ar arscan commands default dir expand file function getopt getopt1 guile hash implicit job load "
+    "loadapi main misc output read remake rule shuffle signame strcache variable version vpath posixos "
+    "remote-stub").split()] + ["lib/" + n + ".c" for n in "fnmatch glob getloadavg findprog-in concat-filename".split()]
+MAKE_FLAGS = ["-std=gnu11", "-w", "-D_GNU_SOURCE", "-DHAVE_CONFIG_H",
+              '-DLIBDIR="/system/lib"', '-DINCLUDEDIR="/system/include"', '-DLOCALEDIR="/system/share/locale"']
+
+
+def build_make(variant: str) -> Path:
+    mk = fetch_deps.source_dir("make")
+    if not (mk / ".verified").exists():
+        sys.exit("error: GNU make sources missing; run `make deps` (tools/fetch_deps.py)")
+    cc = env.require("clang", env.clang())
+    objdir = BUILD / variant / "ports" / "make"
+    inc = objdir / "include"
+    inc.mkdir(parents=True, exist_ok=True)
+    for h in ("glob", "fnmatch"):  # what configure would generate from the .in.h
+        data = (mk / "lib" / f"{h}.in.h").read_bytes()
+        if not (inc / f"{h}.h").exists() or (inc / f"{h}.h").read_bytes() != data:
+            (inc / f"{h}.h").write_bytes(data)
+    flags = target_flags(MAKE_FLAGS + ["-I", (ROOT / "user/ports/make").as_posix(), "-I", inc.as_posix(),
+                                       "-I", (mk / "src").as_posix(), "-I", (mk / "lib").as_posix()])
+    stamp = objdir / "flags.txt"
+    cfg = (ROOT / "user/ports/make/config.h").read_text()
+    line = env.portable(" ".join(flags)) + (SYSROOT / "lib" / "aurora.stamp").read_text() + cfg
+    force = not stamp.exists() or stamp.read_text() != line
+    jobs, objs = [], []
+    for s in MAKE_SOURCES:
+        src = mk / s
+        obj = objdir / (Path(s).stem + ".o")
+        objs.append(obj)
+        if force or not obj.exists() or obj.stat().st_mtime < src.stat().st_mtime:
+            jobs.append((src, obj, flags))
+    if jobs:
+        print(f"  MAKE   compiling {len(jobs)} sources ({mk.name})")
+        compile_many(cc, jobs, "make")
+    stamp.write_text(line)
+    elf = BUILD / variant / "user" / "make"
+    script = ROOT / "user" / "linker.ld"
+    libs = [SYSROOT / "lib" / n for n in ("crt0.o", "libaurora.a", "libc.a", "libm.a")]
+    if not elf.exists() or any(d.stat().st_mtime > elf.stat().st_mtime for d in objs + libs + [script]):
+        print("  ULD    make")
+        link_program(objs, elf, script)
+    return elf
 
 
 def lua_test_files():
@@ -396,6 +470,7 @@ def port_files(gen: Path, abt, with_tests=True) -> dict:
     out["system/licenses/dejavu-LICENSE.txt"] = dejavu / "LICENSE"
     abt("license-stb", fetch_deps.file_dir("stb_truetype") / "stb_truetype.h", gen / "stb_truetype-LICENSE.txt")
     out["system/licenses/stb_truetype-LICENSE.txt"] = gen / "stb_truetype-LICENSE.txt"
+    out["system/licenses/make-COPYING"] = fetch_deps.source_dir("make") / "COPYING"  # 1.1: GNU make, GPL-3.0
     if with_tests:
         out.update(lua_test_files())
     return out

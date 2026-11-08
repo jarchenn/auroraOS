@@ -1241,6 +1241,7 @@ struct cfg {
     struct strlist true_conds, libc_dirs, libm_dirs, exclude;
     struct strlist flag_files, flag_vals;
     struct strlist patch_kind, patch_file, patch_a, patch_b;
+    struct strlist hdr_from, hdr_to;
 };
 
 /* Reads one "quoted string" with \n \t \\ \" escapes; returns the end. */
@@ -1332,6 +1333,13 @@ static void read_cfg(const char *path, struct cfg *c)
                     sl_add(&c->flag_files, w.v[0]);
                     sl_add(&c->flag_vals, w.v[i]);
                 }
+            } else if (!strcmp(kw, "header")) {
+                struct strlist w = { 0 };
+                words(rest, &w);
+                if (w.n != 2)
+                    die("newlib.cfg: header FROM TO");
+                sl_add(&c->hdr_from, w.v[0]);
+                sl_add(&c->hdr_to, w.v[1]);
             } else if (!strcmp(kw, "patch") || !strcmp(kw, "replace")) {
                 struct strlist w = { 0 };
                 char *q = rest;
@@ -1570,6 +1578,14 @@ static int cmd_newlib_headers(int argc, char **argv)
     snprintf(abi, sizeof abi, "%s/aurora_abi.h", out);
     struct buf a = read_file(argv[5]);
     update_file(abi, a.p, a.len);
+    for (size_t i = 0; i < c.hdr_from.n; i++) {
+        char from[4096], to[4096];
+        snprintf(from, sizeof from, "%s/newlib/%s", argv[2], c.hdr_from.v[i]);
+        snprintf(to, sizeof to, "%s/%s", out, c.hdr_to.v[i]);
+        struct buf h = read_file(from);
+        update_file(to, h.p, h.len);
+        free(h.p);
+    }
     for (size_t i = 0; i < c.patch_kind.n; i++) {
         char p[4096];
         snprintf(p, sizeof p, "%s/%s", out, c.patch_file.v[i]);
@@ -1753,6 +1769,89 @@ static int cmd_cmp(int argc, char **argv)
     return 0;
 }
 
+/* ---- small file utilities (so build.mk needs no shell) ----------------------------- */
+
+static int cmd_mkdir(int argc, char **argv)
+{
+    for (int i = 2; i < argc; i++) {
+        mkdirs(argv[i]);
+        if (!is_dir(argv[i]))
+            die("cannot create directory %s", argv[i]);
+    }
+    return 0;
+}
+
+static void copy_file(const char *from, const char *to)
+{
+    struct buf b = read_file(from);
+    update_file(to, b.p, b.len);
+    free(b.p);
+}
+
+static int cmd_copy(int argc, char **argv)
+{
+    if (argc < 3)
+        die("usage: abt copy DIR FILE...");
+    for (int i = 3; i < argc; i++) {
+        const char *base = strrchr(argv[i], '/');
+        char to[4096];
+        snprintf(to, sizeof to, "%s/%s", argv[2], base ? base + 1 : argv[i]);
+        copy_file(argv[i], to);
+    }
+    return 0;
+}
+
+static int cmd_copyas(int argc, char **argv)
+{
+    if (argc != 4)
+        die("usage: abt copyas FROM TO");
+    copy_file(argv[2], argv[3]);
+    return 0;
+}
+
+static int cmd_touch(int argc, char **argv)
+{
+    for (int i = 2; i < argc; i++) {
+        FILE *f = fopen(argv[i], "ab");
+        if (!f)
+            die("cannot touch %s", argv[i]);
+        fclose(f);
+        /* rewrite so the modification time moves even if the file existed */
+        struct buf b = read_file(argv[i]);
+        write_file(argv[i], b.p, b.len);
+        free(b.p);
+    }
+    return 0;
+}
+
+static int cmd_rm(int argc, char **argv)
+{
+    for (int i = 2; i < argc; i++)
+        remove(argv[i]); /* missing files are fine */
+    return 0;
+}
+
+/* abt pyconst FILE NAME: the string value of `NAME = "..."` in a Python
+ * file (build.py's VERSION, so the version has one source). */
+static int cmd_pyconst(int argc, char **argv)
+{
+    if (argc != 4)
+        die("usage: abt pyconst FILE NAME");
+    struct buf b = read_file(argv[2]);
+    buf_add(&b, "", 1);
+    char pat[256];
+    snprintf(pat, sizeof pat, "\n%s = \"", argv[3]);
+    const char *p = strstr((char *)b.p, pat);
+    if (!p)
+        die("%s not found in %s", argv[3], argv[2]);
+    p += strlen(pat);
+    const char *e = strchr(p, '"');
+    if (!e)
+        die("bad %s in %s", argv[3], argv[2]);
+    printf("%.*s\n", (int)(e - p), p);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 2)
@@ -1769,6 +1868,12 @@ int main(int argc, char **argv)
     if (!strcmp(c, "ls")) return cmd_ls(argc, argv);
     if (!strcmp(c, "sha256")) return cmd_sha256(argc, argv);
     if (!strcmp(c, "cmp")) return cmd_cmp(argc, argv);
+    if (!strcmp(c, "mkdir")) return cmd_mkdir(argc, argv);
+    if (!strcmp(c, "copy")) return cmd_copy(argc, argv);
+    if (!strcmp(c, "copyas")) return cmd_copyas(argc, argv);
+    if (!strcmp(c, "touch")) return cmd_touch(argc, argv);
+    if (!strcmp(c, "rm")) return cmd_rm(argc, argv);
+    if (!strcmp(c, "pyconst")) return cmd_pyconst(argc, argv);
     die("unknown command %s", c);
     return 2;
 }

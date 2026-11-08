@@ -11,7 +11,9 @@
  * Functions that change existing translations issue TLB shootdowns for the
  * address space themselves and free pages only afterwards. */
 
-#define UVM_MAX_VMAS 64
+/* 1.1: the region list grows on demand (toolchains map many files and
+ * thread stacks); 64 fixed slots until 1.0. */
+#define UVM_MAX_VMAS 8192
 
 enum vma_prot { VMA_R = 1, VMA_W = 2, VMA_X = 4 };
 enum vma_kind { VMA_ANON = 0, VMA_IMAGE = 1, VMA_STACK = 2, VMA_HEAP = 3, VMA_SHARED = 4 };
@@ -36,8 +38,8 @@ struct vma {
 struct mm {
     uint64_t *pml4;
     phys_addr_t pml4_phys;
-    struct vma vma[UVM_MAX_VMAS];
-    int nvma;
+    struct vma *vma; /* kmalloc'd, vcap entries */
+    int nvma, vcap;
     uint64_t brk_base, brk; /* heap: [brk_base, ALIGN_UP(brk)) */
     uint64_t faults, cow_copies;
     /* 0.9 */

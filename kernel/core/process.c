@@ -361,11 +361,13 @@ static int load_image(const char *path, const struct argblock *a, const struct p
         return AE_ACCES;
     if (st.size > PROC_MAX_IMAGE)
         return AE_NOEXEC;
-    uint8_t *file = kmalloc(st.size ? st.size : 1);
-    if (!file)
-        return AE_NOMEM;
+    /* 1.1: the file is read in place (initramfs, RAM files) or through a
+     * temporary kernel view of its pages (/work), not copied into the
+     * kernel heap: toolchain binaries are larger than the heap. */
+    const uint8_t *file = NULL;
+    void *view = NULL;
     size_t len = 0;
-    r = vfs_read_file(path, file, st.size, &len);
+    r = vfs_map_file(path, &file, &len, &view);
     struct elf_image img;
     if (r == VFS_OK) {
         int e = elf_validate(file, len, AURORA_USER_BASE, AURORA_USER_LIMIT, &img);
@@ -375,11 +377,11 @@ static int load_image(const char *path, const struct argblock *a, const struct p
         }
     }
     if (r) {
-        kfree(file);
+        vfs_unmap_file(view);
         return r;
     }
     if (mm_create(out)) {
-        kfree(file);
+        vfs_unmap_file(view);
         return AE_NOMEM;
     }
     bool ok = true;
@@ -403,7 +405,7 @@ static int load_image(const char *path, const struct argblock *a, const struct p
         int e = elf_relocate(file, len, &img, bias, put_reloc, &rc, &nrel);
         if (e != ELF_OK) {
             klog("proc: %s rejected: %s", path, elf_strerror(e));
-            kfree(file);
+            vfs_unmap_file(view);
             mm_destroy(out);
             return AE_NOEXEC;
         }
@@ -471,7 +473,7 @@ static int load_image(const char *path, const struct argblock *a, const struct p
         res->entry = img.entry + bias;
         kfree(blk);
     }
-    kfree(file);
+    vfs_unmap_file(view);
     if (!ok) {
         mm_destroy(out);
         return AE_NOMEM;

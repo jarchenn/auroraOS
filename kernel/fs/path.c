@@ -3,7 +3,7 @@
  *  - Repeated and trailing slashes are ignored.
  *  - "." is dropped; ".." removes the previous component; ".." at the root
  *    stays at the root.
- *  - Components must be 1..63 chars from [A-Za-z0-9._-] and not "." or "..".
+ *  - Components must be 1..63 chars from [A-Za-z0-9._+-] and not "." or "..".
  */
 #include "fs/vfs.h"
 #include "lib.h"
@@ -16,8 +16,9 @@ bool vfs_valid_name(const char *name, size_t len)
         return false;
     for (size_t i = 0; i < len; i++) {
         char c = name[i];
+        /* 1.1: '+' too (c++ directories, g++ & co. in source trees). */
         bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
-                  c == '.' || c == '_' || c == '-';
+                  c == '.' || c == '_' || c == '-' || c == '+';
         if (!ok)
             return false;
     }
