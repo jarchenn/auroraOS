@@ -1620,6 +1620,22 @@ int fat32_rename(struct fat32 *fs, const char *from, const char *to)
     return cache_flush(fs);
 }
 
+/* FSInfo's free count is only a hint, and other systems leave it stale
+ * (found with pyfatfs in tools/storage2_test.py): count the FAT. */
+int fat32_count_free(struct fat32 *fs)
+{
+    uint32_t nfree = 0;
+    for (uint32_t c = 2; c < fs->clusters + 2; c++) {
+        uint32_t v;
+        int r = fat_get(fs, c, &v);
+        if (r)
+            return r;
+        nfree += v == 0;
+    }
+    fs->free_count = nfree;
+    return 0;
+}
+
 /* Volume label: the root directory's label entry, else the boot sector's. */
 struct labelck {
     char *out;

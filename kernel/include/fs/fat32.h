@@ -111,6 +111,8 @@ int fat32_rmdir(struct fat32 *fs, const char *path);           /* FAT_E_NOTEMPTY
 /* Renames or moves; the target must not exist (except a change of case). */
 int fat32_rename(struct fat32 *fs, const char *from, const char *to);
 void fat32_label(struct fat32 *fs, char out[12]);
+/* Sets fs->free_count from the FAT itself (FSInfo is only a hint). */
+int fat32_count_free(struct fat32 *fs);
 bool fat32_name_ok(const char *name);
 int fat_utf8_to_utf16(const char *s, uint16_t *out, int cap);
 bool fat_utf16_to_utf8(const uint16_t *u, int n, char *out, size_t cap);

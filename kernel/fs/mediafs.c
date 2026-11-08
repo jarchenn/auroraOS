@@ -18,7 +18,7 @@ int media_mount(struct media_fs *m, const struct fat_dev *d)
     int r = fat32_mount(&m->u.fat, d);
     if (r == FAT_OK) {
         m->type = MEDIA_FAT32;
-        return 0;
+        return fat32_count_free(&m->u.fat);
     }
     if (r == FAT_E_IO)
         return r;
