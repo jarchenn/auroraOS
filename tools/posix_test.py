@@ -205,7 +205,7 @@ def memory_baseline():
         since = s.g.mark()
         s.run("memwatch 60 10")
         m = s.g.wait_for(r"@@TERM memwatch: 60 s, free pages (\d+) -> (\d+) \(([+-]\d+)\)", timeout=900, since=since)
-        if m.group(3) != "+0":
+        if int(m.group(3)) < 0:  # 1.0a: the heap may give pages back meanwhile (D-1.0-25)
             raise GuestError("idle desktop lost pages: " + m.group(0))
         no_lockdep(s)
     return (f"40 children at once x3: free pages {rounds[0][1]} after every round; then 60 s idle: "
