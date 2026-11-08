@@ -75,11 +75,25 @@ same compile, archive and link commands, rewritten for Aurora's paths, and
 ships the sources and headers those commands read (taken from Ninja's
 dependency log). `python tools/selfhost_test.py --compiler` runs it on
 Aurora: the clang built by the host compiles and links `llvm-tblgen` (an
-LLVM program of 282 translation units) and a sample of clang's own
-translation units, then the rebuilt `llvm-tblgen` regenerates
-`IntrinsicEnums.inc`. Everything is compared with the host's files. See
-`STATUS.md` for what was achieved and how long the full self-rebuild of
-clang would take under QEMU's TCG.
+LLVM program of 282 translation units), the rebuilt `llvm-tblgen`
+regenerates `IntrinsicEnums.inc`, and then either a sample of clang's own
+translation units (`--sample N`, about an hour) or, with `--sample 0`, the
+whole of `bin/clang`: 2,363 translation units, 96 libraries and the link.
+Every object, library and program is compared with the host's files, and
+the clang built on Aurora with the clang that built it (the toolchain
+package's `bin/clang`, the host's cross build of the same source with the
+same commands): identical bytes mean the compiler rebuilt itself. Generated
+headers (TableGen output, CMake's configuration headers) are shipped as the
+host made them; CMake does not run on Aurora. See `STATUS.md` for the
+result and the times.
+
+    python tools/selfhost_test.py --compiler --sample 0 --timeout 55000
+
+`--resume DISK` continues a run that stopped: DISK is a copy of that run's
+exported disk image; its objects, libraries and programs (all built on
+Aurora) go back into the build tree after everything else, so make redoes
+only what that run did not finish. `free -w SECONDS` (logged every 30
+minutes in the compiler run) shows physical memory and the kernel heap.
 
 ## Version control
 

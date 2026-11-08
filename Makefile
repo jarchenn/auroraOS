@@ -110,7 +110,7 @@ dist:
 	$(B) dist
 
 # 1.1 self-hosting (tools/toolchain.py all builds the toolchain first)
-.PHONY: toolchain selfhost selfhost-host selfhost-compiler vcs
+.PHONY: toolchain selfhost selfhost-host selfhost-compiler selfhost-clang vcs
 toolchain:
 	$(PYTHON) tools/toolchain.py all
 
@@ -122,6 +122,9 @@ selfhost-host:
 
 selfhost-compiler:
 	$(PYTHON) tools/selfhost_test.py --compiler
+
+selfhost-clang:   # the whole of bin/clang on Aurora (many hours under TCG)
+	$(PYTHON) tools/selfhost_test.py --compiler --sample 0 --timeout 55000
 
 vcs:
 	$(B) build --variant release
