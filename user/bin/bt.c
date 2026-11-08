@@ -241,8 +241,10 @@ static int checkperm(void)
         return 1;
     }
     stat(BT_SYSTEM_STORE_DIR, &dst);
-    printf("checkperm: %s uid=%u mode=%o; %s uid=%u mode=%o\n", path, (unsigned)st.st_uid,
-           (unsigned)(st.st_mode & 0777), BT_SYSTEM_STORE_DIR, (unsigned)dst.st_uid, (unsigned)(dst.st_mode & 0777));
+    printf("checkperm: file uid=%u mode=%o\n", (unsigned)st.st_uid, (unsigned)(st.st_mode & 0777));
+    printf("checkperm: dir uid=%u mode=%o\n", (unsigned)dst.st_uid, (unsigned)(dst.st_mode & 0777));
+    aurora_test_event("BT_CHECKPERM_MODES file_uid=%u file_mode=%o dir_uid=%u dir_mode=%o", (unsigned)st.st_uid,
+                      (unsigned)(st.st_mode & 0777), (unsigned)dst.st_uid, (unsigned)(dst.st_mode & 0777));
     ok &= st.st_uid == 0 && (st.st_mode & 0077) == 0 && dst.st_uid == 0 && (dst.st_mode & 0077) == 0;
     pid_t pid = fork();
     if (pid == 0) {
@@ -251,8 +253,10 @@ static int checkperm(void)
         int fd = open(path, O_RDONLY);
         int e = errno;
         int fd2 = open(BT_SYSTEM_STORE_DIR "/bonds.copy", O_WRONLY | O_CREAT, 0644);
-        printf("checkperm: as uid 1000: open(bonds) %s (%s), create in the store %s\n", fd < 0 ? "refused" : "ALLOWED",
-               fd < 0 ? strerror(e) : "-", fd2 < 0 ? "refused" : "ALLOWED");
+        printf("checkperm: uid 1000 read: %s\n", fd < 0 ? strerror(e) : "ALLOWED");
+        printf("checkperm: uid 1000 create: %s\n", fd2 < 0 ? "refused" : "ALLOWED");
+        aurora_test_event("BT_CHECKPERM_USER read=%s create=%s", fd < 0 ? "refused" : "allowed",
+                          fd2 < 0 ? "refused" : "allowed");
         _exit(fd < 0 && fd2 < 0 ? 0 : 1);
     }
     int stv = 1;

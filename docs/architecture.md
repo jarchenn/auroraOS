@@ -33,6 +33,7 @@ runs every 0.8 driver under those protections.
         HDA (/dev/audio), xHCI (usb task: HID, hubs, mass storage) (0.8)
         init (pid 1) ─► AURORA_BOOT_OK ─► power_main (task 0: restart/power-off)
         init ─► /system/bin/display (restarted if it exits) ─► welcome, apps
+        init ─► /system/bin/btd (2.1, restarted if it exits) ─► /dev/usbraw0, /dev/inputinject
 ```
 
 ## Source layout
@@ -55,6 +56,8 @@ runs every 0.8 driver under those protections.
 | `kernel/core/` (0.9) | hardening status and self-tests, CSPRNG, clocks, rlimits/OOM killer, kcov, UBSan runtime; `fs/wlog.c` is the test-build block write log |
 | `kernel/fs/` | path rules, VFS core + open-file table, ramfs and read-only backends, initramfs parser, PFS (persistent, copy-on-write) |
 | `kernel/graphics/` | rect math, surfaces + primitives (shared with user space), diagnostic console |
+| `kernel/drivers/usb_raw.c` (2.1) | the USB raw interface node `/dev/usbraw<N>` (Bluetooth HCI transport for user space) and, in `input_dev.c`, `/dev/inputinject`; see [bluetooth.md](bluetooth.md) |
+| `user/bt/` (2.1) | the Bluetooth host stack: portable protocol library (HCI, L2CAP, ATT/GATT, SMP, SDP, HID) + `btd`, the service; see [bluetooth.md](bluetooth.md) |
 | `user/gui/` | 0.7 desktop: display server, client library + toolkit + dialogs, TrueType text, apps (see [desktop.md](desktop.md)) |
 | `tools/` | build driver, image writer, initramfs packer, asset generator, QEMU harness and tests |
 | `tests/host/` | host-side unit tests for the portable modules |

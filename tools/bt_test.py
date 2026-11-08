@@ -141,6 +141,33 @@ class Session:
             return self.wait(expect, timeout=timeout, since=since)
         return None
 
+    def settings_open(self):
+        """The id of an open Settings window, or None."""
+        s = self.g.serial()
+        opened = re.findall(r"@@WIN_OPEN id=(\d+) app=Settings", s)
+        if not opened:
+            return None
+        wid = opened[-1]
+        return None if re.search(r"@@WIN_CLOSE id=" + wid + r"\b", s) else wid
+
+    def close_settings(self, dev):
+        wid = self.settings_open()
+        if wid:
+            since = self.g.mark()
+            self.key(dev, 0x1A, 0x01)          # Ctrl+W
+            self.wait(r"@@WIN_CLOSE id=" + wid + r"\b", timeout=30, since=since)
+            time.sleep(0.5)
+
+    def classic_back(self, since, attempts=20):
+        """Classic HID devices reconnect by paging the host when they wake:
+        wake the simulated one until the host reports it connected."""
+        for _ in range(attempts):
+            if re.search(r"@@BT connected " + CKBD, self.g.serial()[since:]):
+                return
+            self.w.ckbd.wake()
+            time.sleep(3)
+        self.wait(r"@@BT connected " + CKBD, timeout=30, since=since)
+
     def btd_pid(self):
         return int(re.findall(r"@@BTD_START pid=(\d+)", self.g.serial())[-1])
 
@@ -302,6 +329,13 @@ def disconnect_reconnect():
 @scenario
 def settings_pair_classic():
     s = session()
+    try:
+        return _settings_pair_classic(s)
+    finally:
+        s.close_settings(s.w.kbd)   # whatever happened, later scenarios type into the Terminal
+
+
+def _settings_pair_classic(s):
     s.w.ckbd.start_pairing_mode()
     since = s.g.mark()
     s.key(s.w.kbd, 0x21, 0x01)                 # Ctrl+4: Settings
@@ -332,10 +366,7 @@ def settings_pair_classic():
     how = s.wait(r"@@BT paired " + CKBD + r" (.*)$", timeout=90, since=since3)
     s.wait(r"@@BT connected " + CKBD + r" keyboard br", timeout=90, since=since3)
     shot = s.g.screendump(OUT / "bt" / "settings-bluetooth.png")
-    since4 = s.g.mark()
-    s.key(s.w.ckbd, 0x1A, 0x01)                # Ctrl+W with the classic keyboard: close Settings
-    s.wait(r"@@WIN_CLOSE|@@CLIENT_GONE app=Settings|@@WIN_FOCUS .*app=Terminal", timeout=30, since=since4)
-    time.sleep(0.5)
+    s.close_settings(s.w.ckbd)                 # Ctrl+W typed on the classic keyboard
     s.run(s.w.ckbd, "echo bt-classic-OK", r"@@TERM bt-classic-OK")
     return (f"Settings > Bluetooth driven with the Bluetooth keyboard: Scan listed the classic keyboard (row "
             f"{idx}); Pair showed passkey {m.group(1)} in Settings; {how.group(1)} (controller SSP, passkey "
@@ -364,11 +395,13 @@ def bond_permissions():
     s = session()
     since = s.g.mark()
     s.run(s.w.kbd, "bt checkperm", r"@@BT_CHECKPERM ok=(\d)")
-    m = s.wait(r"checkperm: (\S+) uid=(\d+) mode=(\d+); (\S+) uid=(\d+) mode=(\d+)", timeout=10, since=since)
+    m = s.wait(r"@@BT_CHECKPERM_MODES file_uid=(\d+) file_mode=(\d+) dir_uid=(\d+) dir_mode=(\d+)", timeout=10,
+               since=since)
+    u = s.wait(r"@@BT_CHECKPERM_USER read=(\w+) create=(\w+)", timeout=10, since=since)
     ok = s.wait(r"@@BT_CHECKPERM ok=(\d)", timeout=10, since=since)
     check(ok.group(1) == "1", "bond store readable or writable by uid 1000: " + s.g.serial()[since:][-600:])
-    return (f"{m.group(1)} uid {m.group(2)} mode {m.group(3)}, {m.group(4)} uid {m.group(5)} mode {m.group(6)}; "
-            f"a child at uid 1000 got EACCES opening the bonds and creating a file in the store")
+    return (f"/home/.system/bluetooth/bonds uid {m.group(1)} mode {m.group(2)}, its directory uid {m.group(3)} "
+            f"mode {m.group(4)}; a child at uid 1000: read {u.group(1)}, create in the store {u.group(2)}")
 
 
 @scenario
@@ -407,17 +440,12 @@ def kill_btd_recover():
     s = session()
     pid = s.btd_pid()
     since = s.g.mark()
-    s.run(s.w.kbd, f"kill -9 {pid}")
+    s.run(s.w.kbd, f"kill {pid}")              # the Terminal's kill sends SIGKILL
     s.wait(r"@@SERVICE_EXIT name=btd status=", timeout=30, since=since)
     new = s.wait(r"@@BTD_START pid=(\d+)", timeout=60, since=since)
     for addr in (KBD, MOUSE):
         s.wait(r"@@BT connected " + addr, timeout=120, since=since)
-    for _ in range(20):
-        if re.search(r"@@BT connected " + CKBD, s.g.serial()[since:]):
-            break
-        s.w.ckbd.wake()
-        time.sleep(3)
-    s.wait(r"@@BT connected " + CKBD, timeout=60, since=since)
+    s.classic_back(since)
     s.run(s.w.kbd, "echo bt-recovered-OK", r"@@TERM bt-recovered-OK")
     serial = s.g.serial()[since:]
     check("AURORA_PANIC" not in serial, "kernel panic")
@@ -437,6 +465,7 @@ def adapter_hang_recovery():
     s.wait(r"@@USBRAW_BIND node=0 vid=0a12 pid=0001 iface=0 gen=(\d+)", timeout=60, since=since)
     s.wait(r"@@BT state on", timeout=60, since=since)
     s.wait(r"@@BT connected " + KBD, timeout=120, since=since)
+    s.classic_back(since)
     s.run(s.w.kbd, "echo bt-unhung-OK", r"@@TERM bt-unhung-OK")
     check(s.w.usb.usb_resets >= 1, "QEMU sent no USB reset to the adapter")
     return (f"command {m.group(1)} timed out; btd asked the kernel to reset the adapter's port "

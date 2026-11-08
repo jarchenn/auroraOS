@@ -143,7 +143,7 @@ bool bt_bond_parse_line(const char *line, struct bt_bond *b)
     b->br = x;
     if (!field(line, "addr", v, sizeof v) || !bt_addr_parse(v, &b->addr))
         return false;
-    if (!num(line, "type", 1, &x))
+    if (!num(line, "type", 0x10, &x) || (x > 1 && x != BT_ADDR_BREDR))
         return false;
     b->addr_type = (uint8_t)x;
     if (!num(line, "kind", 3, &x))

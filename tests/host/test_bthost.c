@@ -440,12 +440,15 @@ TEST(bond_records)
     b.valid = b.br = true;
     bt_addr_parse("00:1F:20:11:22:33", &b.addr);
     memset(b.linkkey, 0x42, 16);
+    b.addr_type = BT_ADDR_BREDR; /* as host.c records classic devices (found by make bt) */
+    strcpy(b.name, "Aurora Sim Classic Keyboard");
     b.keytype = 8;
     b.rmap_len = 3;
     memcpy(b.rmap, "\x05\x01\x09", 3);
     n = bt_bond_format(&b, line, sizeof line);
     CHECK(bt_bond_parse_line(line, &c));
-    CHECK(c.br && c.keytype == 8 && c.rmap_len == 3 && !memcmp(c.linkkey, b.linkkey, 16));
+    CHECK(c.br && c.keytype == 8 && c.rmap_len == 3 && !memcmp(c.linkkey, b.linkkey, 16) && c.addr_type == BT_ADDR_BREDR);
+    CHECK_STR(c.name, "Aurora Sim Classic Keyboard");
     /* malformed lines are refused as a whole */
     CHECK(!bt_bond_parse_line("bond v=2 br=0", &c));
     CHECK(!bt_bond_parse_line("hello", &c));

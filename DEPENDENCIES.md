@@ -111,3 +111,14 @@ texts are installed under `/system/licenses/`.
 The BearSSL archive is only unpacked (links and out-of-tree paths rejected);
 Aurora compiles it from `src/` against newlib. The CA bundle is a data file,
 not executed. Any Python that reads these downloaded files runs with `-I`.
+
+## Since 2.1: Bluetooth adapter firmware
+
+| Component | Version | Source | Integrity | License | Used for |
+|---|---|---|---|---|---|
+| MediaTek MT7921 Bluetooth firmware (linux-firmware) | `mediatek/BT_RAM_CODE_MT7961_1_2_hdr.bin` (533,870 bytes, WHENCE version 20260224111243) and `mediatek/BT_RAM_CODE_MT7961_1a_2_hdr.bin` (494,705 bytes), linux-firmware commit **a2dcb924f0897368b0b4f305cbf9808cdda90ce0** (tag 20261019) | https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/mediatek/BT_RAM_CODE_MT7961_1_2_hdr.bin?id=a2dcb924f0897368b0b4f305cbf9808cdda90ce0 (and `..._1a_2_hdr.bin`, `LICENSES/LICENCE.mediatek`) | SHA-256 `7a440a0f7404c73a2f03d8cc0475ac9f7fdc931b494dce37705e7d578153dbae` (1_2), `671d18fd594a73bc4747c1922b17271878c8bb26fa8fd122238e797d52e337e9` (1a_2), licence `a90d3f66704d85889945fec5525ea77622549da83aced1aac99828383f8f1805`; downloaded and inspected on 2026-11-08, checked with the size by `tools/fetch_deps.py` | LICENCE.mediatek: redistributable for use with devices containing MediaTek chipsets (`/system/licenses/linux-firmware-LICENCE.mediatek`) | `/system/firmware/mediatek/`: downloaded by btd into the RZ608 (USB 0e8d:0608) adapter (D-2.1-3). The CI simulator compares every downloaded section with the same file |
+
+The Bluetooth host stack (`user/bt`), the simulator (`tools/btsim.py`) and
+its pure-Python crypto (`tools/bt_crypto.py`) are original code; the
+MediaTek firmware-download protocol was learned by reading Linux's btmtk
+driver. No Bluetooth library (BlueZ, Bumble) is used or downloaded.

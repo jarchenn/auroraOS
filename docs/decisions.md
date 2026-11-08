@@ -916,3 +916,120 @@ D-0.9-N so the two sets never collide.
   allocating and poisoning a 4 KiB block per 64-byte I/O cost ~58 µs, ten
   times the system call itself, hiding any per-call saving. It speeds up the
   plain system calls as much as the ring.
+
+# 2.1: Bluetooth adapter and input devices
+
+## D-2.1-1: the stack runs in user space; the USB transport is a kernel "raw interface" node until 2.0c
+
+* **Choice:** transport, host stack and pairing all run in user space (one
+  service, `btd`, plus the UI clients as agents). The kernel's only new
+  Bluetooth code is generic: `kernel/drivers/usb_raw.c` claims a USB
+  interface (Bluetooth HCI class E0/01/01, or a listed vendor:product) and
+  exposes it as `/dev/usbraw<N>` (root only, one opener): records from the
+  interrupt and bulk IN endpoints, bulk OUT writes, control transfers and a
+  port reset by ioctl. No system call was added (none needed: read, write,
+  ioctl, poll on a device node).
+* **Why:** the plan puts the stack in user space on 2.0c's driver framework,
+  which is not in this base (2.0b/c come later). The node is the smallest
+  kernel surface that lets the user-space stack own the adapter; it uses the
+  2.0a DMA API, holds endpoints instead of dropping data, and is what 2.0c
+  replaces with a capability-scoped device handle (the record format can
+  stay). The kernel-stopgap alternative (stack in the kernel) was rejected:
+  a crash would take the system down, which is what 2.1 must avoid.
+
+## D-2.1-2: Bluetooth input enters through /dev/inputinject into the USB HID queue
+
+* **Choice:** btd writes ready-made `struct aurora_input_event` records to a
+  root-only node; the kernel validates them (type, key code range, flags)
+  and queues them exactly like USB HID records; reading the node returns
+  the keyboard LED bits when the display server changes them.
+* **Why:** "the same input path" as USB HID: the display server (the single
+  owner of `/dev/input`) needs no change and cannot tell the keyboards
+  apart; the reports themselves go through 0.8e's parser in btd.
+
+## D-2.1-3: adapters: MediaTek MT7921 (RZ608) with firmware, and one firmware-free class
+
+* **Choice:** exactly two families: the MT7921 family via 0e8d:0608 (chip id
+  0x7961; firmware `BT_RAM_CODE_MT7961_1_2_hdr.bin` or the `1a` variant by
+  the chip's flavor bit, from linux-firmware commit a2dcb924f089 / tag
+  20261019, SHA-256 pinned, shipped in `/system/firmware`), and any adapter
+  presenting a standard HCI interface with no vendor setup (CSR8510 A10
+  class, 0a12:0001). Every further chipset is a separate decision.
+* **Why:** the plan's choice. The MediaTek protocol follows Linux's btmtk
+  (read for interoperability; the code is original): register reads, a
+  subsystem reset, WMT section query + 250-byte blocks (first block flag 1,
+  middle 2, last 3; sections with no payload skipped), function on.
+
+## D-2.1-4: restart-safety: init supervises btd
+
+* **Choice:** init's service table now holds the display server and btd;
+  each is restarted when it exits (at most 5 times a minute). A new btd
+  resets the controller; bonded devices reconnect.
+* **Why:** the acceptance test kills the host-stack service mid-session.
+  2.0c's supervisor replaces init's table; nothing in btd assumes init.
+
+## D-2.1-5: bond keys: a root-only system store for input devices; per-user stores as an interface
+
+* **Choice:** `/home/.system/bluetooth/bonds`, directories 0700, file 0600,
+  root, atomically rewritten. Input devices are always bonded there so
+  they work at the login screen. `bondstore.h` defines `BT_STORE_USER`
+  (`<home>/.bluetooth/bonds`) with `bt_store_user_home()` as the 1.3
+  merge point (returns NULL today, so no per-user store exists yet).
+* **Why:** the plan's likely answer ("the login screen needs the
+  keyboard"); 1.3 accounts are not in this base. Keys are overwritten when
+  a bond is forgotten.
+
+## D-2.1-6: LE legacy pairing is implemented as a fallback
+
+* **Choice:** Secure Connections is always requested; when the device does
+  not support it the stack uses LE legacy pairing (Just Works or passkey,
+  STK via c1/s1, then the device's distributed LTK/EDIV/Rand and IRK). The
+  bond records which was used and `bt status`/the log say so.
+* **Why:** the plan allows legacy pairing "only if a target device requires
+  it". The M720 Triathlon is a 2016 Bluetooth 4.x design and may not offer
+  Secure Connections (not verifiable without the device), and refusing
+  pairing would leave it unusable. Legacy pairing is weaker (passive
+  eavesdropping of Just Works/passkey); this is recorded and visible.
+
+## D-2.1-7: IO capabilities and MITM
+
+* **Choice:** LE: KeyboardDisplay, MITM + bonding + SC requested; a keyboard
+  (KeyboardOnly) gets Passkey Entry with our displayed passkey; mice get
+  Just Works. BR/EDR: DisplayYesNo, MITM general bonding; unauthenticated
+  link keys are not stored. Keys under 16 bytes are refused.
+* **Why:** keyboards are the devices an attacker most wants to impersonate,
+  and they can type a passkey.
+
+## D-2.1-8: the host is always central; reconnection by background scanning
+
+* **Choice:** no advertising, no peripheral role. While a bonded LE device
+  is not connected, a passive scan runs and the host connects when it
+  advertises (resolving private addresses with stored IRKs); classic HID
+  devices reconnect themselves (page scan on while a classic bond exists).
+* **Why:** the simplest model that covers HID devices; the filter accept
+  list and controller-side address resolution are not needed for one or
+  two devices and differ between controllers.
+
+## D-2.1-9: the CI controller is our own simulator over usb-redir, not Bumble
+
+* **Choice:** `tools/btsim.py` implements the usbredir protocol (QEMU's
+  `-device usb-redir` + `-chardev socket`), an HCI controller with CSR8510
+  and MT7921 personalities, and scripted devices; its pairing crypto is an
+  independent pure-Python implementation checked against the spec samples.
+* **Why:** QEMU 11.1 on Windows has `usb-redir` (it needs the 64-bit-ids,
+  32-bit-bulk-length and ep-info-max-packet-size capabilities on xHCI, which
+  the simulator offers). Google's Bumble was evaluated: it would bring a
+  pip dependency tree to pin (cryptography and others) and its controller
+  emulation does not model the MediaTek firmware download or check host
+  flow control; a second, independent SMP/crypto implementation is also
+  what makes a passing pairing meaningful. Stdlib only, nothing downloaded,
+  the host's real Bluetooth adapter is never touched.
+
+## D-2.1-10: hid_parse.c accepts report IDs up to 255
+
+* **Choice:** per-ID bit offsets are kept for all 255 IDs (16-bit) instead
+  of 16; reports larger than 65535 bits are refused.
+* **Why:** Logitech descriptors carry HID++ reports with IDs 0x10/0x11 next
+  to the keyboard and mouse reports; the 0.8e limit refused the whole
+  descriptor. The USB HID driver benefits as well; the `hid` host suite and
+  fuzz target still pass.
