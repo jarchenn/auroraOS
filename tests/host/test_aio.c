@@ -261,6 +261,16 @@ TEST(corrupt_sq_tail_rejected)
         aio_cq_post(&s.core, (uint64_t)i, 0, 0);
     CHECK_EQ(s.core.cq_tail, 32);
     CHECK_EQ(s.core.bl_count, 32);
+    /* Republishing repairs every kernel-owned field. */
+    s.core.hdr->sq_head = 777;
+    s.core.hdr->cq_tail = 888;
+    s.core.hdr->cq_entries = 5;
+    aio_core_republish(&s.core);
+    CHECK_EQ(s.core.hdr->sq_head, 16);
+    CHECK_EQ(s.core.hdr->cq_tail, 32);
+    CHECK_EQ(s.core.hdr->sq_mask, 15);
+    CHECK_EQ(s.core.hdr->cq_mask, 31);
+    CHECK_EQ(s.core.hdr->cq_entries, 32);
     sim_free(&s);
 }
 

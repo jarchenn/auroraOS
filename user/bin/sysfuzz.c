@@ -205,11 +205,8 @@ static long do_syscall(long nr, long a, long b, long c, long d, long e, long f);
 static void ring_round(struct worker *w, uint64_t *cov, long *ncov)
 {
     *ncov = 0;
-    if (!w->have_ring) {
-        if (aring_queue_init(16, &w->ring, 0) != 0)
-            return;
-        w->have_ring = 1;
-    }
+    if (w->have_ring <= 0)
+        return; /* never made, or its descriptor was closed by a random close() */
     struct aring *r = &w->ring;
     unsigned k = (unsigned)(xr(&w->seed) % 9);
     for (unsigned i = 0; i < k; i++) {
@@ -247,16 +244,16 @@ static void ring_round(struct worker *w, uint64_t *cov, long *ncov)
     *ncov = aurora_kcov(AURORA_KCOV_READ, COV_CAP, cov);
     aurora_kcov(AURORA_KCOV_DISABLE, 0, NULL);
     w->ring_rounds++;
-    /* The kernel trusts none of our indexes; resynchronize with its own, or
-     * start over when we scribbled on them (or the fd was closed by a
-     * random close()). */
-    if (e == -AURORA_EBADF || c == 2 || (xr(&w->seed) % 64) == 0) {
-        if (e != -AURORA_EBADF)
-            close(r->fd);
-        munmap(r->map, r->map_size);
-        w->have_ring = 0;
+    /* The kernel trusts none of our indexes and rewrites the fields it owns
+     * on every entry: resynchronize with them. The region is never unmapped
+     * or remade (a new one could land in a hole of the memory sandbox,
+     * which random munmap/mmap calls would then take away). */
+    if (e == -AURORA_EBADF) {
+        w->have_ring = -1;
         return;
     }
+    if (c == 2) /* scribbled on kernel-owned fields: one entry repairs them */
+        do_syscall(SYS_AIO_ENTER, r->fd, 0, 0, 0, 0, 0);
     uint32_t khead = __atomic_load_n(&r->hdr->sq_head, __ATOMIC_ACQUIRE);
     r->sqe_tail = khead;
     __atomic_store_n(&r->hdr->sq_tail, khead, __ATOMIC_RELEASE);
@@ -463,6 +460,20 @@ int main(int argc, char **argv)
     aurora_test_event("FUZZ_START threads=%d seconds=%d syscalls=%d", threads, seconds, SYS_COUNT_09);
     static struct worker workers[8];
     pthread_t tid[8];
+    /* 2.0d: one ring per worker, made before any worker runs (so before the
+     * sandbox has holes) and moved to a high descriptor that random calls
+     * are unlikely to close. */
+    for (int i = 0; i < threads; i++) {
+        struct aring *r = &workers[i].ring;
+        if (aring_queue_init(16, r, 0) == 0) {
+            int hi = 60 - i;
+            if (dup2(r->fd, hi) == hi) {
+                close(r->fd);
+                r->fd = hi;
+            }
+            workers[i].have_ring = 1;
+        }
+    }
     for (int i = 0; i < threads; i++) {
         workers[i].seed = g_seed + (uint64_t)i * 0x1000193u + 1;
         pthread_create(&tid[i], NULL, worker_main, &workers[i]);
@@ -485,10 +496,22 @@ int main(int argc, char **argv)
             uint64_t rr = 0;
             for (int i = 0; i < threads; i++)
                 rr += workers[i].ring_rounds;
-            aurora_test_event("FUZZ_PROGRESS t=%llu iters=%llu coverage=%u corpus_new=%llu findings=%llu ring_rounds=%llu",
+            /* The fuzzer's own memory: its RLIMIT_AS (random setrlimit
+             * calls can lower it) and its resident size. */
+            struct aurora_rlimit as = { 0, 0 };
+            aurora_getrlimit(AURORA_RLIMIT_AS, &as);
+            static struct aurora_procs ps;
+            uint64_t rss = 0;
+            if (aurora_proclist(&ps) == 0)
+                for (uint32_t i = 0; i < ps.n; i++)
+                    if (ps.p[i].pid == getpid())
+                        rss = ps.p[i].mem_kib;
+            aurora_test_event("FUZZ_PROGRESS t=%llu iters=%llu coverage=%u corpus_new=%llu findings=%llu ring_rounds=%llu "
+                              "as_limit=%llx rss_kib=%llu",
                               (unsigned long long)((aurora_uptime_ms() - start) / 1000),
                               (unsigned long long)(beats > it ? beats : it), cov, (unsigned long long)nw,
-                              (unsigned long long)fd, (unsigned long long)rr);
+                              (unsigned long long)fd, (unsigned long long)rr, (unsigned long long)as.cur,
+                              (unsigned long long)rss);
             /* Stall detector: a worker whose beat counter did not move for
              * 10 s is reported with the call it is stuck in. */
             static uint64_t lastbeat[8], stuck_for[8];

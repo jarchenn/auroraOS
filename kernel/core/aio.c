@@ -518,6 +518,7 @@ long aio_enter(struct process *p, int fd, uint64_t to_submit, uint64_t min_compl
         return ret;
     }
     r->st.enters++;
+    aio_core_republish(&r->core); /* repair kernel-owned fields the program may have written */
     progress(r, p);
     uint32_t submitted = 0;
     if (to_submit) {

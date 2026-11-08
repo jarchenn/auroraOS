@@ -56,6 +56,19 @@ void aio_core_init(struct aio_core *c, const struct aio_layout *l, aio_at_fn at,
     h->sq_invalid = 0;
 }
 
+void aio_core_republish(struct aio_core *c)
+{
+    struct aurora_aio_ring *h = c->hdr;
+    h->sq_entries = c->sq_entries;
+    h->sq_mask = c->sq_mask;
+    h->cq_entries = c->cq_entries;
+    h->cq_mask = c->cq_mask;
+    h->sqes_off = c->sqes_off;
+    h->cqes_off = c->cqes_off;
+    __atomic_store_n(&h->sq_head, c->sq_head, __ATOMIC_RELEASE);
+    __atomic_store_n(&h->cq_tail, c->cq_tail, __ATOMIC_RELEASE);
+}
+
 int aio_sq_pending(struct aio_core *c, uint32_t *n)
 {
     uint32_t tail = __atomic_load_n(&c->hdr->sq_tail, __ATOMIC_ACQUIRE);

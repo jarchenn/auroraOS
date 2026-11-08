@@ -60,6 +60,10 @@ struct aio_core {
 /* Writes the header's informational fields and zeroes the indexes. */
 void aio_core_init(struct aio_core *c, const struct aio_layout *l, aio_at_fn at, void *ctx,
                    struct aurora_aio_cqe *backlog);
+/* Rewrites every kernel-owned header field (sq_head, cq_tail, sizes, masks,
+ * offsets) from the kernel's copies, repairing whatever the program wrote
+ * there. Done on every SYS_AIO_ENTER. */
+void aio_core_republish(struct aio_core *c);
 
 /* Number of published, unconsumed SQEs; AE_INVAL if sq_tail is more than
  * sq_entries ahead of the kernel's sq_head (a corrupt or malicious tail). */
