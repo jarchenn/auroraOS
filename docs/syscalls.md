@@ -4,10 +4,12 @@
      kernel/core/syscall.c and user/libc/src. Do not edit; run the script.
      `build.py test` fails when this file is out of date. -->
 
-**The ABI is not frozen yet.** 0.9 is still adding calls; the 1.0b
-interface freeze will version it. Until then numbers and structures may
-change between releases. Programs should use the libc functions, not raw
-numbers.
+**Frozen at 1.0 (ABI version 1.0, `AURORA_ABI_VERSION`).** Every number,
+structure layout, errno value and constant here is part of the stable ABI:
+1.x releases may only add (new calls, new constants, meanings for `spare`
+fields). The machine-checked list is `tests/abi/abi-1.0.h`; the rules,
+the process entry and the protocols are in [abi/](abi/README.md).
+Programs should still prefer the libc functions to raw numbers.
 
 ## Calling convention
 
@@ -16,8 +18,9 @@ numbers.
 values in [-4095, -1] are negated errno values (`AURORA_E*`, numerically
 the same as newlib's `<errno.h>`). All other registers are preserved.
 Unknown numbers return `-ENOSYS`. Structures use fixed-width types only;
-their layouts are in `kernel/include/abi/aurora_abi.h` and are checked
-against the libc at compile time (`user/libc/src/abi_check.c`).
+their layouts are in `kernel/include/abi/aurora_abi.h`, are checked
+against the libc at compile time (`user/libc/src/abi_check.c`) and against
+the frozen 1.0 table in the kernel, libc and host builds.
 
 ## Calls (120)
 
