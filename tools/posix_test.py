@@ -179,10 +179,10 @@ def fork_1000():
             raise GuestError(f"{m.group(0)} {loss}")
         # the parent's exit (children exit with i % 256, so match its pid)
         s.g.wait_for(rf"@@PROC_EXIT pid={pid} name=forktest status=0 ", timeout=60, since=since)
-        h = re.search(r"@@TERM forktest: heap \+(\d+) pages, objects (\d+) -> (\d+)", s.g.serial()[since:])
+        h = re.search(r"@@TERM forktest: heap ([+-]\d+) pages, objects (\d+) -> (\d+)", s.g.serial()[since:])
         no_lockdep(s)
     return (f"1000 fork/exit cycles: free pages {m.group(1)} -> {m.group(2)}"
-            + (f" (kernel heap high-water +{h.group(1)} pages, heap objects {h.group(2)} -> {h.group(3)})" if h else ""))
+            + (f" (kernel heap {h.group(1)} pages, heap objects {h.group(2)} -> {h.group(3)})" if h else ""))
 
 
 @scenario

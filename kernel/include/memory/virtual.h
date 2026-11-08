@@ -34,6 +34,10 @@ extern struct vmm_info g_vmm;
 void vmm_init(void);
 /* Maps `bytes` (page multiple) of fresh zeroed RAM at va. */
 bool vmm_map_fresh(uint64_t va, size_t bytes);
+/* 1.0a: unmaps [va, va + bytes) of kernel memory mapped by vmm_map_fresh,
+ * flushes every CPU's TLB for it and frees the pages. No spinlock may be
+ * held (TLB shootdown). */
+void vmm_release(uint64_t va, size_t bytes);
 uint64_t vmm_translate(uint64_t va);
 uint64_t vmm_kernel_table_pages(void); /* page-table pages of the kernel half */
 /* Maps device memory (uncached) into the MMIO window; NULL on failure. */
