@@ -420,6 +420,57 @@ a882303 (the desktop-test fix) and pass.
 | upgrade (`tools/upgrade_test.py`) | 3/3 | 3/3 |
 | guide (`tools/guide_test.py`) | 2/2 | 2/2 |
 
+## Integration of 1.0d/1.0g and 1.0e/1.0f (branch `integration`)
+
+`roadmap-0.8` + `roadmap-1.0-release` + `roadmap-1.0-docs`, merged with
+`--no-ff`. Fixes made on the merged tree:
+
+* Reproducibility with the 1.0e knobs: a build with an `AURORA_BUILD_DIR`
+  outside the tree put that path into `kernel.elf` and `aurora.img`. The
+  external directory is now mapped to `./build` (build-directory paths go
+  to clang with forward slashes); `repro_test.py --external-build-dir
+  --version-tag +repro` checks it, and `repro_test.py` ignores a caller's
+  `AURORA_BUILD_DIR`/`AURORA_VERSION_TAG`.
+* Test races found under host load (no retries added): smp stress churn
+  (single-instance apps: wait for the app's own window and its exit);
+  interaction reboot (the new session's Welcome took the focus);
+  interaction `move_to` (one confirmed PS/2 step at a time: QEMU keeps
+  motion it cannot queue until the next input event); hda-wav-playback
+  (QEMU's hda-codec drops whole 2048-frame blocks under host load, now
+  traced with `-trace hda_audio_overrun` and allowed only as traced; guest
+  underrun silence allowed only as counted).
+* Not fixed, seen only under deliberate 2x CPU oversubscription (20-32
+  busy loops on the 16-thread host, beyond normal load): a `LOCKDEP: pmm
+  held for N ms` hold-time warning (the 200 ms watchdog runs on host
+  time, so a descheduled vCPU trips it) and most interaction scenarios
+  timing out. Neither occurred in the runs below.
+
+### Final run (2026-11-07, Windows 11 host, QEMU 11.1, other agents' QEMUs running)
+
+All on commit aebabfc, the chain sequential (`-smp 1` then `-smp 4`).
+
+| Suite | -smp 1 | -smp 4 |
+|---|---|---|
+| host (`build.py test`) | 16/16 (11496 checks; syscall reference current) | 16/16 |
+| check | pass | pass |
+| smoke | 5/5 | 5/5 |
+| interaction | 23/23 | 23/23 |
+| desktop | 10/10 | 10/10 |
+| storage | 5/5 | 5/5 |
+| network | 9/9 | 9/9 |
+| posix | 10/10 | 10/10 |
+| smp | 8/8 | 8/8 |
+| hardware | 12/12 | 12/12 |
+| upgrade | 3/3 | 3/3 |
+| guide | 2/2 | 2/2 |
+
+Once each: `tools/perf_test.py` passed (5 runs; boot to desktop
+7.9-8.8 s, host CPU load median 68 %); `tools/repro_test.py` PASS (1676
+files identical, 351 bookkeeping files differ only by path, 0 differ);
+`repro_test.py --external-build-dir --version-tag +repro` PASS (same
+counts); `make release` (signed, `Good "aurora-release" signature`) and
+`tools/release_test.py` 8/8.
+
 ## Later items
 
 | Item | Status | Evidence |

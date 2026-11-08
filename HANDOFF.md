@@ -85,6 +85,14 @@ Test artefacts (JSON results, serial logs, screenshots) go to
     KNOWN-ISSUES.md, QEMU performance baseline (`make perf`, STATUS.md).
     Open from it: the guest clock runs slow under TCG (lost PIT ticks), and
     pipe wake-ups cost 12 context switches per round trip.
+12. 1.0e/1.0f (branch `roadmap-1.0-docs`): installer upgrade and rollback
+    (two generations on the ESP), PFS format 2, `tools/upgrade_test.py`;
+    user, developer and hardware guides, generated `docs/syscalls.md`
+    (`tools/gen_syscall_ref.py --check` runs with the host tests),
+    SECURITY.md, `tools/vm.py`, `tools/guide_test.py`.
+13. Branch `integration` merges 11 and 12 onto 0.8; fixes and the final
+    run of every suite are in STATUS.md ("Integration of 1.0d/1.0g and
+    1.0e/1.0f").
 
 ## Toolchain on the dev machine (installed with winget)
 
