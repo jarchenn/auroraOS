@@ -3,7 +3,7 @@
 Aurora is an original, experimental x86-64 operating system with a calm,
 software-rendered desktop. It has its own kernel (memory management,
 interrupts, an SMP scheduler for up to 16 CPUs, isolated user processes,
-ACPI and APIC support, drivers), a
+ACPI with an AML interpreter and suspend-to-RAM, APIC support, drivers), a
 persistent filesystem on a VirtIO disk, an IPv4/TCP network stack, a
 POSIX-ish userland, and a desktop that runs in user space: a display server
 (compositor and window manager) and four apps as separate processes,

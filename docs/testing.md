@@ -1,6 +1,6 @@
 # Testing
 
-Layers: host, smoke, interaction, storage, network, SMP, POSIX, desktop and (0.8) hardware drivers in QEMU. Host tests do not replace guest tests. Every guest suite can run with N virtual CPUs (`AURORA_TEST_SMP=N`), and every guest wait fails on a lock-validator (`LOCKDEP`) report as well as on a panic.
+Layers: host, smoke, interaction, storage, network, SMP, POSIX, desktop, (0.8) hardware drivers in QEMU and (1.4) power management and its fuzzers. Host tests do not replace guest tests. Every guest suite can run with N virtual CPUs (`AURORA_TEST_SMP=N`), and every guest wait fails on a lock-validator (`LOCKDEP`) report as well as on a panic.
 
 ## 1. Host unit tests: `make test`
 
@@ -19,6 +19,7 @@ compiler supports them (llvm-mingw on Windows does).
 | memory | 2951 | heap alignment, coalescing, bounded growth over 1000 cycles, double/invalid/interior frees, limits and overflow; page allocator over a simulated map: unique pages, unaligned regions, invalid and double frees, reclaim, contiguous runs |
 
 | acpi | 62 | RSDP/RSDT/XSDT/FADT/MADT/HPET parsing from synthetic tables: checksums, absurd lengths, zero-length and overlong MADT entries, CPU limit, ISO lookup, BIOS-area scan, damaged `\_S5` |
+| acpi_power | 58 | 1.4: decoders of `_BIX`/`_BIF`/`_BST` (types, short packages, out-of-range units and states, >32-bit values, percent with unknown or zero capacity), `_BCL` (sorted, de-duplicated, range), `_PSS` (ordering, zero MHz, too many states), `_PCT` Generic Register Descriptors (truncated, bad length, space, width), string sanitising; uses uACPI objects |
 | elf | 30 | every ELF validation error: truncation, class, type, machine, phdr bounds, segment range, overlap, W+X, entry, size |
 | net | 122 | IPv4/UDP/TCP/ICMP checksums and parsing, truncated and bad-length packets, DNS query building and answer parsing (compression, loops, CNAME, NXDOMAIN), DHCP options |
 | pfs | 61 | format/mount/commit, a simulated power loss after every block write of a commit, torn superblocks, corrupt catalogs, refusing foreign disks, space limits |
@@ -150,6 +151,50 @@ system are driven through the desktop.
 `AURORA_OVMF=qemu` uses QEMU's bundled firmware instead of the pinned one.
 Results: `build/test-results/hardware.json`.
 
+## 10. Power management (1.4): `make power`
+
+`tools/power_test.py` runs the 1.4 acceptance tests on the `test` build with
+S3 enabled in QEMU (`-global PIIX4_PM.disable_s3=0`). **QEMU only**: S3 on
+QEMU resets every device and the CPUs and returns through the firmware's
+real S3 resume path (OVMF and SeaBIOS), which is what the kernel has to
+handle on hardware too, but no laptop firmware, embedded controller or
+power meter was involved. Each cycle is driven by real signals: the guest
+(`powertest cycles N`) requests S3; the harness waits for QMP's `SUSPEND`
+event, sends `system_wakeup`, waits for `WAKEUP` and for the guest's
+`@@PT_CYCLE n=K ok=1` (the kernel's cycle counter, the `suspend` and
+`resume cycle=K` events and monotonic uptime all checked).
+
+| Scenario | What it checks |
+|---|---|
+| s3-100-cycles-devices | 100 consecutive cycles with e1000e, NVMe, AHCI, xHCI (USB keyboard + stick), HDA, a virtio data disk; every driver hook ran 100 times without error; USB devices re-enumerated every cycle; afterwards a DHCP exchange (after the last resume), a 60000-byte HTTP fetch (CRC), NVMe/AHCI/USB-stick data written before the cycles read back, HDA playback bit-exact in QEMU's wav capture, a Terminal command typed on the USB keyboard (no i8042, so every key is a USB HID report), 100 mixer notifications |
+| s3-virtio-net | 10 cycles on virtio-net + virtio-blk: DHCP, HTTP fetch, files on the data disk |
+| s3-seabios | 10 cycles through SeaBIOS's resume path |
+| s3-desktop-entry-points | `systemctl suspend`, Terminal `sleep`, Aurora menu > Sleep and Settings > Display > Sleep each suspend; the screen outside the Terminal and menu bar is pixel-identical after resume; PS/2 keyboard and mouse work afterwards |
+| battery-lid-button | the test SSDT (`tools/ssdt_power.py`) with QEMU's pc-testdev latch: battery/AC/lid status, level/charge/AC change events, the menu-bar indicator, lid close -> suspend, power button -> suspend (`button=suspend`), `_BCM` read back with `_BQC`, a P-state written through `_PCT` and read back by the host (HMP `i`) |
+| gpe-notify | QMP `device_add` raises the PCI hot-plug GPE; the DSDT's `_E01` runs and its Notify arrives in user space |
+| idle-residency | idle residency and idle entries (wakeups) per second per CPU over 20 s of an idle desktop, HLT; at -smp 1 also MWAIT (`-cpu max,+monitor`, `idle=mwait`) |
+
+`--cycles N` changes the 100; `--dump-dsdt` saves QEMU's DSDT as a fuzzer
+seed. Results: `build/test-results/power-smpN.json`. `AURORA_RESULTS=DIR`
+(any suite) puts the results elsewhere, so the -smp 1 and -smp 4 runs can
+go at the same time.
+
+## 11. Power fuzzers (1.4): `make fuzz-power`
+
+`tools/fuzz_power.py` builds two host fuzzers with libFuzzer (LLVM 23 on
+the Windows host has it) and ASan + UBSan: `aml` runs a fuzzed DSDT through
+uACPI and everything the kernel evaluates (namespace load and
+initialisation, `\_Sx`, `_PTS`/`_WAK`, `_PRT` and link `_CRS`, battery,
+lid, AC, backlight and P-state methods with the kernel's decoders, SCIs and
+deferred work), `acpitab` runs the 0.5 table parser over fuzzed "physical
+memory". `ci` replays the corpus (`tools/fuzz/corpus/`, including QEMU's
+own DSDT and the two findings below as regression seeds). Findings so far:
+
+| ID | Target | Bug | Fix |
+|---|---|---|---|
+| F-1.4-1 | acpitab | the ACPI 2.0 RSDP's extended checksum was computed over the firmware's Length field (up to 64 bytes), past the 36 bytes the caller maps | checksum over 36 bytes (`kernel/drivers/acpi_tables.c`) |
+| F-1.4-2 | aml | uACPI 6.1.1: a PkgLength reaching past the method's code (or a block ending after its enclosing block) made `peek_next_op` read past the code buffer, reached through a GPE method | `tools/patches/uacpi-6.1.1.py` (D-1.4-9) |
+
 ## Manual checks
 
 | Check | Procedure | Observed |
@@ -160,6 +205,6 @@ Results: `build/test-results/hardware.json`.
 
 ## Not covered
 
-Linux/Docker builds (not executed), real hardware (0.8: every driver ran only on QEMU models), kernel stack-overflow
+Linux/Docker builds (not executed), real hardware (0.8: every driver ran only on QEMU models; 1.4: no laptop, no watts), kernel stack-overflow
 guard page (mapped but not deliberately triggered), and the right mouse
 button (not used by any app).

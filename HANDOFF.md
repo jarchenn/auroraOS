@@ -17,6 +17,17 @@ and `third_party/` are ignored; `make deps` re-downloads and verifies
 Limine, newlib, Lua, DejaVu and stb_truetype (pinned digests in
 `tools/fetch_deps.py`).
 
+**1.4 (power management, branch `roadmap-1.4`, from `roadmap-0.8`)**:
+uACPI 6.1.1 is the AML interpreter (pinned, hash-verified, with one local
+fix applied after verification); ACPI S3 suspend/resume with hooks in every
+driver; battery, AC, lid, power button and backlight through control
+methods; MWAIT/HLT idle and HWP/CPPC/`_PSS` frequency scaling; `/dev/power`
+events, `systemctl`, Sleep in the menu, Settings and the Terminal.
+**QEMU only**: 100 S3 cycles with network, USB and audio checked after,
+laptop devices through a test SSDT; nothing ran on a laptop and no watts
+were measured. See `docs/power.md`, D-1.4-1..10 and the 1.4 matrix in
+`STATUS.md`.
+
 ## Reproduce everything
 
 ```bash
@@ -32,6 +43,9 @@ make stress              # 30-minute -smp 8 stress (0.5 acceptance)
 make posix               # 0.6 acceptance (10 scenarios incl. the Lua test suite)
 make desktop             # 0.7 acceptance (10 scenarios incl. golden screenshots)
 make hardware            # 0.8 drivers on QEMU models (12 scenarios; not real hardware)
+make power               # 1.4: S3 x100 + devices, battery/lid/button, GPE, idle (7 scenarios, QEMU)
+make fuzz-power          # 1.4: AML interpreter + ACPI table fuzzers (libFuzzer), 10 min each
+AURORA_RESULTS=dir make network   # any suite: artefacts elsewhere (parallel -smp runs)
 AURORA_TEST_NIC=e1000e make network   # any suite on the e1000e NIC model
 python tools/desktop_test.py --update-goldens   # regenerate tests/golden (inspect them!)
 python tools/aurora_cc.py prog.c -o prog   # cross-compile a program
@@ -78,6 +92,12 @@ Test artefacts (JSON results, serial logs, screenshots) go to
    `_PRT` (needs AML), ECAM, NVMe/AHCI error recovery, USB endpoint-halt
    recovery and hub-port hot-plug, RTL8168 if the machine has one.
 10. 0.9 (hardening) is being built separately.
+11. 1.4 next steps: an embedded-controller driver (EC operation regions and
+    `_Qxx` queries; real laptops' batteries and lids sit behind it), `_PRW`
+    wake sources (lid, keyboard), S4, tickless idle (the 250 Hz tick and the
+    PIT keep about 400 wakeups/s on an idle CPU 0), uACPI 7.x (GPE and
+    lifetime fixes, new kernel API), `_PRT` behind PCI bridges, and the
+    real-laptop acceptance run (STATUS.md, 1.4 table).
 
 ## Toolchain on the dev machine (installed with winget)
 
