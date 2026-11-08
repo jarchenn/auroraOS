@@ -169,6 +169,14 @@ def edge_command(e, rule, rsp_name):
     return parts, rsp
 
 
+def is_file(p: Path) -> bool:
+    """Path.is_file, also for paths longer than Windows' MAX_PATH (which it
+    would silently report as missing)."""
+    if sys.platform == "win32" and len(str(p)) >= 250:
+        p = Path("\\\\?\\" + str(p.resolve()).replace("/", "\\"))
+    return p.is_file()
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("targets", nargs="+")
@@ -226,6 +234,8 @@ def main():
         body.append("\t@mkdir -p $(@D) aurora-rsp")
         if rsp is not None:
             body.append(f"\t$(file >{rsp_name},{rsp})")
+        if "STATIC_LIBRARY_LINKER" in e["rule"]:
+            cmds = [f"rm -f {out}"] + cmds  # `ar qc` appends to an existing archive
         if "EXECUTABLE_LINKER" in e["rule"]:
             # single-threaded lld, as in build.mk; the output is the same
             cmds = [c + " -Wl,--threads=1" if c.startswith(("$(CC)", G_TC)) else c for c in cmds]
@@ -244,7 +254,7 @@ def main():
         if "_COMPILER__" in e["rule"]:
             for d in e["ins"] + e["implicit"]:
                 p = Path(d) if re.match(r"^[A-Za-z]:", d) else BUILD / d
-                if p.is_file():
+                if is_file(p):
                     ship.add(p.resolve())
     import subprocess
     ninja = toolchain.ninja_bin()
@@ -252,7 +262,22 @@ def main():
     for i in range(0, len(compile_outs), 200):
         r = subprocess.run([str(ninja), "-C", str(BUILD), "-t", "deps"] + compile_outs[i:i + 200],
                            capture_output=True, text=True)
+        deps_lines = []
         for line in r.stdout.splitlines():
+            if not line.startswith(" ") and "#deps 0" in line:
+                # ninja never read this compile's depfile (the host build was
+                # stopped right after it): read the compiler's .d file instead
+                d = BUILD.resolve() / (line.split(": #deps")[0] + ".d")
+                if sys.platform == "win32":
+                    d = Path("\\\\?\\" + str(d).replace("/", "\\"))  # longer than MAX_PATH
+                if not d.is_file():
+                    sys.exit(f"error: no dependency information for {line}")
+                text = d.read_text(encoding="utf-8", errors="replace").replace("\\\n", " ")
+                body = text.split(": ", 1)[1] if ": " in text else ""
+                deps_lines += ["    " + x.replace("\\ ", " ") for x in re.split(r"(?<!\\)\s+", body) if x]
+            else:
+                deps_lines.append(line)
+        for line in deps_lines:
             if line.startswith("    "):
                 if line in seen_dep:
                     continue
@@ -260,7 +285,7 @@ def main():
                 p = Path(line.strip())
                 if not p.is_absolute():
                     p = BUILD / p
-                if p.is_file():
+                if is_file(p):
                     ship.add(p.resolve())
     for p in BUILD.rglob("*"):
         if p.is_file() and (p.suffix in (".inc", ".h", ".def", ".gen") and "CMakeFiles" not in p.parts

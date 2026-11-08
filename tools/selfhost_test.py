@@ -190,6 +190,10 @@ def main():
     ap.add_argument("--compiler", action="store_true",
                     help="the compiler rebuild: llvm-tblgen and a sample of clang's objects built on Aurora")
     ap.add_argument("--sample", type=int, default=120, help="clang objects in the --compiler sample; 0: all of bin/clang (objects, libraries, link)")
+    ap.add_argument("--resume", metavar="DISK",
+                    help="--compiler: continue an earlier run; DISK is a copy of its exported disk image, whose "
+                         "objects, libraries and programs (all built on Aurora) go back into the build tree with "
+                         "their times, so make only redoes what that run did not finish")
     args = ap.parse_args()
     if args.host:
         sys.exit(host_mode(args))

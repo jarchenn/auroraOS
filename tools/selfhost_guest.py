@@ -166,6 +166,9 @@ def compiler_mode(args, st):
     for p in sorted((src / "llvm" / "include").rglob("*.td")):
         files["llvm/src/" + p.relative_to(src).as_posix()] = p
     disk = work / "disk.img"
+    resumed = []
+    if args.resume and Path(args.resume).resolve() == disk.resolve():
+        raise SystemExit("error: --resume needs a copy of the earlier disk image (this run overwrites disk.img)")
     t = time.time()
     with tarfile.open(disk, "w", format=tarfile.GNU_FORMAT) as tf:
         def add(path: Path, arc: str, mode: int):
@@ -179,6 +182,22 @@ def compiler_mode(args, st):
             add(path, arc, 0o644)
         for name in ("tblgen", "sample"):
             add(work / f"{name}.mk", f"llvm/{name}.mk", 0o644)
+        if args.resume:
+            # an earlier run's outputs, all built on Aurora. Aurora's tar gives
+            # extracted files the current time, so they go last (after every
+            # source and header) and in build order: precompiled headers,
+            # objects, then libraries,
+            # then programs; make then sees them up to date.
+            with tarfile.open(args.resume, "r:") as prev:
+                ms = [m for m in prev.getmembers()
+                      if m.isfile() and (m.name.endswith((".pch", ".o", ".a")) or m.name.startswith("bin/"))]
+                ms.sort(key=lambda m: (m.name.startswith("bin/"), m.name.endswith(".a"), not m.name.endswith(".pch"),
+                                       m.name))
+                for m in ms:
+                    ti = tarfile.TarInfo("llvm/build/" + m.name)
+                    ti.size, ti.mode, ti.mtime = m.size, m.mode, m.mtime
+                    tf.addfile(ti, prev.extractfile(m))
+                    resumed.append(m.name)
         for f in sorted(toolchain.PACKAGE.rglob("*")):
             if f.is_file():
                 rel = f.relative_to(toolchain.PACKAGE).as_posix()
@@ -187,6 +206,8 @@ def compiler_mode(args, st):
     with open(disk, "r+b") as f:
         f.truncate(max(size * 2, 1536 << 20))
     log(f"input archive: {len(files)} files, {size / 1e6:.1f} MB ({time.time() - t:.0f} s)")
+    if args.resume:
+        log(f"resuming {args.resume}: {len(resumed)} files built on Aurora by the earlier run")
     full = args.sample == 0
     script = COMPILER_SCRIPT.format(jobs=args.jobs, clang=" bin/clang" if full else "")
     img = hwimage.build(work / "boot.img", variant="release", autorun_script=script)
@@ -195,6 +216,8 @@ def compiler_mode(args, st):
                                   "-device", "nvme,drive=nvc,serial=AURORACOMP"])
     phases, t0 = {}, time.time()
     res = {"mode": "compiler", "smp": args.smp, "memory": args.memory, "jobs": args.jobs, "sample": args.sample}
+    if args.resume:
+        res["resumed_from"] = {"disk": str(args.resume), "files": len(resumed)}
     try:
         with g:
             for phase, timeout in (("unpacked", 1800), ("tblgen", args.timeout), ("tablegen", 1800),
