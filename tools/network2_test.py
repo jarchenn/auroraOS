@@ -810,6 +810,13 @@ echo N2_DONE
                     continue
                 if lost and off_ == lost[0] and retrans is None and dupacks:
                     retrans = dupacks
+                    # take_data() stored the whole batch first; when the
+                    # resend came in the same batch as segments before it,
+                    # their duplicate-ACK branch below popped it again and
+                    # the peer never acknowledged it: the guest's RTO fired
+                    # and `timeouts` was 1 (failed 2 of 4 runs at -smp 1
+                    # under load). The resend is here: keep it.
+                    got[off_] = d_
                 if lost and retrans is None:
                     got.pop(lost[0], None)
                     state["cum"] = base
