@@ -40,7 +40,7 @@ microphones) is deferred (D-2.2-10).
 | Device shown in Settings | implemented+tested | `settings-shows-output`: Settings > Bluetooth lists it as headphones, connected, sound output; "Sound output: … (Bluetooth) - volume N %", Quieter/Louder; screenshot `settings-bluetooth-audio.png` (Quieter/Louder not driven by a test) |
 | btd stays the controller's owner; defined IPC; latency documented | implemented+tested | mixer → btd on `system.audio` as an output sink (D-2.2-2, `user/bin/audioproto.h`); latency table in docs/bluetooth.md |
 | Reconnect after a link drop | **pass in the simulator** | `reconnect-after-drop`: supervision timeout, btd pages every 5 s, reconnected 1.1 s after the speaker returned |
-| 30-minute playback, no gap > 100 ms | **FAIL on the loaded test host** (ran twice, 30.8 and 31.0 min) | `make btaudio-long`, details below the table: one continuous stream, every frame CRC-valid, but 90 inter-packet gaps > 100 ms (largest 287 ms) in the better run |
+| 30-minute playback, no gap > 100 ms | **FAIL on the loaded test host** (ran three times, 30.4-31.0 min each) | `make btaudio-long`, details below the table: one continuous stream, every frame CRC-valid, but 90 inter-packet gaps > 100 ms (largest 287 ms) in the best run |
 | Unit tests (SBC, AVDTP, AVRCP state machines) | pass | host `btaudio` (34,552 checks, ASan + UBSan) |
 | Fuzzer for the AVDTP/AVRCP parsers | implemented; 10 min each, 0 crashes | `btavdtp` 1.56M runs, `btavrcp` 2.27M, `btsdpsrv` 9.73M (libFuzzer, ASan+UBSan); corpora merged (866, 476, 185 inputs) and committed; `make fuzz` replays 19/19 targets ok |
 | Audio input (HFP, microphones) | deferred (D-2.2-10) | |
@@ -56,6 +56,7 @@ was running 12 QEMU processes on 16 logical CPUs at 99 % load.
 |---|---|---|
 | 1 (my fuzzers and host tests running too) | 31.0 min, 96,881 packets, 678,167 SBC frames, one stream, all CRCs valid | **FAIL**: 1,313 gaps > 100 ms, largest 782 ms; btd behind real time by > 500 ms 88 times (max 1,480 ms); 104 underruns |
 | 2 (only this run of mine) | 30.8 min, 96,617 packets, 676,319 frames, one stream, all CRCs valid | **FAIL**: 90 gaps > 100 ms, largest 287 ms (45 of them in minutes 0-5, 37 in minutes 10-15, at most 3 in each other 5-minute window); late 76 (max 1,026 ms); 1 underrun. A sink with a 200 ms jitter buffer would have run dry 194 times (4.5 s in total) |
+| 3 (after the suite matrix; 10 QEMUs, 77 % load at the start) | 30.4 min, 96,628 packets, 676,396 frames, one stream, all CRCs valid | **FAIL**: 125 gaps > 100 ms, largest 308 ms: none in minutes 0-5 or 10-20, 4 in minutes 5-10, 12 in minutes 20-25 and 109 in minutes 25-30; late 38 (max 809 ms); 11 underruns; a sink with a 200 ms buffer would have run dry 96 times (3.2 s) |
 
 The first runs of `make btaudio` found that CLOCK_MONOTONIC (PIT ticks)
 runs 3-4 times slow under this load, and the stream was paced by it; the
@@ -75,6 +76,37 @@ quiet host before it can be claimed.
 | A 30-minute playback has no gaps longer than 100 ms | **FAIL in the simulator on the loaded host** (above); not run on hardware |
 | Volume keys on the device change the system volume | **pass in the simulator** (`volume-both-ways`) |
 | CI: the simulated sink receives SBC frames that decode bit-exact to the source | **pass** (`wav-bit-exact`, criterion in docs/testing.md section 14) |
+
+
+### 2.2 suite matrix
+
+`roadmap-2.2` at commit 5a7b1f6 (release, test and panic builds), two
+`run_suites.py` invocations side by side on the shared host (separate
+`AURORA_TEST_RESULTS`), 2026-11-08:
+
+| Suite | -smp 1 | -smp 4 |
+|---|---|---|
+| `make btaudio` (2.2) | 9/9 | 9/9 |
+| `make bt` (2.1) | 14/14 | 14/14 |
+| `make smoke` | 5/5 | 5/5 |
+| `make integration` | 23/23 | 21/23, then 23/23 on re-run (see below) |
+| `make desktop` | 10/10 | 10/10 |
+| `make hardening` | 9/9 | 9/9 |
+| `make hardware` (incl. `hda-wav-playback` through the changed mixer) | 12/12 | 12/12 |
+| `make iommu` (plays `test.wav`) | 7/7 | 7/7 |
+| `make test` (host) | 25/25 suites (new: `btaudio` 34,552 checks) | n/a |
+| `make fuzz` (corpus replay) | 19/19 targets ok (3 new) | n/a |
+| `make btaudio-long` (30 min) | **FAIL** (see "2.2: 30-minute playback") | not run |
+
+The -smp 4 integration failures were `reboot-resets-ramfs` and
+`acpi-poweroff`, both from one boot's lock validator report: `vmm held for
+308 ms` / `heap held for 324 ms` while the kernel started the first
+program (now the mixer, which 2.2 starts at every boot). This is the same
+signature as the 0.9 "open observation" below (vmm/heap held for 224-300
+ms right after boot on an overloaded host). The re-run passed 23/23. Not
+re-run for 2.2: posix, storage, network, smp, aio, tls, crashcheck,
+stress, soak, syscall-fuzz (2.2 changes none of their code paths apart
+from the mixer starting at boot, which every suite above exercises).
 
 ## 2.1: Bluetooth adapter and input devices
 
