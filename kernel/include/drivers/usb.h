@@ -43,6 +43,9 @@ struct usb_ep {
     uint32_t buf_len;
     usb_irq_cb cb;
     uint64_t completions, errors;
+    uint8_t last_error;          /* completion code of the last failed transfer */
+    volatile bool needs_recovery; /* interrupt IN failed: reset + re-arm (usb task) */
+    uint64_t recoveries;
 };
 
 struct usb_dev {

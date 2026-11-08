@@ -190,7 +190,14 @@ static int xhci_poll(void)
                         ep->cb(d, ep, ep->buf, ep->buf_len - ep->residual);
                         requeue_irq(d, ep);
                     } else {
+                        /* Merge 0.8+0.9 (usb-hid-no-ps2 at -smp 4 lost the
+                         * keyboard mid-command): an interrupt transfer that
+                         * completed with an error was never queued again,
+                         * so the device went silent for good. The usb task
+                         * now resets the endpoint and re-arms it. */
                         ep->errors++;
+                        ep->last_error = cc;
+                        ep->needs_recovery = true;
                     }
                 } else {
                     ep->done = true;
@@ -657,11 +664,43 @@ static size_t info(char *t, size_t cap_)
     return n;
 }
 
+/* An interrupt IN transfer failed: the endpoint may be Halted (stall,
+ * babble, transaction error). Reset Endpoint moves a halted endpoint to
+ * Stopped; Set TR Dequeue then points it at the ring's enqueue position
+ * (dropping whatever the failed TRB left behind), and the transfer is queued
+ * again. If the endpoint was not halted, Reset fails with a context-state
+ * error and the transfer is simply queued again. */
+static void recover_irq_eps(void)
+{
+    for (int i = 0; i < USB_MAX_DEVICES; i++) {
+        struct usb_dev *d = &devs[i];
+        if (!d->used)
+            continue;
+        for (int k = 0; k < d->neps; k++) {
+            struct usb_ep *ep = &d->eps[k];
+            if (!ep->needs_recovery || !ep->cb)
+                continue;
+            ep->needs_recovery = false;
+            ep->recoveries++;
+            if (ep->recoveries <= 8)
+                klog("usb: slot %d endpoint %d: transfer error (completion code %u), re-arming", d->slot, ep->dci,
+                     ep->last_error);
+            uint32_t sel = ((uint32_t)ep->dci << 16) | ((uint32_t)d->slot << 24);
+            if (command(0, 0, (TRB_RESET_EP << 10) | sel, 1000) == 0) {
+                phys_addr_t deq = ep->ring.phys + (phys_addr_t)ep->ring.enq * sizeof(struct trb);
+                command(deq | ep->ring.cycle, 0, (TRB_SET_TR_DEQ << 10) | sel, 1000);
+            }
+            requeue_irq(d, ep);
+        }
+    }
+}
+
 static void usb_task(void *arg)
 {
     UNUSED(arg);
     for (;;) {
         xhci_poll();
+        recover_irq_eps();
         for (uint32_t p = 1; p <= max_ports; p++)
             if (port_dirty[p]) {
                 port_dirty[p] = false;

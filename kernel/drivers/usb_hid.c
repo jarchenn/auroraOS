@@ -241,10 +241,11 @@ void usb_hid_set_leds(uint8_t bits)
 size_t usb_hid_info(char *t, size_t cap)
 {
     size_t n = 0;
-    for (int i = 0; i < nhid && n + 120 < cap; i++)
-        n += (size_t)k_snprintf(t + n, cap - n, "usb-hid slot=%d kind=%s mode=%s reports=%llu events=%llu\n",
+    for (int i = 0; i < nhid && n + 160 < cap; i++)
+        n += (size_t)k_snprintf(t + n, cap - n, "usb-hid slot=%d kind=%s mode=%s reports=%llu events=%llu errors=%llu recoveries=%llu\n",
                                 hids[i].dev->slot, hids[i].keyboard ? "keyboard" : "mouse",
                                 hids[i].keyboard || !hids[i].report_mode ? "boot" : "report",
-                                (unsigned long long)hids[i].reports, (unsigned long long)hids[i].events);
+                                (unsigned long long)hids[i].reports, (unsigned long long)hids[i].events,
+                                (unsigned long long)hids[i].ep->errors, (unsigned long long)hids[i].ep->recoveries);
     return n;
 }

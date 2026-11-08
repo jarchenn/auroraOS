@@ -504,7 +504,21 @@ def run_cmd(g, cmd, expect=None, timeout=60):
 
 @scenario
 def usb_hid_no_ps2():
-    g = Guest(env.BUILD / "test" / "aurora.img", extra=USB_HID, keep_dir=OUT / "hw-usb-hid", name="usb-hid")
+    # QEMU's own view of the USB input path: a full HID event queue means
+    # QEMU dropped injected keys; an xHCI transfer error is what the driver
+    # must recover from (merge 0.8+0.9: it used to stop re-arming the
+    # endpoint after one, and the keyboard went silent).
+    trace = WORK / "usb-trace.log"
+    WORK.mkdir(parents=True, exist_ok=True)
+    if trace.exists():
+        trace.unlink()
+    g = Guest(env.BUILD / "test" / "aurora.img", keep_dir=OUT / "hw-usb-hid", name="usb-hid",
+              extra=USB_HID + ["-trace", "enable=hid_kbd_queue_full", "-trace", "enable=usb_xhci_xfer_error",
+                               "-D", str(trace)])
+
+    def qemu_view():
+        t = trace.read_text(errors="replace") if trace.exists() else ""
+        return f"QEMU: {t.count('hid_kbd_queue_full')} HID queue-full, {t.count('usb_xhci_xfer_error')} xHCI transfer error(s)"
     with g:
         g.wait_for(r"ps2: controller not responding", timeout=120, since=0)
         kb = g.wait_for(r"@@USB_HID slot=\d+ kind=keyboard mode=boot parsed=1 mods=(\S+) keys=(\S+)", timeout=120,
@@ -515,7 +529,10 @@ def usb_hid_no_ps2():
         check(re.search(r"@@USB_DEV slot=\d+ port=\d+ hubport=2 depth=1 vid=0627", s0),
               "the keyboard was not found behind the hub")
         open_terminal(g)
-        run_cmd(g, "echo usb-keyboard-OK", r"@@TERM usb-keyboard-OK")
+        try:
+            run_cmd(g, "echo usb-keyboard-OK", r"@@TERM usb-keyboard-OK")
+        except GuestError as e:
+            raise GuestError(f"{qemu_view()}; {e}") from None
         # Mouse: motion must reach the display server's cursor.
         c0 = [m for m in re.finditer(r"@@CURSOR x=(\d+) y=(\d+)", g.serial())][-1]
         g.mouse_move(40, 30)
@@ -529,7 +546,8 @@ def usb_hid_no_ps2():
     check(ms.group(1) == "report", "the mouse did not use the report protocol")
     return (f"no PS/2 controller (i8042=off); keyboard behind a full-speed hub, boot protocol (descriptor parsed: "
             f"modifiers {kb.group(1)}, keys {kb.group(2)}); Terminal opened and a command typed over USB; mouse in "
-            f"report protocol ({ms.group(2)} buttons, wheel {ms.group(3)}) moved the cursor by {moved} and scrolled")
+            f"report protocol ({ms.group(2)} buttons, wheel {ms.group(3)}) moved the cursor by {moved} and scrolled; "
+            f"{qemu_view()}")
 
 
 @scenario

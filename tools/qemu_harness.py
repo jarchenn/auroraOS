@@ -226,7 +226,10 @@ class Guest:
             ev += [{"type": "key", "data": {"down": False, "key": {"type": "qcode", "data": k}}}
                    for k in reversed(keys)]
             self.command("input-send-event", events=ev)
-        time.sleep(0.03)
+        # Pace by events: a USB boot keyboard reports one key change per
+        # poll (10 ms) from a 16-entry queue in QEMU, and the i8042 buffers
+        # 16 bytes; a chord is 4+ events.
+        time.sleep(0.03 + 0.012 * len(keys) * 2)
 
     def type_text(self, text):
         for ch in text:
