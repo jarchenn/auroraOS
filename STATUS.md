@@ -1,4 +1,4 @@
-# Status — Aurora OS 0.9.0 (+ 2.0a IOMMU, + 2.0d async I/O rings, + 2.1 Bluetooth)
+# Status — Aurora OS 0.9.0 (+ 2.0a IOMMU, + 2.0d async I/O rings, + 2.1 Bluetooth, + 2.2 Bluetooth audio)
 
 > **0.9.0** = the 0.8 drivers (real-hardware work, tested on QEMU device
 > models) merged with the 0.9 hardening. The summary of the final merged run
@@ -8,7 +8,73 @@
 > yet merged into the integration branch. **2.0d (asynchronous I/O rings)**
 > was built on `roadmap-2.0d` from `roadmap-2.0a`; its section follows.
 > **2.1 (Bluetooth: adapter and input devices)** was built on `roadmap-2.1`
-> from `roadmap-2.0d`; its section comes first.
+> from `roadmap-2.0d`; its section follows. **2.2 (Bluetooth audio)** was
+> built on `roadmap-2.2` from `roadmap-2.1`; its section comes first.
+
+## 2.2: Bluetooth audio (A2DP source, AVRCP)
+
+Aurora plays to Bluetooth headphones and speakers (design: the "Audio"
+section of [docs/bluetooth.md](docs/bluetooth.md); decisions D-2.2-1..11;
+branch `roadmap-2.2` from `roadmap-2.1`). New in `user/bt/`: `sbc.c` (our
+SBC encoder), `a2dp.c` (AVDTP 1.3, both roles), `avrcp.c` (AVCTP/AVRCP
+absolute volume and buttons), an SDP server in `sdp.c`, `btaudio.c` (btd's
+bridge to the mixer); the mixer (`user/bin/mixer.c`) gained outputs and
+routing. No new system call (360-379 stay free); `clock_gettime` gained
+clock id 5, CLOCK_MONOTONIC_RAW (D-2.2-11). Results are the `test` build in
+QEMU 11.1.0 (TCG) on a shared Windows host, 2026-11-08, against the
+**simulated** adapter and A2DP sink in `tools/btsim.py`. **Nothing has run
+on radio hardware or with a real headset.** Audio input (HFP, headset
+microphones) is deferred (D-2.2-10).
+
+| Criterion | Status | Evidence |
+|---|---|---|
+| A2DP source: L2CAP signalling + media channels, AVDTP discover/get-capabilities/set-configuration/open/start/suspend/close | implemented+tested (simulator) | `make btaudio` every scenario (the sink checks each command against its state); host `btaudio` `avdtp_source_initiator` (incl. a sink endpoint list with used/source/video endpoints, a mislabelled response, START timeout), `avdtp_source_acceptor` (a sink that drives: discover, capabilities, bad SEID, 44.1 kHz refused, open, start, delay report, general reject, fragments, suspend, close); fuzz `btavdtp` |
+| SDP records and discovery | implemented+tested | client: the sink's A2DP sink + AVRCP target/controller records (`pair-and-switch`, host `sdp_sink_records`); server: A2DP source, AVRCP controller (cat. 2), AVRCP target (cat. 1), ServiceSearch / ServiceAttribute / ServiceSearchAttribute with continuation (host `sdp_server_records`; the simulated sink queries it in `pair-and-switch`); fuzz `btsdpsrv` |
+| Our own SBC encoder | implemented+tested | `user/bt/sbc.c` (no third-party code): host `btaudio` matches 4 configurations (joint/stereo, loudness/SNR, 4-16 blocks, bitpool 2-250) byte for byte against the independent Python reference; 2000 random bit allocations; `wav-bit-exact` below |
+| AAC | not implemented (D-2.2-4) | both target devices support SBC |
+| CI: SBC frames decode bit-exact to the source | **pass** | `wav-bit-exact`: 1 s WAV (48000 frames) → 214 packets, 1498 SBC frames byte-identical to `sbc_ref.Encoder(source)` and their decoded PCM (independent decoder) equal sample for sample; 64.6 dB SNR to the source. Criterion: docs/testing.md section 14 |
+| AVRCP absolute volume, both directions | implemented+tested | `volume-both-ways`: device knob 32/127 → system 25 %; `play -m 70` → SetAbsoluteVolume 89/127; second knob turn (re-registration) → 79 %; host `avrcp_absolute_volume` (one outstanding, coalescing, labels) |
+| The device's volume keys change the system volume | **pass in the simulator** | `volume-both-ways`: knob (notifications) and volume-down button (PASS THROUGH) both change the system volume, and the device is told the new value |
+| Media keys (play, pause, next, prev) | implemented+tested | `media-keys`: next skips to the next file, previous restarts it, pause holds the player, play resumes; host `avrcp_buttons_and_misc` (press/release, unknown op, unit info, capabilities, bad lengths, wrong PID) |
+| Routing through the mixer: switch on connect, fall back on disconnect | implemented+tested | `pair-and-switch` (speakers → headset by itself), `fallback-on-drop` (headset → HDA speakers mid-playback; QEMU's capture has the audio), `reconnect-after-drop` (back to the headset), `user-disconnect` |
+| Device shown in Settings | implemented+tested | `settings-shows-output`: Settings > Bluetooth lists it as headphones, connected, sound output; "Sound output: … (Bluetooth) - volume N %", Quieter/Louder; screenshot `settings-bluetooth-audio.png` (Quieter/Louder not driven by a test) |
+| btd stays the controller's owner; defined IPC; latency documented | implemented+tested | mixer → btd on `system.audio` as an output sink (D-2.2-2, `user/bin/audioproto.h`); latency table in docs/bluetooth.md |
+| Reconnect after a link drop | **pass in the simulator** | `reconnect-after-drop`: supervision timeout, btd pages every 5 s, reconnected 1.1 s after the speaker returned |
+| 30-minute playback, no gap > 100 ms | **FAIL on the loaded test host** (ran twice, 30.8 and 31.0 min) | `make btaudio-long`, details below the table: one continuous stream, every frame CRC-valid, but 90 inter-packet gaps > 100 ms (largest 287 ms) in the better run |
+| Unit tests (SBC, AVDTP, AVRCP state machines) | pass | host `btaudio` (34,552 checks, ASan + UBSan) |
+| Fuzzer for the AVDTP/AVRCP parsers | implemented; 10 min each, 0 crashes | `btavdtp` 1.56M runs, `btavrcp` 2.27M, `btsdpsrv` 9.73M (libFuzzer, ASan+UBSan); corpora merged (866, 476, 185 inputs) and committed; `make fuzz` replays 19/19 targets ok |
+| Audio input (HFP, microphones) | deferred (D-2.2-10) | |
+
+
+### 2.2: 30-minute playback
+
+`play -t 1800 long.wav` to the simulated sink at -smp 1, timestamps taken
+by the simulator (host clock) as each media packet arrived. The test host
+was running 12 QEMU processes on 16 logical CPUs at 99 % load.
+
+| Run | Streamed | Result |
+|---|---|---|
+| 1 (my fuzzers and host tests running too) | 31.0 min, 96,881 packets, 678,167 SBC frames, one stream, all CRCs valid | **FAIL**: 1,313 gaps > 100 ms, largest 782 ms; btd behind real time by > 500 ms 88 times (max 1,480 ms); 104 underruns |
+| 2 (only this run of mine) | 30.8 min, 96,617 packets, 676,319 frames, one stream, all CRCs valid | **FAIL**: 90 gaps > 100 ms, largest 287 ms (45 of them in minutes 0-5, 37 in minutes 10-15, at most 3 in each other 5-minute window); late 76 (max 1,026 ms); 1 underrun. A sink with a 200 ms jitter buffer would have run dry 194 times (4.5 s in total) |
+
+The first runs of `make btaudio` found that CLOCK_MONOTONIC (PIT ticks)
+runs 3-4 times slow under this load, and the stream was paced by it; the
+stream now uses the HPET (D-2.2-11), which fixed the short scenarios
+(4.05 s of audio delivered in 4.03 s). What is left are stalls of the whole
+guest: btd falls behind real time and catches up. The gaps cluster in
+periods of heavy host load rather than spreading evenly, so this
+points at the host rather than at the stream logic. That is not proven,
+though: this criterion has not passed, and it needs to be re-run on a
+quiet host before it can be claimed.
+
+### 2.2 acceptance tests
+
+| Acceptance test | Result |
+|---|---|
+| A WAV file plays on the Soundcore Motion+ and on the Pros3 | **NOT RUN (no hardware)**; procedure in docs/bluetooth.md; the host's Bluetooth adapter was never touched |
+| A 30-minute playback has no gaps longer than 100 ms | **FAIL in the simulator on the loaded host** (above); not run on hardware |
+| Volume keys on the device change the system volume | **pass in the simulator** (`volume-both-ways`) |
+| CI: the simulated sink receives SBC frames that decode bit-exact to the source | **pass** (`wav-bit-exact`, criterion in docs/testing.md section 14) |
 
 ## 2.1: Bluetooth adapter and input devices
 

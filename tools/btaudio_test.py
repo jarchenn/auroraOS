@@ -456,8 +456,28 @@ def long_playback():
     nframes = len(sbc_ref.split_frames(stream))
     st = s.audio_status()
     later = len(s.spk.sessions) - n0
+    # where the gaps were (per 5-minute window), and what a sink with a
+    # 200 ms jitter buffer would have played (information, not the criterion)
+    t_first = pk[0][0]
+    windows = {}
+    for g, i in over:
+        w = int((pk[i][0] - t_first) // 300)
+        windows[w] = windows.get(w, 0) + 1
+    fs = s.spk.frame_samples
+    buf_s, played_until, starved, starved_s = 0.2, None, 0, 0.0
+    audio = 0.0
+    for t, _, _, n in pk:
+        if played_until is None:
+            played_until = t + buf_s
+        if t > played_until + audio:            # the buffer ran dry before this packet came
+            starved += 1
+            starved_s += t - (played_until + audio)
+            played_until = t + buf_s - audio
+        audio += n * fs / 48000.0
+    gap_windows = ", ".join(f"min {w * 5}-{w * 5 + 5}: {c}" for w, c in sorted(windows.items())) or "none"
     detail = (f"{dur / 60:.1f} min of streaming ({len(pk)} packets, {nframes} SBC frames, every CRC valid) in one "
-              f"stream; largest gap between received packets {worst[0] * 1000:.0f} ms; {len(over)} gaps > 100 ms; "
+              f"stream; largest gap between received packets {worst[0] * 1000:.0f} ms; {len(over)} gaps > 100 ms "
+              f"({gap_windows}); a sink with a 200 ms buffer would have run dry {starved} times ({starved_s:.1f} s); "
               f"btd underruns {st.get('underruns')}, late {st.get('late')}, max lag {st.get('max_lag_ms')} ms, "
               f"silence samples {st.get('silence_frames')}; play sent {m.group(1)} frames")
     check(later == 1, f"{later} streams instead of one: {[x['why'] for x in s.spk.sessions[n0:]]}")

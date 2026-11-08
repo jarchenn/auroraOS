@@ -2193,8 +2193,10 @@ class UsbRedirDevice:
             if ep & 0x80:
                 self.bulk_wait.append((pid, length))
             else:
-                self.ctl.acl_out(b[10:])
+                # answer first, then process: QEMU (and the guest, which waits for
+                # the transfer) need not wait for the simulator's L2CAP work
                 self.send(self.BULK, pid, self.bulk_hdr(ep, 0, length))
+                self.ctl.acl_out(b[10:])
         elif typ == self.INTERRUPT:
             ep, _st, length = struct.unpack("<BBH", b[:4])
             self.send(self.INTERRUPT, pid, struct.pack("<BBH", ep, 0, length))

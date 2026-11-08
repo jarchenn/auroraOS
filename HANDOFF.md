@@ -1,5 +1,69 @@
 # Handoff
 
+## 2.2 (Bluetooth audio) — branch `roadmap-2.2`, built on `roadmap-2.1`
+
+Aurora is an A2DP source: it pairs headphones/speakers (SSP Just Works,
+D-2.2-7), finds their A2DP sink and AVRCP records over SDP, sets up an
+AVDTP stream (SBC 48 kHz joint stereo, bitpool ≤ 53, our own encoder
+`user/bt/sbc.c`, D-2.2-3/4), streams RTP media packets paced by the HPET
+clock (D-2.2-9/11), does AVRCP absolute volume both ways and the device's
+buttons (D-2.2-5/8), and reconnects bonded headsets by paging them
+(D-2.2-6). btd stays the controller's only owner; the mixer
+(`user/bin/mixer.c`) sends it mixed PCM on its socket `system.audio` as an
+"output sink" (`user/bin/audioproto.h`, D-2.2-2) and routes automatically:
+headset while connected, HDA speakers otherwise (D-2.2-1). Design:
+docs/bluetooth.md "Audio"; evidence and the suite matrix: STATUS.md 2.2.
+`make btaudio` (9 scenarios against `ClassicAudioSink` in
+`tools/btsim.py`), `make btaudio-long` (+ the 30-minute playback); `make
+test` gains host suite `btaudio`; `make fuzz` gains `btavdtp`, `btavrcp`,
+`btsdpsrv`. No new system call; `clock_gettime` gained clock id 5
+(CLOCK_MONOTONIC_RAW = HPET/invariant TSC). Nothing ran on a real headset:
+the Soundcore Motion+ / Pros3 procedure is in docs/bluetooth.md. Audio
+input (HFP, microphones) is deferred (D-2.2-10).
+
+**Merge notes for the integration branch (1.6 display/audio, 1.3 accounts, OSK):**
+
+- **1.6 mixer.** 2.2 changed the 0.8 mixer in this tree; merge these
+  pieces into 1.6's mixer rather than taking either file whole: (1) the
+  output abstraction (`output()`, `out_room()`, `out_counters()`: sink >
+  `/dev/audio` > null) and drains measured on the current output; (2) the
+  sink messages `O o p a F v K m X` from btd and `Q q K k` for clients
+  (check that 1.6 did not give these letters another meaning; the 0.8
+  ones `P A V M D d S s E` are unchanged); (3) "absolute volume: do not
+  scale" (`sink_absvol()`); (4) `set_master()` telling the sink; (5) the
+  mixer starts unconditionally in init (also without `/dev/audio`). If
+  1.6 already routes to several outputs, the Bluetooth sink is one more
+  output with priority while connected. 1.6's per-app volumes, if any,
+  stay in the mix step; only the master is mirrored to the headset.
+- **1.6 Settings.** This tree's Settings > Bluetooth shows the sound
+  output and Quieter/Louder (`bt_audio_refresh`, `bt_volume` in
+  `settings.c`); with 1.6's Sound tab, move those two widgets there (they
+  only need the mixer's `Q`/`M` messages) and keep the device rows
+  ("headphones, connected, sound output") on the Bluetooth tab. The
+  About tab's "Limitations" text changed (no golden covers it).
+- **OSK `input_note_key()`.** Bluetooth *keyboards* inject through
+  `/dev/inputinject` → `inject_write()` → `input_usb_event()` in
+  `kernel/drivers/input_dev.c`, the same call the USB HID driver makes;
+  if 1.6 hooks `input_note_key()` in `usb_hid.c` instead of in
+  `input_usb_event()`, also call it from `inject_write()` for
+  `AURORA_INPUT_KEY` events, so a Bluetooth keyboard counts as "keyboard
+  seen". Headset buttons (AVRCP) deliberately do **not** go through
+  `/dev/inputinject` (D-2.2-8): a headset must not hide the OSK.
+- **1.3 accounts.** Audio bonds use the system store like input devices
+  (`bt_store_scope_for()` still returns SYSTEM); per-user headsets are
+  the natural first `BT_STORE_USER` users once 1.3 provides
+  `bt_store_user_home()`. Volume and routing are system-wide.
+- **Timekeeping.** CLOCK_MONOTONIC (PIT ticks) ran 3-4x slow under TCG
+  load on the test host (D-2.2-11); 2.2 only added clock id 5 for btd and
+  the mixer's null output. A later timekeeping change could base
+  CLOCK_MONOTONIC on `time_ns_fine()` too; then btaudio.c can go back to
+  CLOCK_MONOTONIC.
+- **1.4 power / S3.** A2DP links drop over S3; after resume btd
+  re-initialises (2.1) and pages the bonded headset (D-2.2-6); the mixer
+  falls back to the speakers meanwhile.
+- `struct bt_conn` grew (A2DP/AVRCP state, 6 L2CAP channels per link);
+  `struct bt_platform` gained `audio` (NULL is allowed).
+
 ## 2.1 (Bluetooth: adapter and input devices) — branch `roadmap-2.1`, built on `roadmap-2.0d`
 
 A user-space Bluetooth stack for keyboards and mice: the kernel exposes the
@@ -205,6 +269,8 @@ make fuzz                # host parser fuzzers: replay the corpus (fuzz-run: fuz
 make syscall-fuzz SECONDS=1800   # coverage-guided syscall fuzzer at -smp 4 (2.0d: also ring garbage)
 make aio                 # 2.0d asynchronous I/O rings (9 scenarios incl. benchmarks)
 make bt                  # 2.1 Bluetooth against the simulated adapter (14 scenarios)
+make btaudio             # 2.2 Bluetooth audio against the simulated A2DP sink (9 scenarios)
+make btaudio-long        # 2.2 + the 30-minute playback (SECONDS=1800)
 AURORA_TEST_NIC=e1000e make network   # any suite on the e1000e NIC model
 python tools/desktop_test.py --update-goldens   # regenerate tests/golden (inspect them!)
 python tools/aurora_cc.py prog.c -o prog   # cross-compile a program
