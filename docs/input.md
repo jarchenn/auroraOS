@@ -96,3 +96,12 @@ The desktop is task 0. Blocking with interrupts off and being woken by the
 PS/2 IRQ (or by a process writing to the Terminal) means no input is missed.
 User processes and the network task run while it sleeps; the idle task halts
 with `sti; hlt` when nothing is runnable.
+
+## Keyboard presence (on-screen keyboard)
+
+`/dev/input` counts the key records it has delivered since boot (PS/2 and
+USB HID; the boot passphrase prompt adds the keys it reads itself). The
+ioctl `AURORA_INPUT_KEYS_SEEN` (0x4903) returns the count; the display
+server shows its on-screen keyboard while it is 0 (D-OSK-5). Without a
+PS/2 controller (QEMU `-machine i8042=off`) the controller set-up times
+out and the system runs on USB input alone (`tools/osk_test.py`).

@@ -176,6 +176,9 @@ static void update(void)
         return;
     damage();
     if (!v) {
+        /* a key held down on the OSK goes up first (no stuck key or repeat) */
+        if (K.pressed >= 0 && K.def[K.pressed]->kind != K_MOD)
+            osk_inject(K.def[K.pressed]->sc, false);
         release_mods(true);
         K.pressed = -1;
         K.hide_pressed = false;

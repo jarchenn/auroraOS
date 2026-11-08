@@ -221,3 +221,21 @@ dialogs themselves. `a11y` in the Terminal prints every window's tree
 | C_SET_IME (m_name) | select the input method |
 | m_settings: `ime`, `imes[4]`, `nimes`, `noutputs`; theme byte 0/1/2 | settings |
 
+
+## On-screen keyboard (branch `feature-osk`, D-OSK-1..7)
+
+`user/gui/server/osk.c` draws a US-style keyboard (layout labels from the
+loaded keymap) at the bottom of the primary output, above the dock, and
+feeds its key presses into `handle_key()` as scan codes, so apps receive
+ordinary `S_KEY`/`S_TEXT` events and shortcuts work. It is not a window
+and never takes the focus. The work area ends above it (`wm_work_area`),
+and windows are refitted when it appears (`wm_screen_changed`, `S_SCREEN`).
+Shown automatically while no physical key has been seen since boot
+(`AURORA_INPUT_KEYS_SEEN`), or by the menu-bar button, the Aurora menu's
+last item and Settings > Keyboard (`C_SET_OSK`, mode kept as `osk=` in
+`/home/.display.conf`). Shift, Ctrl, Alt and AltGr are sticky (latch,
+lock, release). The boot passphrase prompt has its own kernel keypad
+(`kernel/drivers/bootpad.c`). Protocol additions: `C_SET_OSK = 60`
+(`struct m_op`: 0 auto, 1 always, 2 off, 3 show, 4 hide) and
+`osk_mode`, `osk_visible`, `osk_keyboard_seen` at the end of
+`struct m_settings`.

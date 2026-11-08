@@ -387,6 +387,21 @@ def check_clear_of_osk(d, osk, where):
         check(y + hh <= py, f"{where}: {app} window {(x, y, ww, hh)} reaches under the OSK at y={py}")
 
 
+def settings_tab(d, name, index):
+    """Clicks Settings tab `index` (84-px tabs centred in the window). The
+    number of tabs is 7 here; a later release may add one (2.1's
+    Bluetooth), so 8 and 9 are tried when the click lands elsewhere."""
+    for ntabs in (7, 8, 9):
+        w = d.window("Settings")
+        since = d.g.mark()
+        d.click(w["x"] + (w["w"] - ntabs * 84) // 2 + index * 84 + 42, w["y"] + TITLE_H + 25)
+        m = d.g.wait_for(r"@@SETTINGS tab=(\w+)", timeout=15, since=since)
+        if m.group(1) == name:
+            time.sleep(0.4)
+            return
+    raise GuestError(f"Settings tab {name} not found")
+
+
 def login_screen_ready(g, mode):
     g.wait_for(r"AURORA_DESKTOP_READY", timeout=300, since=0)
     g.wait_for(rf"@@LOGIN_SCREEN mode={mode} ", timeout=180, since=0)
@@ -540,10 +555,7 @@ def controls():
         # Settings > Keyboard > On-screen keyboard: Off.
         open_from_dock(d, "Settings")
         w = d.window("Settings")
-        tab_x = w["x"] + (w["w"] - 7 * 84) // 2 + 2 * 84 + 42
-        since = g.mark()
-        d.click(tab_x, w["y"] + TITLE_H + 25)
-        g.wait_for(r"@@SETTINGS tab=Keyboard", timeout=15, since=since)
+        settings_tab(d, "Keyboard", 2)
         time.sleep(0.5)
         g.screendump(SHOTS / "settings-keyboard.png")
 
@@ -614,10 +626,7 @@ def resolutions():
         close_welcome(d)
         open_from_dock(d, "Settings")
         w = d.window("Settings")
-        tab_x = w["x"] + (w["w"] - 7 * 84) // 2 + 1 * 84 + 42
-        since = g.mark()
-        d.click(tab_x, w["y"] + TITLE_H + 25)
-        g.wait_for(r"@@SETTINGS tab=Display", timeout=15, since=since)
+        settings_tab(d, "Display", 1)
         st = g.wait_for(r"@@SETTINGS_STATE w=\d+ h=\d+ keymap=\S+ delay=\d+ rate=\d+ modes=(\d+)", timeout=15, since=0)
         nmodes = int(st.group(1))
         check(nmodes >= 2, f"only {nmodes} display modes")
