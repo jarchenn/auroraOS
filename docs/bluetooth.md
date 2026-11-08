@@ -40,7 +40,10 @@ attached. **All results come from QEMU with a simulated adapter
 * **Host stack.** One service, `btd`, single threaded and event driven. It
   is restartable: `init` restarts it when it exits (D-2.1-4); a new instance
   resets the controller, reloads the bonds, and bonded devices reconnect.
-  Held keys are released when a device or the service goes away.
+  Held keys are released when a device disconnects (by btd) and when btd
+  dies (by the kernel: closing the last `/dev/inputinject` writer releases
+  every key and button it left down; found by `make bt`, whose first
+  kill-btd run left Enter auto-repeating).
 * **Pairing agent.** The user interfaces (`bt`, Settings) subscribe to
   btd's events and show passkeys; `bt agent` also answers passkey and
   numeric-comparison requests. Our IO capability is KeyboardDisplay (LE)

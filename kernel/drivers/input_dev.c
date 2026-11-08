@@ -52,7 +52,7 @@ void input_usb_event(const struct aurora_input_event *e)
  * USB HID path above, so the display server sees one input stream. Reading
  * returns the keyboard LED bits whenever the display server changed them. */
 static struct {
-    uint64_t events, rejected;
+    uint64_t events, rejected, released;
     uint8_t leds;
     uint32_t leds_seq;
     uint32_t writers;
@@ -75,11 +75,40 @@ static int inject_open(void *ctx, struct file *f)
     return 0;
 }
 
+/* Keys and buttons injected and not yet released. When the last writer
+ * goes away (btd killed mid-keystroke), the kernel releases them, so a
+ * crashed input driver cannot leave a key auto-repeating forever (found by
+ * make bt's kill-btd-recover). */
+static uint64_t inj_down[0x200 / 64];
+static uint8_t inj_buttons;
+
 static void inject_close(void *ctx, struct file *f)
 {
     (void)ctx;
     (void)f;
-    J.writers--;
+    if (--J.writers)
+        return;
+    struct aurora_input_event ev;
+    for (uint16_t code = 1; code < 0x200; code++)
+        if (inj_down[code / 64] & (1ull << (code % 64))) {
+            memset(&ev, 0, sizeof ev);
+            ev.type = AURORA_INPUT_KEY;
+            ev.code = code;
+            ev.time_ms = (uint32_t)time_ms();
+            input_usb_event(&ev);
+            J.released++;
+        }
+    if (inj_buttons) {
+        memset(&ev, 0, sizeof ev);
+        ev.type = AURORA_INPUT_MOUSE;
+        ev.time_ms = (uint32_t)time_ms();
+        input_usb_event(&ev);
+        J.released++;
+    }
+    memset(inj_down, 0, sizeof inj_down);
+    inj_buttons = 0;
+    if (J.released)
+        TEST_EVENT("INJECT_RELEASED total=%llu", (unsigned long long)J.released);
 }
 
 static long inject_write(void *ctx, struct file *f, uint64_t pos, const void *buf, size_t len)
@@ -101,6 +130,14 @@ static long inject_write(void *ctx, struct file *f, uint64_t pos, const void *bu
         ev.buttons &= 7;
         ev.reserved = 0;
         ev.time_ms = (uint32_t)time_ms();
+        if (ev.type == AURORA_INPUT_KEY) {
+            if (ev.flags & AURORA_INPUT_PRESSED)
+                inj_down[ev.code / 64] |= 1ull << (ev.code % 64);
+            else
+                inj_down[ev.code / 64] &= ~(1ull << (ev.code % 64));
+        } else {
+            inj_buttons = ev.buttons;
+        }
         input_usb_event(&ev);
         J.events++;
     }

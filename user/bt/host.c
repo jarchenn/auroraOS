@@ -931,7 +931,8 @@ static void adv_report(struct bt_host *h, const uint8_t *p, size_t n)
             memcpy(d->name, name, sizeof name);
         if (appearance)
             d->kind = kind_from_appearance(appearance);
-        if (h->discovering && (isnew || renamed)) {
+        if (h->discovering && (isnew || renamed || d->disc_gen != h->disc_gen)) {
+            d->disc_gen = h->disc_gen; /* every device once per discovery, even if known */
             char as[18];
             bt_addr_fmt(&d->addr, as);
             bt_notify(h, "device %s le %s %d %s", as, kind_name(d->kind), rssi, d->name[0] ? d->name : "-");
@@ -1449,6 +1450,7 @@ int bt_host_discover(struct bt_host *h, bool on)
         return -1;
     h->discovering = on;
     if (on) {
+        h->disc_gen++;
         h->discover_until = bt_now(h) + 20000;
         static const uint8_t inq[5] = { 0x33, 0x8B, 0x9E, 0x08, 0x00 }; /* GIAC, 10.24 s */
         if (!h->inquiring) {

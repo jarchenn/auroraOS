@@ -449,28 +449,31 @@ def kill_btd_recover():
     s.run(s.w.kbd, "echo bt-recovered-OK", r"@@TERM bt-recovered-OK")
     serial = s.g.serial()[since:]
     check("AURORA_PANIC" not in serial, "kernel panic")
+    rel = re.search(r"@@INJECT_RELEASED total=(\d+)", serial)
     return (f"btd (pid {pid}) killed with SIGKILL from the Terminal; the kernel released /dev/usbraw0 with the "
-            f"process; init restarted it as pid {new.group(1)}, which reset the controller and all three devices "
-            f"reconnected; typing works")
+            f"process ({'and released the Enter key the kill was typed with, still held' if rel else 'no key was held'}"
+            f"); init restarted it as pid {new.group(1)}, which reset the controller and all "
+            f"three devices reconnected; typing works")
 
 
 @scenario
 def adapter_hang_recovery():
     s = session()
     since = s.g.mark()
+    resets0 = s.w.usb.usb_resets
     s.type(s.w.kbd, "bt scan 3")
     s.w.ctl.hung = True                       # the controller stops answering HCI commands
     s.key(s.w.kbd, 0x28, expect_ascii=10)     # Enter: 'bt scan' sends a command that never completes
     m = s.wait(r"btd: error: adapter: command (\w+) timed out; resetting its USB port", timeout=60, since=since)
-    s.wait(r"@@USBRAW_BIND node=0 vid=0a12 pid=0001 iface=0 gen=(\d+)", timeout=60, since=since)
+    b = s.wait(r"@@USBRAW_BIND node=0 vid=0a12 pid=0001 iface=0 gen=(\d+)", timeout=60, since=since)
     s.wait(r"@@BT state on", timeout=60, since=since)
     s.wait(r"@@BT connected " + KBD, timeout=120, since=since)
     s.classic_back(since)
     s.run(s.w.kbd, "echo bt-unhung-OK", r"@@TERM bt-unhung-OK")
-    check(s.w.usb.usb_resets >= 1, "QEMU sent no USB reset to the adapter")
+    check(s.w.usb.usb_resets > resets0, "QEMU sent no USB reset to the adapter")
     return (f"command {m.group(1)} timed out; btd asked the kernel to reset the adapter's port "
-            f"(AURORA_USBRAW_RESET), the device re-enumerated ({s.w.usb.usb_resets} USB resets seen by the "
-            f"simulator), the stack re-initialised and the keyboard reconnected")
+            f"(AURORA_USBRAW_RESET); the simulator saw the bus reset, the device re-enumerated and was bound "
+            f"again (generation {b.group(1)}), the stack re-initialised and all three devices reconnected")
 
 
 @scenario

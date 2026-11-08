@@ -946,6 +946,10 @@ D-0.9-N so the two sets never collide.
 * **Why:** "the same input path" as USB HID: the display server (the single
   owner of `/dev/input`) needs no change and cannot tell the keyboards
   apart; the reports themselves go through 0.8e's parser in btd.
+* **Crash rule:** the kernel tracks which keys and buttons injectors hold
+  down; when the last writer closes the node (btd killed mid-keystroke) it
+  releases them. Without it the first `kill-btd-recover` run left Enter
+  auto-repeating in the Terminal.
 
 ## D-2.1-3: adapters: MediaTek MT7921 (RZ608) with firmware, and one firmware-free class
 

@@ -67,6 +67,7 @@ struct bt_dev {
     int bond;                /* index into bonds, -1 = none */
     uint64_t seen_ms;
     uint8_t battery;         /* 0-100, 255 = unknown */
+    uint32_t disc_gen;       /* discovery session it was last reported in */
 };
 
 /* L2CAP channel (BR/EDR basic mode or LE credit based). */
@@ -216,6 +217,7 @@ struct bt_host {
     struct bt_conn conns[BT_MAX_CONN];
     /* scanning / connecting */
     bool discovering, scanning, scan_active, inquiring;
+    uint32_t disc_gen;       /* incremented when a discovery starts */
     uint64_t discover_until;
     bool connecting;         /* LE Create Connection outstanding */
     bt_addr_t connect_addr;

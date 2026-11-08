@@ -5,11 +5,11 @@
  * portable host stack (user/bt/host.c), injects HID input through
  * /dev/inputinject, keeps the bond store (bondstore.c), and serves user
  * interfaces and pairing agents on the local socket "bt" (a line protocol,
- * docs/bluetooth.md). Killing it drops the connections (the kernel releases
- * nothing but the device node; held keys are released by the stack before
- * it exits on SIGTERM, and the display server sees no stale input after a
- * SIGKILL because a restarted btd resets the controller and devices
- * reconnect). */
+ * docs/bluetooth.md). Killing it drops the connections: the kernel closes
+ * /dev/usbraw0 and /dev/inputinject with the process, and closing the last
+ * injector releases any key or button still held (input_dev.c), so even a
+ * SIGKILL mid-keystroke leaves no stuck key; on SIGTERM btd releases them
+ * itself. A restarted btd resets the controller and the devices reconnect. */
 #include "host.h"
 #include "bondstore.h"
 #include "btproto.h"
