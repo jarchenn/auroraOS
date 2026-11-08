@@ -74,8 +74,8 @@ KCOV_FILES = {
 
 def instrument_flags(variant: str, src: Path) -> list:
     r = rel(src).replace("\\", "/")
-    if not r.endswith(".c"):
-        return []
+    if not r.endswith(".c") or r.startswith("build/"):
+        return []  # generated code (build/<variant>/gen/assets.c, font data) is not instrumented
     flags = []
     if "-DAURORA_UBSAN=1" in VARIANTS.get(variant, []) and r not in NO_INSTRUMENT:
         flags += UBSAN_FLAGS
@@ -240,18 +240,22 @@ def build_kernel(variant: str) -> Path:
     # kernels (repro_test after the 0.9 merge). These variants compile from
     # ROOT with tree-relative source and include paths, which clang keeps
     # as given; the other variants are unchanged.
+    # The generated font file (in the build directory, outside the tree
+    # when AURORA_BUILD_DIR is set) is compiled as before and not
+    # instrumented (instrument_flags).
     ubsan = "-DAURORA_UBSAN=1" in VARIANTS[variant]
 
-    def arg(path: Path) -> str:
-        if ubsan:
-            try:
-                return path.relative_to(ROOT).as_posix()
-            except ValueError:
-                pass
-        return path.as_posix() if ubsan else str(path)
+    def in_tree(path: Path) -> bool:
+        try:
+            path.relative_to(ROOT)
+            return True
+        except ValueError:
+            return False
 
-    incs = ["-I" + arg(ROOT / "kernel/include"), "-I" + arg(ROOT / "kernel"), "-I" + arg(gen),
-            "-I" + arg(uacpi / "include")]
+    incs = ["-I" + str(ROOT / "kernel/include"), "-I" + str(ROOT / "kernel"), "-I" + str(gen),
+            "-I" + str(uacpi / "include")]
+    incs_rel = ["-I" + (p.relative_to(ROOT).as_posix() if in_tree(p) else p.as_posix())
+                for p in (ROOT / "kernel/include", ROOT / "kernel", gen, uacpi / "include")]
     sources = sorted((ROOT / "kernel").rglob("*.c")) + sorted((ROOT / "kernel").rglob("*.S"))
     sources = [s for s in sources if "host" not in s.parts] + [asset_c]
     # 1.4: the uACPI AML interpreter (D-1.4-1), pinned in tools/fetch_deps.py.
@@ -260,7 +264,7 @@ def build_kernel(variant: str) -> Path:
     objs = []
     stamp = vdir / "flags.txt"
     flagline = " ".join(KERNEL_CFLAGS + env.repro_flags() + defines + UACPI_DEFINES + UACPI_CFLAGS + UBSAN_FLAGS
-                        + ["ubsan-relative-sources"] + KCOV_FLAGS + sorted(NO_INSTRUMENT) + sorted(KCOV_FILES)) + " " + env.toolchain_id()
+                        + ["ubsan-relative-tree-sources"] + KCOV_FLAGS + sorted(NO_INSTRUMENT) + sorted(KCOV_FILES)) + " " + env.toolchain_id()
     flags_changed = not stamp.exists() or stamp.read_text() != flagline
     vdir.mkdir(parents=True, exist_ok=True)
     if flags_changed:
@@ -275,9 +279,11 @@ def build_kernel(variant: str) -> Path:
         obj.parent.mkdir(parents=True, exist_ok=True)
         print(f"  CC  {rel(src)}")
         extra = UACPI_CFLAGS if src in third else []
+        relmode = ubsan and in_tree(src)
         run([cc] + KERNEL_CFLAGS + env.repro_flags() + instrument_flags(variant, src) + defines + UACPI_DEFINES + extra
-            + incs + ["-MMD", "-MF", str(dep), "-c", arg(src) if ubsan else src.as_posix(), "-o", str(obj)],
-            cwd=ROOT if ubsan else None)
+            + (incs_rel if relmode else incs)
+            + ["-MMD", "-MF", str(dep), "-c", src.relative_to(ROOT).as_posix() if relmode else src.as_posix(),
+               "-o", str(obj)], cwd=ROOT if relmode else None)
     elf = vdir / "kernel.elf"
     script = ROOT / "kernel/linker.ld"
     if (not elf.exists() or any(o.stat().st_mtime > elf.stat().st_mtime for o in objs)
