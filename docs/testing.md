@@ -643,8 +643,8 @@ sample. The 1.0 requirement is `HOURS=72`; what ran for `1.0-rc1` is in
 ## 25. Signed system updates (2.3): `make update` (`tools/update_test.py`)
 
 Builds two more candidates of this tree next to `build/test` (version A,
-release 900): `build/update-b` (`+upd-b`, release 901) and `build/update-c`
-(`+upd-panic`, release 902, a kernel that panics right after the boot
+release R, from `VERSION`; 10000 for 1.0.0-rc2): `build/update-b` (`+upd-b`, release R+1) and `build/update-c`
+(`+upd-panic`, release R+2, a kernel that panics right after the boot
 counter: `AURORA_TEST_BOOT_PANIC=1`). A runs from an NVMe disk installed by
 the 1.0e installer; the guest reaches a local HTTPS feed server (Python
 `ssl`, a certificate for `updates.aurora.test` from the test CA) as

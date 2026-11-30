@@ -2111,6 +2111,10 @@ D-0.9-N so the two sets never collide.
   key from a public seed) was ignored by the `*.pem` rule and never
   committed, so a fresh checkout could not build. `.gitignore` excepts it,
   and the file is the one the 2.3 branch's matrix ran with.
+* **Update suite:** `update_test.py` had A, B and C at releases 900-902
+  (A was 0.9.0); A is now `RELEASE` of `VERSION` (10000) and B and C the
+  next two, so the suite follows the version instead of failing every
+  check as a downgrade.
 * **Interfaces:** 2.3 adds no system call, ioctl or protocol message, so
   the ABI and protocol minor numbers stay at 1 (D-INT-7).
 * **Documents:** testing.md section 25; STATUS keeps one heading for the

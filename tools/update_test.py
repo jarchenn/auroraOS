@@ -17,8 +17,8 @@
                       the commit, and a timed cut): always a bootable entry,
                       /home intact, a re-run finishes
 
-Versions: A = build/test (release 900); B = build/update-b (+upd-b, release
-901); C = build/update-c (+upd-panic, release 902, AURORA_TEST_BOOT_PANIC).
+Versions: A = build/test (release REL_A, from VERSION); B = build/update-b (+upd-b, release
+REL_A + 1); C = build/update-c (+upd-panic, release REL_A + 2, AURORA_TEST_BOOT_PANIC).
 
 The feed server is a local HTTPS server (Python ssl, TLS 1.2) with a
 certificate for updates.aurora.test issued by the test CA the test image
@@ -61,10 +61,14 @@ OUT = env.RESULTS
 WORK = env.BUILD / f"update-work-smp{SMP}"
 KEYS = env.BUILD / "update-test"
 VERSION = upg.VERSION
+# A's release number, as tools/build.py derives it from VERSION (the
+# pre-release suffix dropped); B and C are the next two
+REL_A = (lambda m: int(m[0]) * 10000 + int(m[1]) * 100 + int(m[2]))(VERSION.split("+")[0].split("-")[0].split(".")[:3])
+REL_B, REL_C = REL_A + 1, REL_A + 2
 A_DIR = env.BUILD / "test"
 CANDIDATES = {  # name: (build dir, version tag, release, extra env)
-    "b": (env.BUILD / "update-b", "+upd-b", 901, {}),
-    "c": (env.BUILD / "update-c", "+upd-panic", 902, {"AURORA_TEST_BOOT_PANIC": "1"}),
+    "b": (env.BUILD / "update-b", "+upd-b", REL_B, {}),
+    "c": (env.BUILD / "update-c", "+upd-panic", REL_C, {"AURORA_TEST_BOOT_PANIC": "1"}),
 }
 HOST = "updates.aurora.test"
 results = []
@@ -360,13 +364,13 @@ def update_a_to_b():
     target = WORK / "a-to-b.img"
     shutil.copyfile(s["base"], target)
     _, home_before = user_files(target)
-    feed = make_feed(srv, "b", s["files"]["b"], next_serial(), 901, VERSION + "+upd-b")
+    feed = make_feed(srv, "b", s["files"]["b"], next_serial(), REL_B, VERSION + "+upd-b")
     offer(srv, feed, ssh_sign(s["signing"], feed))
     g = disk_guest(s["stick"], target, "a-to-b-A")
     with g:
         boot_desktop(g, VERSION)
         expect(g, "update status", r"@@UPDATE status state=none booted=1 ", 0)
-        expect(g, check_cmd(srv), r"@@UPDATE check=available version=\S+\+upd-b release=901", 0)
+        expect(g, check_cmd(srv), rf"@@UPDATE check=available version=\S+\+upd-b release={REL_B}", 0)
         t0 = time.time()
         expect(g, "update download", r"@@UPDATE download=ok", 0, timeout=1200)
         dl = time.time() - t0
@@ -387,7 +391,7 @@ def update_a_to_b():
         g.wait_for(r"@@BOOTCOUNT trial=1 gen=2 start=1", timeout=300, since=0)
         boot_desktop(g, VERSION + "+upd-b")
         g.wait_for(r"@@BOOTCOUNT ok=1 gen=2", timeout=60, since=0)
-        expect(g, "update status", r"@@UPDATE status state=good booted=2 .* floor=901", 0)
+        expect(g, "update status", rf"@@UPDATE status state=good booted=2 .* floor={REL_B}", 0)
         expect(g, check_cmd(srv), r"@@UPDATE check=uptodate", 0)
         upg.run_cmd(g, "cat /home/user-a.txt", r"@@TERM second line")
         upg.no_lockdep(g)
@@ -396,10 +400,10 @@ def update_a_to_b():
     check(home_after == home_before, "user files in /home changed across the update")
     upg.check_user_files(upg.pfs_snapshot(target)[0], "after the update")
     bs = bootstate(target)
-    check(bs["state"] == 1 and bs["good_gen"] == 2 and bs["floor_release"] == 901, f"boot state after B: {bs}")
+    check(bs["state"] == 1 and bs["good_gen"] == 2 and bs["floor_release"] == REL_B, f"boot state after B: {bs}")
     shutil.copyfile(target, WORK / "after-b.img")
     return (f"A (gen 1) checked feed serial {S['serial']}, downloaded B ({sum(map(len, s['files']['b'].values()))} B in "
-            f"{dl:.0f} s over TLS), installed gen 2; B booted on trial, reached the desktop, confirmed (floor 901); "
+            f"{dl:.0f} s over TLS), installed gen 2; B booted on trial, reached the desktop, confirmed (floor {REL_B}); "
             f"{len(keep)} user files in /home, sha256 {home_after[:16]} before and after")
 
 
@@ -423,7 +427,7 @@ def tampered():
         srv.routes["/files/c-bad/kernel"] = bytes(k)
         srv.routes["/files/c-bad/initramfs"] = bad["initramfs"]
         srv.routes["/files/c-bad/loader"] = bad["loader"]
-        good = make_feed(srv, "c", s["files"]["c"], next_serial(), 902, VERSION + "+upd-panic")
+        good = make_feed(srv, "c", s["files"]["c"], next_serial(), REL_C, VERSION + "+upd-panic")
         feed = good.replace(b"/files/c/", b"/files/c-bad/")
         offer(srv, feed, ssh_sign(s["signing"], feed))
         expect(g, check_cmd(srv), r"@@UPDATE check=available", 0)
@@ -431,9 +435,9 @@ def tampered():
         expect(g, "update install", r"@@UPDATE install=refused reason=not-downloaded", 1)
         lines.append("image byte: download hash mismatch, install refused")
         # 2. the feed changed after signing
-        feed = make_feed(srv, "c", s["files"]["c"], next_serial(), 902, VERSION + "+upd-panic")
+        feed = make_feed(srv, "c", s["files"]["c"], next_serial(), REL_C, VERSION + "+upd-panic")
         sig = ssh_sign(s["signing"], feed)
-        offer(srv, feed.replace(b"release 902", b"release 903"), sig)
+        offer(srv, feed.replace(b"release %d" % REL_C, b"release %d" % (REL_C + 1)), sig)
         expect(g, check_cmd(srv), r"@@UPDATE check=bad-signature", 1)
         lines.append("feed byte: bad signature")
         # 3. signed with another key
@@ -441,18 +445,18 @@ def tampered():
         expect(g, check_cmd(srv), r"@@UPDATE check=wrong-key", 1)
         lines.append("wrong key: refused")
         # 4. downgrade: a fresh, genuine feed offering A
-        feed = make_feed(srv, "a", s["files"]["a"], next_serial(), 900, VERSION)
+        feed = make_feed(srv, "a", s["files"]["a"], next_serial(), REL_A, VERSION)
         offer(srv, feed, ssh_sign(s["signing"], feed))
         expect(g, check_cmd(srv), r"@@UPDATE check=downgrade", 1)
-        lines.append("downgrade to 900: refused")
+        lines.append(f"downgrade to {REL_A}: refused")
         # 5. replay: a genuine but older feed (serial below the one recorded)
-        feed = make_feed(srv, "c", s["files"]["c"], 5, 902, VERSION + "+upd-panic")
+        feed = make_feed(srv, "c", s["files"]["c"], 5, REL_C, VERSION + "+upd-panic")
         offer(srv, feed, ssh_sign(s["signing"], feed))
         expect(g, check_cmd(srv), r"@@UPDATE check=replay serial=5", 1)
         lines.append("replayed serial 5: refused")
         # 6. expired
         now = int(time.time())
-        feed = make_feed(srv, "c", s["files"]["c"], next_serial(), 902, VERSION + "+upd-panic", issued=now - 9 * 86400,
+        feed = make_feed(srv, "c", s["files"]["c"], next_serial(), REL_C, VERSION + "+upd-panic", issued=now - 9 * 86400,
                          expires=now - 2 * 86400)
         offer(srv, feed, ssh_sign(s["signing"], feed))
         expect(g, check_cmd(srv), r"@@UPDATE check=expired", 1)
@@ -460,11 +464,11 @@ def tampered():
         esp1 = esp_state(target)  # the guest has not written the ESP (read through the image file)
         check(esp1 == esp0, "a refused update changed the ESP")
         # 7. truncated download: the server drops the connection mid-file
-        feed = make_feed(srv, "c", s["files"]["c"], next_serial(), 902, VERSION + "+upd-panic")
+        feed = make_feed(srv, "c", s["files"]["c"], next_serial(), REL_C, VERSION + "+upd-panic")
         offer(srv, feed, ssh_sign(s["signing"], feed))
         cut = len(s["files"]["c"]["initramfs"]) // 3
         srv.truncate["/files/c/initramfs"] = cut
-        expect(g, check_cmd(srv), r"@@UPDATE check=available version=\S+\+upd-panic release=902", 0)
+        expect(g, check_cmd(srv), rf"@@UPDATE check=available version=\S+\+upd-panic release={REL_C}", 0)
         m = expect(g, "update download", r"@@UPDATE download=incomplete name=initramfs bytes=(\d+)", 1, timeout=1200)
         check(int(m.group(1)) <= cut, f"more than the server sent: {m.group(0)}")
         expect(g, "update install", r"@@UPDATE install=refused reason=not-downloaded name=initramfs", 1)
@@ -490,7 +494,7 @@ def rollback():
     target = WORK / "rollback.img"
     shutil.copyfile(start, target)
     _, home_before = user_files(target)
-    feed = make_feed(srv, "c", s["files"]["c"], next_serial(), 902, VERSION + "+upd-panic")
+    feed = make_feed(srv, "c", s["files"]["c"], next_serial(), REL_C, VERSION + "+upd-panic")
     offer(srv, feed, ssh_sign(s["signing"], feed))
     g = disk_guest(s["stick"], target, "rollback-B")
     with g:
@@ -511,9 +515,9 @@ def rollback():
         g.wait_for(r"@@BOOTCOUNT rollback=1 from=3 to=2", timeout=1200, since=0, fail_on_panic=False)
         since = g.mark()
         g.wait_for(r"Aurora OS (\S+)\+upd-b \(test build", timeout=400, since=since, fail_on_panic=False)
-        g.wait_for(r"@@BOOTCOUNT rolled_back=1 failed_release=902 gen=2", timeout=300, since=since)
+        g.wait_for(rf"@@BOOTCOUNT rolled_back=1 failed_release={REL_C} gen=2", timeout=300, since=since)
         g.wait_for(r"@@UPDATE_NOTICE shown=1", timeout=300, since=since)
-        g.wait_for(r"@@SETTINGS_UPDATE_NOTICE failed_release=902", timeout=120, since=since)
+        g.wait_for(rf"@@SETTINGS_UPDATE_NOTICE failed_release={REL_C}", timeout=120, since=since)
         # the next boot replays the panic record as "pstore| ..." lines: not counted
         log = "\n".join(l for l in g.serial().splitlines() if "pstore|" not in l)
         panics = log.count("deliberate boot panic")
@@ -524,7 +528,7 @@ def rollback():
         g.screendump(OUT / f"update-rollback-notice-smp{SMP}.png")
         upg.open_terminal(g)
         expect(g, "update status", r"@@UPDATE status state=rolled-back booted=2 trial=3 good=2 failures=2 rollbacks=1 "
-                                   r"failed_release=902", 0)
+                                   rf"failed_release={REL_C}", 0)
         expect(g, check_cmd(srv), r"@@UPDATE check=rolled-back", 1)
         upg.run_cmd(g, "cat /home/user-a.txt", r"@@TERM second line")
         upg.no_lockdep(g)
@@ -533,7 +537,7 @@ def rollback():
     entries, default, _ = esp_state(target)
     check(default == "2" and entries[1]["gen"] == "2", f"menu after the rollback: {entries} default {default}")
     bs = bootstate(target)
-    check(bs["state"] == 3 and bs["failed_release"] == 902 and bs["notice"] == 0, f"boot state: {bs}")
+    check(bs["state"] == 3 and bs["failed_release"] == REL_C and bs["notice"] == 0, f"boot state: {bs}")
     _, home_after = user_files(target)
     check(home_after == home_before, "user files changed across the failed update and the rollback")
     return (f"C (gen 3) installed on B; with no input C started {c_starts} times ({panics} panics, each followed by an "
@@ -552,7 +556,7 @@ def interrupted():
     shutil.copyfile(s["base"], target)
     _, home0 = user_files(target)
     esp0 = esp_state(target)
-    feed = make_feed(srv, "b", files_b, next_serial(), 901, VERSION + "+upd-b")
+    feed = make_feed(srv, "b", files_b, next_serial(), REL_B, VERSION + "+upd-b")
     offer(srv, feed, ssh_sign(s["signing"], feed))
     g = disk_guest(s["stick"], target, "cut-dl")
     with g:
@@ -581,7 +585,7 @@ def interrupted():
     for label, step, delay in cuts:
         t = WORK / f"cut-{label}.img"
         shutil.copyfile(s["base"], t)
-        feed = make_feed(srv, "b", files_b, next_serial(), 901, VERSION + "+upd-b")
+        feed = make_feed(srv, "b", files_b, next_serial(), REL_B, VERSION + "+upd-b")
         offer(srv, feed, ssh_sign(s["signing"], feed))
         g = disk_guest(s["stick"], t, f"cut-{label}")
         with g:
