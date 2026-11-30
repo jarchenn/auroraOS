@@ -21,7 +21,9 @@
 #
 # A Portfile sets: NAME VERSION DISTFILE URL SHA256 WRKSRC [PATCHES]
 # [COPIES FROM:TO...] [CFLAGS_PORT] [SHLIBS] [PROGRAMS] and, per entry X, X_SRCS (relative to
-# WRKSRC) and optionally X_LIBS (names of SHLIBS entries it links with).
+# WRKSRC) and optionally X_LIBS (names of SHLIBS entries it links with; for
+# a library they become its DT_NEEDED entries). A program named like one
+# of the port's libraries is written "./name" (it still installs as bin/name).
 # ports/<port>/files is on the include path (hand-written config headers
 # replace configure). CFLAGS_PORT may refer to $(SRC) if set with "=".
 # Shared libraries use initial-exec TLS: ld.so lays out static TLS only.
@@ -66,10 +68,11 @@ endef
 
 define shlib_rule
 $(foreach s,$($(1)_SRCS),$(eval $(call compile_rule,lib$(1),$(s),-fPIC -ftls-model=initial-exec)))
-$(STAGE)/lib/lib$(1).so: $(foreach s,$($(1)_SRCS),$(call oname,lib$(1),$(s)))
+$(STAGE)/lib/lib$(1).so: $(foreach s,$($(1)_SRCS),$(call oname,lib$(1),$(s))) $(foreach l,$($(1)_LIBS),$(STAGE)/lib/lib$(l).so)
 	$(PORTTOOL) mkdir $(STAGE)/lib
-	$$(file >$(OBJ)/lib$(1).rsp,$$^)
-	$(LLD) -shared -soname lib$(1).so $(LDFLAGS_DYN) -o $$@ @$(OBJ)/lib$(1).rsp $(SYSROOT)/lib/libc.so
+	$$(file >$(OBJ)/lib$(1).rsp,$(foreach s,$($(1)_SRCS),$(call oname,lib$(1),$(s))))
+	$(LLD) -shared -soname lib$(1).so $(LDFLAGS_DYN) -o $$@ @$(OBJ)/lib$(1).rsp \
+	  $(foreach l,$($(1)_LIBS),$(STAGE)/lib/lib$(l).so) $(SYSROOT)/lib/libc.so
 endef
 
 define prog_rule

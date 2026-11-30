@@ -1,0 +1,14 @@
+--- a/miniz_zip.c
++++ b/miniz_zip.c
+@@ -450,7 +450,11 @@
+     t.actime = access_time;
+     t.modtime = modified_time;
+ 
++#ifdef __aurora__
++    return MZ_FALSE; /* Aurora has no utime(): extracted files keep their own times */
++#else
+     return !utime(pFilename, &t);
++#endif
+ }
+ #endif /* #ifndef MINIZ_NO_STDIO */
+ #endif /* #ifndef MINIZ_NO_TIME */

@@ -352,6 +352,12 @@ def link_program(objs, out: Path, script: Path):
     # 0.9b: static PIE (ET_DYN, only R_X86_64_RELATIVE relocations, no
     # text relocations); the kernel's loader applies them.
     extra = [str(lib / "libbearssl.a")] if (lib / "libbearssl.a").exists() else []
+    if os.environ.get("AURORA_DYNAMIC_SYSTEM") and (lib / "libc.so").exists():
+        # 1.2 measurement only (D-1.2-7): the system's programs linked against
+        # libc.so instead, to see what shared libraries do to the image size
+        # (build.py builds libc.so before the first program). Not a product
+        # configuration: the shipped system programs stay static.
+        return link_dynamic(objs, out, static_libs=extra)
     cmd = [ld, "-nostdlib", "-static", "-pie", "--no-dynamic-linker", "-z", "text", "-z", "norelro",
            "-z", "max-page-size=0x1000", "-z", "noexecstack", "--build-id=none", "--hash-style=sysv",
            "--gc-sections", "--no-undefined", "--strip-debug", "-T", str(script), "-o", str(out),
@@ -478,7 +484,13 @@ def build_shared() -> dict:
             else:
                 sys.exit(f"error: libc.so: {o.name} needs {sorted(syms[o.as_posix()][1] - have)}")
         keep = [j[1] for j in jobs_a] + newlib_objs
-    (objdir / "left-out.txt").write_text("".join(j[1].name + chr(10) for j in jobs_c + jobs_m if j[1] not in newlib_objs))
+    # Same as user/libc/shared-exclude.txt, which tools/selfhost/build.mk
+    # reads (Aurora has no llvm-nm): the two builds must agree.
+    left = "".join(j[1].name + "\n" for j in jobs_c + jobs_m if j[1] not in newlib_objs)
+    (objdir / "left-out.txt").write_text(left)
+    if left != (LIBC_DIR / "shared-exclude.txt").read_text():
+        sys.exit(f"error: newlib objects left out of libc.so changed; update user/libc/shared-exclude.txt from "
+                 f"{objdir / 'left-out.txt'}")
     for name, aurora in (("libc.so", [j[1] for j in jobs_a]),
                          ("libc-bug.so", [bug[0][1] if j[0].name == "misc.c" else j[1] for j in jobs_a])):
         rsp = objdir / (name + ".rsp")

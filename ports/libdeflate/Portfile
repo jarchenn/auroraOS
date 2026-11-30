@@ -1,0 +1,27 @@
+# libdeflate: fast whole-buffer DEFLATE/zlib/gzip, as a shared library
+# (libdeflate.so) with its gzip-compatible program libdeflate-gzip (run it
+# as libdeflate-gzip -d, or install a copy named libdeflate-gunzip).
+# License: MIT
+NAME := libdeflate
+VERSION := 1.24
+DISTFILE := libdeflate-1.24.tar.gz
+URL := https://github.com/ebiggers/libdeflate/releases/download/v1.24/libdeflate-1.24.tar.gz
+# release asset; no SHA-256 published upstream; digest of the archive
+# downloaded twice on 2026-11-30
+SHA256 := a0dda1c4b804742066db07b9510876edd09cc0ca06cdc32c5dfe1b2016a26463
+WRKSRC := libdeflate-1.24
+PATCHES := aurora.patch
+# clang 23 dropped the "evex512" target feature, so the ",evex512" libdeflate adds
+# to its AVX-512 target attributes for clang >= 18 voids them; __EVEX512__ makes
+# it add nothing (AVX-512 code paths are still chosen at run time by CPUID)
+CFLAGS_PORT := -std=gnu11 -D__EVEX512__
+SHLIBS := deflate
+deflate_SRCS := $(addprefix lib/,adler32.c crc32.c deflate_compress.c deflate_decompress.c gzip_compress.c \
+  gzip_decompress.c utils.c zlib_compress.c zlib_decompress.c x86/cpu_features.c)
+PROGRAMS := libdeflate-gzip
+libdeflate-gzip_SRCS := programs/gzip.c programs/prog_util.c programs/tgetopt.c
+libdeflate-gzip_LIBS := deflate
+# run on Aurora by tools/ports_test.py: output must contain TEST_EXPECT
+# (compress a file in place, then decompress it to stdout)
+TEST_CMD := echo deflated on aurora > /tmp/ld.txt && libdeflate-gzip -f -9 /tmp/ld.txt && libdeflate-gzip -d -c /tmp/ld.txt.gz
+TEST_EXPECT := deflated on aurora

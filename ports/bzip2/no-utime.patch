@@ -1,0 +1,13 @@
+--- a/bzip2.c
++++ b/bzip2.c
+@@ -1056,8 +1056,8 @@
+    uTimBuf.actime = fileMetaInfo.st_atime;
+    uTimBuf.modtime = fileMetaInfo.st_mtime;
+ 
+-   retVal = utime ( dstName, &uTimBuf );
+-   ERROR_IF_NOT_ZERO ( retVal );
++   /* Aurora has no utime(): the output keeps its own times */
++   (void)uTimBuf; (void)retVal;
+ #  endif
+ }
+ 

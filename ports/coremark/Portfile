@@ -1,0 +1,19 @@
+# CoreMark: the EEMBC CPU benchmark (linux64 port: clock_gettime, malloc,
+# one context). On Aurora under QEMU TCG (1.2 test) the run took 14 s and
+# validated its results; the test checks CoreMark's own validation line.
+# License: Apache-2.0 (with the EEMBC naming/reporting terms in LICENSE.md)
+NAME := coremark
+VERSION := 1.01
+DISTFILE := coremark-1.01.tar.gz
+URL := https://github.com/eembc/coremark/archive/refs/tags/v1.01.tar.gz
+# GitHub tag archive (no release asset); no SHA-256 published upstream;
+# digest of the archive downloaded twice on 2026-11-30
+SHA256 := 99c5a6d63af85a281b4e4d6ccb522c446653c435dfec9455ad73ef9e71f28bde
+WRKSRC := coremark-1.01
+CFLAGS_PORT = -std=gnu11 -I $(SRC)/linux64 -DITERATIONS=200 -DPERFORMANCE_RUN=1 -DFLAGS_STR=\"-O2\" \
+  -DCOMPILER_VERSION=\"clang\" -DMEM_LOCATION=\"heap\"
+PROGRAMS := coremark
+coremark_SRCS := core_list_join.c core_main.c core_matrix.c core_state.c core_util.c linux64/core_portme.c
+# run on Aurora by tools/ports_test.py: output must contain TEST_EXPECT
+TEST_CMD := coremark
+TEST_EXPECT := Correct operation validated

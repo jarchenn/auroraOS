@@ -1493,9 +1493,12 @@ static void mk_escape(struct buf *o, const char *s)
 
 static int cmd_newlib_mk(int argc, char **argv)
 {
-    if (argc != 6)
-        die("usage: abt newlib-mk NEWLIB CFG OBJDIR OUT.mk");
+    if (argc != 6 && argc != 7)
+        die("usage: abt newlib-mk NEWLIB CFG OBJDIR OUT.mk [PREFIX]");
     const char *nl = argv[2], *objdir = argv[4];
+    /* 1.2: PREFIX (default NEWLIB) names the variables, so the shared
+     * libc's position-independent objects get a second list. */
+    const char *pfx = argc == 7 ? argv[6] : "NEWLIB";
     struct cfg c;
     read_cfg(argv[3], &c);
     struct buf o = { 0 };
@@ -1527,7 +1530,7 @@ static int cmd_newlib_mk(int argc, char **argv)
                 mk_escape(&o, obj);
                 buf_str(&o, ": ");
                 mk_escape(&o, src);
-                buf_str(&o, " | $(NEWLIB_HEADERS)\n\t$(NEWLIB_CC) -I ");
+                buf_printf(&o, " | $(NEWLIB_HEADERS)\n\t$(%s_CC) -I ", pfx);
                 buf_str(&o, sdir);
                 if (lib == 1)
                     buf_printf(&o, " -I %s/newlib/libm/common", nl);
@@ -1537,7 +1540,7 @@ static int cmd_newlib_mk(int argc, char **argv)
                 buf_str(&o, " -c $< -o $@\n");
             }
         }
-        buf_str(&o, lib == 0 ? "NEWLIB_LIBC_OBJS :=" : "NEWLIB_LIBM_OBJS :=");
+        buf_printf(&o, lib == 0 ? "%s_LIBC_OBJS :=" : "%s_LIBM_OBJS :=", pfx);
         for (size_t i = 0; i < objs.n; i++) {
             buf_str(&o, " \\\n  ");
             mk_escape(&o, objs.v[i]);

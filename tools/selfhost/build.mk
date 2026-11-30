@@ -253,6 +253,49 @@ $(SYSROOT)/lib/libaurora.a: $(LIBC_OBJS)
 	$(ABT) rm $@
 	$(call archive,$@,$(LIBC_OBJS))
 
+# ---- 1.2: the shared libc and the dynamic linker (same as userland.build_shared) ----
+
+# newlib and libaurora again, position independent with initial-exec TLS
+# (userland.pic_flags); the newlib objects listed in shared-exclude.txt
+# stay out (build.py computes the list with llvm-nm and checks the file)
+NEWLIBPIC_RSP := $(call rsp,newlibpic,$(subst -fPIE,-fPIC,$(NEWLIB_FLAGS)) -ftls-model=initial-exec)
+NEWLIBPIC_CC := $(call CC_RSP,$(NEWLIBPIC_RSP))
+NEWLIBPIC_OBJ := $(B)/libc-pic-obj/newlib
+NEWLIBPIC_MK := $(B)/newlibpic.mk
+$(NEWLIBPIC_MK): $(ROOT)/user/libc/newlib.cfg | $(ABT)
+	$(ABT) mkdir $(NEWLIBPIC_OBJ)
+	$(ABT) newlib-mk $(NEWLIB) $(ROOT)/user/libc/newlib.cfg $(NEWLIBPIC_OBJ) $@ NEWLIBPIC
+include $(NEWLIBPIC_MK)
+SHARED_EXCLUDE := $(addprefix $(NEWLIBPIC_OBJ)/,$(file <$(ROOT)/user/libc/shared-exclude.txt))
+LIBCPIC_RSP := $(call rsp,libcpic,$(subst -fPIE,-fPIC,$(LIBC_FLAGS)) -ftls-model=initial-exec)
+LIBCPIC_OBJ := $(B)/libc-pic-obj/aurora
+LIBCPIC_OBJS := $(foreach s,$(LIBC_SRCS),$(LIBCPIC_OBJ)/$(notdir $(s)).o)
+define libcpic_rule
+$(LIBCPIC_OBJ)/$(notdir $(1)).o: $(1) | $(NEWLIB_HEADERS)
+	$(ABT) mkdir $(LIBCPIC_OBJ)
+	$(call CC_RSP,$(LIBCPIC_RSP)) $(if $(filter %/crc32.c,$(1)),-I $(ROOT)/kernel/include) -c $(1) -o $$@
+endef
+$(foreach s,$(LIBC_SRCS),$(eval $(call libcpic_rule,$(s))))
+LIBC_SO_OBJS := $(filter-out $(SHARED_EXCLUDE),$(NEWLIBPIC_LIBC_OBJS) $(NEWLIBPIC_LIBM_OBJS)) $(LIBCPIC_OBJS)
+# same as userland.DYN_LINK_FLAGS
+DYN_LINK_FLAGS := -z text -z norelro -z max-page-size=0x1000 -z noexecstack --build-id=none --hash-style=sysv
+$(SYSROOT)/lib/libc.so: $(LIBC_SO_OBJS)
+	$(ABT) mkdir $(SYSROOT)/lib
+	$(file >$@.rsp,$(LIBC_SO_OBJS))
+	$(LLD) --threads=1 -shared -soname libc.so $(DYN_LINK_FLAGS) --strip-debug -o $@ @$@.rsp
+LDSO_RSP := $(call rsp,ldso,$(TARGET_FLAGS) -std=gnu11 -Wall -Wextra -Wno-unused-parameter -ffreestanding \
+  -fno-builtin -mgeneral-regs-only -fvisibility=hidden -Werror=implicit-function-declaration)
+LDSO_OBJS := $(B)/libc-pic-obj/ld/ld.o $(B)/libc-pic-obj/ld/entry.o
+$(B)/libc-pic-obj/ld/ld.o: $(ROOT)/user/ld/ld.c $(ROOT)/user/libc/src/dl.h | $(NEWLIB_HEADERS)
+	$(ABT) mkdir $(B)/libc-pic-obj/ld
+	$(call CC_RSP,$(LDSO_RSP)) -c $< -o $@
+$(B)/libc-pic-obj/ld/entry.o: $(ROOT)/user/ld/entry.S | $(NEWLIB_HEADERS)
+	$(ABT) mkdir $(B)/libc-pic-obj/ld
+	$(call CC_RSP,$(LDSO_RSP)) -c $< -o $@
+$(SYSROOT)/lib/ld.so: $(LDSO_OBJS) $(ROOT)/user/linker.ld
+	$(LLD) --threads=1 -nostdlib -static -pie --no-dynamic-linker -z text -z norelro -z max-page-size=0x1000 \
+	  -z noexecstack --build-id=none --no-undefined --strip-debug -T $(ROOT)/user/linker.ld -o $@ $(LDSO_OBJS)
+
 BEARSSL_SRCS := $(shell $(ABT) ls $(BEARSSL)/src .c)
 BEARSSL_OBJ := $(B)/bearssl-obj
 BEARSSL_OBJS := $(foreach s,$(BEARSSL_SRCS),$(BEARSSL_OBJ)/$(basename $(notdir $(s))).o)
@@ -297,7 +340,7 @@ BT_LIB := $(addprefix $(ROOT)/,user/bt/hci.c user/bt/l2cap.c user/bt/att.c user/
 BT_PROGS := btd
 BT_btd := $(addprefix $(ROOT)/,user/bt/btd.c user/bt/btaudio.c user/bt/bondstore.c) $(BT_LIB)
 # same as build.py USER_ZLIB, USER_ZLIB_SOURCES
-USER_ZLIB := git
+USER_ZLIB := git port
 USER_ZLIB_SOURCES := $(addprefix $(ZLIB)/,adler32.c compress.c crc32.c deflate.c inffast.c inflate.c inftrees.c \
   trees.c uncompr.c zutil.c)
 USER_ZRSP := $(call rsp,userz,$(USER_FLAGS) -I $(ZLIB))
@@ -510,9 +553,11 @@ INITRAMFS_LIST := \
   system/etc/update/feed.url=$(V)/gen/feed.url \
   $(foreach f,$(FIRMWARE_FILES),system/firmware/$(f)=$(FIRMWARE)/$(f)) \
   system/licenses/linux-firmware-LICENCE.mediatek=$(FIRMWARE)/LICENCE.mediatek \
+  system/lib/ld.so=$(SYSROOT)/lib/ld.so \
+  system/lib/libc.so=$(SYSROOT)/lib/libc.so \
   $(foreach f,$(PREGEN_FILES),$(f)=$(PREGEN)/$(f))
 
-$(V)/initramfs.img: $(STRIPPED) $(GEN_FILES) $(addprefix $(PREGEN)/,$(PREGEN_FILES)) \
+$(V)/initramfs.img: $(STRIPPED) $(GEN_FILES) $(SYSROOT)/lib/ld.so $(SYSROOT)/lib/libc.so $(addprefix $(PREGEN)/,$(PREGEN_FILES)) \
     $(shell $(ABT) ls $(ROOT)/initramfs "")
 	$(file >$(V)/initramfs.list,$(subst $(space),$(newline),$(INITRAMFS_LIST)))
 	$(ABT) initramfs $@ $(ROOT)/initramfs $(V)/initramfs.list

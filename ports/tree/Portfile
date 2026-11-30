@@ -1,0 +1,16 @@
+# tree: lists directory contents as an indented tree (unix-tree).
+# License: GPL-2.0-or-later
+NAME := tree
+VERSION := 2.2.1
+DISTFILE := tree-2.2.1.tgz
+URL := https://oldmanprogrammer.net/tar/tree/tree-2.2.1.tgz
+# release tarball from the author's site; no SHA-256 published upstream;
+# digest of the archive downloaded twice on 2026-11-30
+SHA256 := 68ac45dc78c0c311ada06200ffc3c285e74223ba208061f8d15ffac25e44b2ec
+WRKSRC := tree-2.2.1
+CFLAGS_PORT := -std=gnu11 -DLARGEFILE_SOURCE -D_FILE_OFFSET_BITS=64
+PROGRAMS := tree
+tree_SRCS := tree.c list.c hash.c color.c file.c filter.c info.c unix.c xml.c json.c html.c strverscmp.c
+# run on Aurora by tools/ports_test.py: output must contain TEST_EXPECT
+TEST_CMD := tree --charset ascii --prune -P DejaVuSans.ttf /system/fonts
+TEST_EXPECT := `-- DejaVuSans.ttf

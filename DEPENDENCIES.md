@@ -201,3 +201,45 @@ by CMake on the host only).
 The git client (`user/bin/git.c`), tar, abt, the make configuration and the
 build description (`tools/selfhost/build.mk`) are original. The host's own
 `git http-backend` is used by `tools/vcs_test.py` as the test server only.
+
+## Since 1.2: the ports tree
+
+Source archives for `ports/` are downloaded by `tools/ports.py fetch` into
+`third_party/distfiles` (not committed) and checked against the SHA-256 in
+each Portfile, on the host and again on Aurora (`port verify`) before
+anything is extracted. Configure scripts and upstream build systems are
+never run; only sources listed in the Portfile are compiled. Patches are in
+`ports/<name>/`.
+
+| Port | Version | Source | Integrity | License |
+|---|---|---|---|---|
+| bearssl | 0.6 | https://bearssl.org/bearssl-0.6.tar.gz | SHA-256 `6705bba1714961b41a728dfc5debbe348d2966c117649392f8c8139efc83ff14` (no SHA-256 published upstream; the digest pinned in tools/fetch_deps.py (archive inspected 2026-11-07), matched again by two downloads on 2026-11-30) | MIT |
+| brotli | 1.1.0 | https://github.com/google/brotli/archive/refs/tags/v1.1.0.tar.gz | SHA-256 `e720a6ca29428b803f4ad165371771f5398faba397edf6778837a18599ea13ff` (GitHub tag archive (the v1.1.0 release has only Windows binaries as assets); no SHA-256 published upstream; digest of the archive downloaded twice on 2026-11-30) | MIT |
+| bzip2 | 1.0.8 | https://sourceware.org/pub/bzip2/bzip2-1.0.8.tar.gz | SHA-256 `ab5a03176ee106d3f0fa90e381da478ddae405918153cca248e682cd0c4a2269` (no SHA-256 published upstream; the SHA-512 in sourceware.org/pub/bzip2/sha512.sum matches the archive, and two downloads on 2026-11-30 gave this SHA-256) | bzip2 licence (BSD-style) |
+| cjson | 1.7.19 | https://github.com/DaveGamble/cJSON/archive/refs/tags/v1.7.19.tar.gz | SHA-256 `7fa616e3046edfa7a28a32d5f9eacfd23f92900fe1f8ccd988c1662f30454562` (GitHub tag archive (no release asset); no SHA-256 published upstream; digest of the archive downloaded twice on 2026-11-30) | MIT |
+| coremark | 1.01 | https://github.com/eembc/coremark/archive/refs/tags/v1.01.tar.gz | SHA-256 `99c5a6d63af85a281b4e4d6ccb522c446653c435dfec9455ad73ef9e71f28bde` (GitHub tag archive (no release asset); no SHA-256 published upstream; digest of the archive downloaded twice on 2026-11-30) | Apache-2.0 (with the EEMBC naming/reporting terms in LICENSE.md) |
+| expat | 2.6.4 | https://github.com/libexpat/libexpat/releases/download/R_2_6_4/expat-2.6.4.tar.gz | SHA-256 `fd03b7172b3bd7427a3e7a812063f74754f24542429b634e0db6511b53fb2278` (no SHA-256 published upstream (the release has a GPG .asc only); digest of the archive downloaded twice on 2026-11-30) | MIT |
+| figlet | 2.2.5 | ftp://ftp.figlet.org/pub/figlet/program/unix/figlet-2.2.5.tar.gz | SHA-256 `bf88c40fd0f077dab2712f54f8d39ac952e4e9f2e1882f1195be9e5e4257417d` (release tarball (figlet.org); no SHA-256 published upstream; digest of the archive downloaded twice on 2026-11-30) | BSD-3-Clause |
+| inih | r58 | https://github.com/benhoyt/inih/archive/refs/tags/r58.tar.gz | SHA-256 `e79216260d5dffe809bda840be48ab0eec7737b2bb9f02d2275c1b46344ea7b7` (GitHub tag archive (no release asset); no SHA-256 published upstream; digest of the archive downloaded twice on 2026-11-30) | BSD-3-Clause |
+| jsmn | 1.1.0 | https://github.com/zserge/jsmn/archive/refs/tags/v1.1.0.tar.gz | SHA-256 `5f0913a10657fe7ec8d5794ccf00a01000e3e1f2f1e1f143c34a0f7b47edcb38` (GitHub tag archive (no release asset); no SHA-256 published upstream; digest of the archive downloaded twice on 2026-11-30) | MIT |
+| libdeflate | 1.24 | https://github.com/ebiggers/libdeflate/releases/download/v1.24/libdeflate-1.24.tar.gz | SHA-256 `a0dda1c4b804742066db07b9510876edd09cc0ca06cdc32c5dfe1b2016a26463` (release asset; no SHA-256 published upstream; digest of the archive downloaded twice on 2026-11-30) | MIT |
+| libyaml | 0.2.5 | https://pyyaml.org/download/libyaml/yaml-0.2.5.tar.gz | SHA-256 `c642ae9b75fee120b2d96c712538bd2cf283228d2337df2cf2988e3c02678ef4` (no SHA-256 published upstream; digest of the archive downloaded twice on 2026-11-30) | MIT |
+| linenoise | 2.0 | https://github.com/antirez/linenoise/archive/refs/tags/2.0.tar.gz | SHA-256 `97ad7d4041e11d7fa395819fd773c1892dea89e5292342378a8345692ce89c29` (GitHub tag archive (no release asset); no SHA-256 published upstream; digest of the archive downloaded twice on 2026-11-30) | BSD-2-Clause |
+| lua | 5.4.9 | https://www.lua.org/ftp/lua-5.4.9.tar.gz | SHA-256 `2335b6c582a52654f94612bf10d2f4672805d05329aa6568b1d8cd9e5c6fb8e6` (published on lua.org's download page) | MIT |
+| lz4 | 1.10.0 | https://github.com/lz4/lz4/releases/download/v1.10.0/lz4-1.10.0.tar.gz | SHA-256 `537512904744b35e232912055ccf8ec66d768639ff3abe5788d90d792ec5f48b` (published in the release asset lz4-1.10.0.tar.gz.sha256 (checked 2026-11-30)) | BSD-2-Clause (lib/), GPL-2.0-or-later (programs/) |
+| make | 4.4.1 | https://ftp.gnu.org/gnu/make/make-4.4.1.tar.gz | SHA-256 `dd16fb1d67bfab79a72f5e8390735c49e3e8e70b4945a15ab1f81ddb78658fb3` (release tarball; its GPG signature was checked with gpgv in 1.1 (DEPENDENCIES.md)) | GPL-3.0-or-later |
+| md4c | 0.5.2 | https://github.com/mity/md4c/archive/refs/tags/release-0.5.2.tar.gz | SHA-256 `55d0111d48fb11883aaee91465e642b8b640775a4d6993c2d0e7a8092758ef21` (GitHub tag archive (no release asset); no SHA-256 published upstream; digest of the archive downloaded twice on 2026-11-30) | MIT |
+| minilzo | 2.10 | https://www.oberhumer.com/opensource/lzo/download/minilzo-2.10.tar.gz | SHA-256 `eb4ce543aad19533c83550746e0e9d7bcf716b35a42429e3ba17d60fa0f3e47a` (no SHA-256 published upstream; digest of the archive downloaded twice on 2026-11-30) | GPL-2.0-or-later |
+| miniz | 3.0.2 | https://github.com/richgel999/miniz/archive/refs/tags/3.0.2.tar.gz | SHA-256 `c4b4c25a4eb81883448ff8924e6dba95c800094a198dc9ce66a292ac2ef8e018` (GitHub tag archive (the release ships only a .zip); no SHA-256 published upstream; digest of the archive downloaded twice on 2026-11-30) | MIT |
+| mujs | 1.3.7 | https://mujs.com/downloads/mujs-1.3.7.tar.gz | SHA-256 `fa15735edc4b3d27675d954b5703e36a158f19cfa4f265aa5388cd33aede1c70` (no SHA-256 published upstream; digest of the archive downloaded twice on 2026-11-30) | ISC |
+| pcre2 | 10.49 | https://github.com/PCRE2Project/pcre2/releases/download/pcre2-10.49/pcre2-10.49.tar.gz | SHA-256 `929f0b20e62879252a15886b06c89f1edef61a363cbd5826fb041080a5e557ae` (published: the SHA-256 digest GitHub shows for this release asset (checked 2026-11-30 via the releases API); two downloads gave the same digest) | BSD-3-Clause (with the PCRE2 exception for binary distribution) |
+| sqlite | 3.54.1 | https://sqlite.org/2026/sqlite-autoconf-3540100.tar.gz | SHA-256 `926ef8d3eab93fbf6e06011901273eec076b25594a4e1cdadd50c987f4f6d64e` (sqlite.org publishes a SHA3-256 (b6ced585...57d9c4 on its download page, checked 2026-11-30), not a SHA-256; this is the SHA-256 of that archive) | public domain |
+| tinyexpr | 1.1.1 | https://github.com/codeplea/tinyexpr/archive/refs/tags/v1.1.1.tar.gz | SHA-256 `0eca2972395bfd49910f72993a990640540838776cc9bbcdbfc130d81a87c7d5` (GitHub tag archive (no release asset); no SHA-256 published upstream; digest of the archive downloaded twice on 2026-11-30) | Zlib |
+| tree | 2.2.1 | https://oldmanprogrammer.net/tar/tree/tree-2.2.1.tgz | SHA-256 `68ac45dc78c0c311ada06200ffc3c285e74223ba208061f8d15ffac25e44b2ec` (release tarball from the author's site; no SHA-256 published upstream; digest of the archive downloaded twice on 2026-11-30) | GPL-2.0-or-later |
+| xxhash | 0.8.4 | https://github.com/Cyan4973/xxHash/archive/refs/tags/v0.8.4.tar.gz | SHA-256 `5738270935e7c3d38a79b3adf7c9692566ce7895a25f67de43ad52ab504acd32` (GitHub tag archive (the release has no source asset); no SHA-256 published upstream; digest of the archive downloaded twice on 2026-11-30) | BSD-2-Clause (library), GPL-2.0-or-later (cli/) |
+| yyjson | 0.10.0 | https://github.com/ibireme/yyjson/archive/refs/tags/0.10.0.tar.gz | SHA-256 `0d901cb2c45c5586e3f3a4245e58c2252d6b24bf4b402723f6179523d389b165` (GitHub tag archive (no release asset); no SHA-256 published upstream; digest of the archive downloaded twice on 2026-11-30) | MIT |
+| zlib | 1.3.1 | https://zlib.net/fossils/zlib-1.3.1.tar.gz | SHA-256 `9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23` (published on zlib.net) | zlib |
+| zstd | 1.5.7 | https://github.com/facebook/zstd/releases/download/v1.5.7/zstd-1.5.7.tar.gz | SHA-256 `eb33e51f49a15e023950cd7825ca74a4a2b43db8354825ac24fc1b7ee09e6fa3` (release asset; matches the SHA-256 upstream publishes beside it (zstd-1.5.7.tar.gz.sha256)) | BSD-3-Clause OR GPL-2.0-only (dual) |
+
+The dynamic linker (`user/ld`), the shared-libc build, the ports driver
+(`ports/ports.mk`), the `port` helper and the Portfiles are original code.

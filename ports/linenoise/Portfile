@@ -1,0 +1,19 @@
+# linenoise: a small readline replacement (VT100 line editing, history,
+# completion); its example program, which echoes each line it reads, is
+# the program. Without a terminal on stdin it reads plain lines.
+# License: BSD-2-Clause
+NAME := linenoise
+VERSION := 2.0
+DISTFILE := linenoise-2.0.tar.gz
+URL := https://github.com/antirez/linenoise/archive/refs/tags/2.0.tar.gz
+# GitHub tag archive (no release asset); no SHA-256 published upstream;
+# digest of the archive downloaded twice on 2026-11-30
+SHA256 := 97ad7d4041e11d7fa395819fd773c1892dea89e5292342378a8345692ce89c29
+WRKSRC := linenoise-2.0
+CFLAGS_PORT := -std=gnu11
+PROGRAMS := linenoise-example
+linenoise-example_SRCS := linenoise.c example.c
+# run on Aurora by tools/ports_test.py: output must contain TEST_EXPECT
+# (it also writes history.txt in the current directory, hence cd /tmp)
+TEST_CMD := cd /tmp && echo aurora | linenoise-example
+TEST_EXPECT := echo: 'aurora'

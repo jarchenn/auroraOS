@@ -9,9 +9,11 @@
  *   port mkdir DIR                 create DIR and its parents
  *   port stamp FILE                create or truncate FILE
  *   port copy FROM TO              copy a file (what configure would generate)
+ *   port sha256 FILE...            print each file's SHA-256 ("<hex>  <file>")
  *
  * extract takes regular files and directories only (links and devices are
- * skipped with a message), and refuses absolute names and "..": a source
+ * skipped with a message, as are names with a component longer than
+ * Aurora's 63 bytes), and refuses absolute names and "..": a source
  * archive cannot write outside DIR. Original code; zlib for inflate. */
 #include <errno.h>
 #include <stdarg.h>
@@ -257,6 +259,18 @@ static bool safe_name(const char *n)
     return true;
 }
 
+static bool long_component(const char *n)
+{
+    for (const char *s = n; *s;) {
+        const char *e = strchr(s, '/');
+        size_t len = e ? (size_t)(e - s) : strlen(s);
+        if (len > 63)
+            return true;
+        s = e ? e + 1 : s + len;
+    }
+    return false;
+}
+
 static int cmd_extract(int argc, char **argv)
 {
     if (argc != 4)
@@ -311,6 +325,11 @@ static int cmd_extract(int argc, char **argv)
             continue;
         if (!safe_name(name))
             die("%s: unsafe member name %s", argv[2], name);
+        if (long_component(name)) { /* Aurora's limit; the same rule on every host */
+            fprintf(stderr, "port: skipping %s (a name component is longer than 63 bytes)\n", name);
+            skipped++;
+            continue;
+        }
         char path[8192];
         snprintf(path, sizeof path, "%s/%s", argv[3], name);
         if (type == '5') {
@@ -465,6 +484,21 @@ int main(int argc, char **argv)
         return cmd_patch(argc, argv);
     if (!strcmp(argv[1], "mkdir") && argc == 3) {
         mkdirs(argv[2]);
+        return 0;
+    }
+    if (!strcmp(argv[1], "sha256")) {
+        for (int i = 2; i < argc; i++) {
+            struct buf b = read_file(argv[i]);
+            struct sha256 s;
+            sha256_init(&s);
+            sha256_update(&s, b.p, b.len);
+            uint8_t d[32];
+            sha256_final(&s, d);
+            for (int k = 0; k < 32; k++)
+                printf("%02x", d[k]);
+            printf("  %s\n", argv[i]);
+            free(b.p);
+        }
         return 0;
     }
     if (!strcmp(argv[1], "copy") && argc == 4) {

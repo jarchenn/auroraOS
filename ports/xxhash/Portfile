@@ -1,0 +1,19 @@
+# xxHash: the xxhsum checksum tool (XXH32, XXH64, XXH3, XXH128), with the
+# library compiled in (scalar/SSE2 code; no runtime x86 dispatcher).
+# License: BSD-2-Clause (library), GPL-2.0-or-later (cli/)
+NAME := xxhash
+VERSION := 0.8.4
+DISTFILE := xxHash-0.8.4.tar.gz
+URL := https://github.com/Cyan4973/xxHash/archive/refs/tags/v0.8.4.tar.gz
+# GitHub tag archive (the release has no source asset); no SHA-256 published
+# upstream; digest of the archive downloaded twice on 2026-11-30
+SHA256 := 5738270935e7c3d38a79b3adf7c9692566ce7895a25f67de43ad52ab504acd32
+WRKSRC := xxHash-0.8.4
+CFLAGS_PORT := -std=gnu99
+PROGRAMS := xxhsum
+xxhsum_SRCS := xxhash.c cli/xxhsum.c cli/xsum_arch.c cli/xsum_bench.c cli/xsum_os_specific.c cli/xsum_output.c \
+  cli/xsum_sanity_check.c
+# run on Aurora by tools/ports_test.py: output must contain TEST_EXPECT
+# (XXH64 of the five bytes "hello", same value from xxhsum built on the build host)
+TEST_CMD := echo -n hello | xxhsum -H1
+TEST_EXPECT := 26c7827d889f6da3

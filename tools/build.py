@@ -358,6 +358,7 @@ def build_user(variant: str) -> dict:
     """Builds every user/bin/*.c program against newlib + Aurora's libc
     layer (tools/userland.py); returns {name: elf_path}."""
     userland.ensure_sysroot()
+    so = userland.build_shared()  # 1.2: libc.so before any program (AURORA_DYNAMIC_SYSTEM)
     cc = env.require("clang", env.clang())
     udir = BUILD / variant / "user"
     objdir = udir / "obj"
@@ -404,7 +405,6 @@ def build_user(variant: str) -> dict:
         out[name] = elf
     # 1.2: dynamically linked test programs (user/dyn) against /system/lib/libc.so
     if variant == "test":
-        so = userland.build_shared()
         for src in sorted((ROOT / "user/dyn").glob("*.c")):
             obj = compile_obj(cc, flags, src, objdir, force)
             elf = udir / src.stem

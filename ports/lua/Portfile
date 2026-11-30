@@ -1,4 +1,5 @@
 # Lua: the interpreter and the bytecode compiler, dynamically linked.
+# License: MIT
 NAME := lua
 VERSION := 5.4.9
 DISTFILE := lua-5.4.9.tar.gz
@@ -14,3 +15,6 @@ LUA_CORE := src/lapi.c src/lcode.c src/lctype.c src/ldebug.c src/ldo.c src/ldump
 PROGRAMS := lua luac
 lua_SRCS := $(LUA_CORE) src/lua.c
 luac_SRCS := $(LUA_CORE) src/luac.c
+# run on Aurora by tools/ports_test.py: output must contain TEST_EXPECT
+TEST_CMD := lua -e "print(string.format([[lua %d]], 6*7))"
+TEST_EXPECT := lua 42

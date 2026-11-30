@@ -1,0 +1,38 @@
+# Zstandard: libzstd as a shared library (libzstd.so) and the zstd CLI
+# linked against it (as upstream's zstd-dll target does). Multithreading
+# (pthreads) and the dictionary builder are on; decoding of the pre-1.0
+# legacy formats and the weak-symbol tracing hooks (--trace) are off; no
+# gzip/xz/lz4 formats (no zlib/liblzma/liblz4).
+# License: BSD-3-Clause OR GPL-2.0-only (dual)
+NAME := zstd
+VERSION := 1.5.7
+DISTFILE := zstd-1.5.7.tar.gz
+URL := https://github.com/facebook/zstd/releases/download/v1.5.7/zstd-1.5.7.tar.gz
+# release asset; matches the SHA-256 upstream publishes beside it
+# (zstd-1.5.7.tar.gz.sha256)
+SHA256 := eb33e51f49a15e023950cd7825ca74a4a2b43db8354825ac24fc1b7ee09e6fa3
+WRKSRC := zstd-1.5.7
+PATCHES := no-utime.patch
+# PLATFORM_POSIX_VERSION: the target triple defines no __unix__, which
+# programs/platform.h uses to decide it may include <unistd.h>
+CFLAGS_PORT = -std=gnu11 -DZSTD_MULTITHREAD -DZSTD_LEGACY_SUPPORT=0 -DZSTD_TRACE=0 -DPLATFORM_POSIX_VERSION=200112L \
+  -DXXH_NAMESPACE=ZSTD_ -I $(SRC)/lib -I $(SRC)/lib/common
+SHLIBS := zstd
+zstd_SRCS := $(addprefix lib/common/,debug.c entropy_common.c error_private.c fse_decompress.c pool.c \
+  threading.c xxhash.c zstd_common.c) \
+  $(addprefix lib/compress/,fse_compress.c hist.c huf_compress.c zstd_compress.c zstd_compress_literals.c \
+  zstd_compress_sequences.c zstd_compress_superblock.c zstd_double_fast.c zstd_fast.c zstd_lazy.c zstd_ldm.c \
+  zstd_opt.c zstd_preSplit.c zstdmt_compress.c) \
+  $(addprefix lib/decompress/,huf_decompress.c huf_decompress_amd64.S zstd_ddict.c zstd_decompress.c \
+  zstd_decompress_block.c) \
+  $(addprefix lib/dictBuilder/,cover.c divsufsort.c fastcover.c zdict.c)
+# The program entry is spelt "./zstd" because ports.mk keys X_SRCS by entry
+# name and the library is already "zstd"; it still lands at $(STAGE)/bin/zstd.
+PROGRAMS := ./zstd
+./zstd_SRCS := $(addprefix programs/,benchfn.c benchzstd.c datagen.c dibio.c fileio.c fileio_asyncio.c lorem.c \
+  timefn.c util.c zstdcli.c zstdcli_trace.c)
+./zstd_LIBS := zstd
+# run on Aurora by tools/ports_test.py: output must contain TEST_EXPECT
+# (compress, test the frame, then decompress to stdout)
+TEST_CMD := echo zstd on aurora > /tmp/zs.txt && zstd -q -f -19 /tmp/zs.txt && zstd -q -t /tmp/zs.txt.zst && zstd -q -d -c /tmp/zs.txt.zst
+TEST_EXPECT := zstd on aurora

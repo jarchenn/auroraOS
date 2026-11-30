@@ -1,0 +1,21 @@
+# SQLite: the sqlite3 command-line shell with the amalgamation compiled in.
+# Single-threaded, no loadable extensions (Aurora has no dlopen), no WAL and
+# no memory-mapped I/O (both need shared file mappings).
+# License: public domain
+NAME := sqlite
+VERSION := 3.54.1
+DISTFILE := sqlite-autoconf-3540100.tar.gz
+URL := https://sqlite.org/2026/sqlite-autoconf-3540100.tar.gz
+# sqlite.org publishes a SHA3-256 (b6ced585...57d9c4 on its download page,
+# checked 2026-11-30), not a SHA-256; this is the SHA-256 of that archive
+SHA256 := 926ef8d3eab93fbf6e06011901273eec076b25594a4e1cdadd50c987f4f6d64e
+WRKSRC := sqlite-autoconf-3540100
+# Aurora has no utimes(): the dot-file lock and the shell's writefile() do without it
+PATCHES := no-utimes.patch
+CFLAGS_PORT := -std=gnu99 -DSQLITE_THREADSAFE=0 -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_OMIT_WAL \
+  -DSQLITE_MAX_MMAP_SIZE=0 -DSQLITE_DQS=0 -DSQLITE_ENABLE_MATH_FUNCTIONS -DHAVE_LOCALTIME_R
+PROGRAMS := sqlite3
+sqlite3_SRCS := sqlite3.c shell.c
+# run on Aurora by tools/ports_test.py: output must contain TEST_EXPECT
+TEST_CMD := sqlite3 :memory: "with t(x) as (values(6),(7)) select group_concat(x), sum(x)*6, sqlite_version() from t"
+TEST_EXPECT := 6,7|78|3.54.1
