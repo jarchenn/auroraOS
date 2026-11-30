@@ -395,6 +395,26 @@ bugs the merged runs found are fixed: a page-table page lost by fork loops
 `copy_to_user`/`copy_from_user`, so no 0.8 code needed SMAP changes (audit
 in STATUS.md).
 
+## 1.2 (Shared libraries and a ports tree), branch `roadmap-1.2`
+
+Built on `integration` 7ae194a + `roadmap-1.1` (merge 19adcdc). Pieces:
+`user/ld` (ld.so: lazy binding, LD_BIND_NOW, LD_DEBUG, LD_LIBRARY_PATH,
+per-library ASLR, static TLS), the kernel's `PT_INTERP` loading
+(`kernel/core/process.c` `load_interp`), libc.so (`tools/userland.py`
+`build_shared`, `user/libc/src/dl.h` hand-over, `user/libc/shared-exclude.txt`),
+27 ports (`ports/`, `tools/ports.py`, `user/bin/port.c`). Tests:
+`make dynlink`, `make ports` (host), `make ports-guest` (Aurora). Docs:
+docs/dynamic-linking.md, docs/ports.md, D-1.2-1..10.
+
+* The 1.1 toolchain package crashes on the merged kernel; `make selfhost`
+  and `ports_test.py` use the relinked one (`build/toolchain/package`, made
+  by `tools/selfhost/relink_toolchain.py`; the 1.1 original is kept in
+  `build/toolchain/package-1.1`). Running relink in this tree failed
+  ("linking clang failed"); the package in use was relinked in the
+  a12-buildmk worktree and copied.
+* Distfiles live in `third_party/distfiles` (`python tools/ports.py fetch`).
+* Syscalls: none added (280-299 still free).
+
 ## 1.1 (Self-hosting), branch `roadmap-1.1`
 
 Aurora builds its own kernel and image: `make selfhost` (QEMU `-smp 4 -m 4G`,

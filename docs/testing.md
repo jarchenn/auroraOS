@@ -690,3 +690,35 @@ Host side: `make test` runs `tests/host/test_update.c` (SHA-512, Ed25519 RFC
 boot-state record) and `test_espboot.c` (the rollback switch, upgrading from
 a rolled-back menu). `make fuzz` includes the `feed` target
 (`tools/fuzz/harness/fuzz_feed.c`).
+
+## 26. Dynamic linking (1.2): `make dynlink` (`tools/dynlink_test.py`)
+
+The test image with an `autorun` script; dynamically linked programs from
+`user/dyn` (docs/dynamic-linking.md). `-smp` from `AURORA_TEST_SMP`.
+
+| Test | What is checked |
+|---|---|
+| libc-update | `dynrev`, `dynupper`, `dyncount` read two lines with getline; against `libc-bug.so` (copied to `/work/lib/libc.so`, `LD_LIBRARY_PATH=/work/lib`) their output is wrong; only `/work/lib/libc.so` is replaced by `/system/lib/libc.so` and the output is right; the three program files have the same CRC-32 before and after |
+| libc-update-every-program | each of the three programs' outputs differs between the two libcs |
+| lazy-binding | `LD_DEBUG=bindings`: `strtol` is bound `(plt, lazy)` between dlprobe's "before" and "after" markers |
+| bind-now | `LD_BIND_NOW=1`: the binding is reported `(plt, now)` before "before" |
+| runtime | a constructor ran, errno (TLS) in the main thread and in a second thread, printf of a double after a lazy binding |
+| aslr | `LD_DEBUG=libs` in three runs: libc.so and the program at three different page-aligned addresses |
+| static-unchanged | a static program still runs (the pinned 1.0 binaries: `make conformance`) |
+
+Results: `build/test-results/dynlink[-smpN].json`.
+
+## 27. Ports (1.2): `make ports` (host) and `make ports-guest` (`tools/ports_test.py`)
+
+`tools/ports.py test`: every port from an empty work tree (download if
+needed, SHA-256 verified by `port verify`, extract, patch, build), then
+one distfile corrupted on purpose must be refused (SHA-256 MISMATCH, nothing
+extracted). Results: `build/test-results/ports-host.json`.
+
+`tools/ports_test.py` (default `-smp 4`, 2 GiB): one NVMe disk carries the
+ports tree, the distfiles of the ports to build, the sysroot (headers,
+crt0.o, libc.so), the host-built ports and the 1.1 toolchain package
+(relinked, D-1.2-10). On Aurora: every port's `TEST_CMD` must print its
+`TEST_EXPECT` (run-*), then ten ports are built on Aurora with GNU make,
+clang and ld.lld from verified distfiles and compared with the host build
+by SHA-256 (build-*). Results: `build/test-results/ports-guest[-smpN].json`.

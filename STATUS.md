@@ -13,6 +13,62 @@
 > **2.3 (signed system updates)** was built on `roadmap-2.3` from
 > `integration-1.6-1.8` (750bfce); its section follows 2.2's.
 
+## 1.2: Shared libraries and a ports tree (branch `roadmap-1.2`)
+
+Built on `integration` (7ae194a) after merging `roadmap-1.1` (merge
+19adcdc; the selfhost build.mk catch-up merged as ec17072). Dynamic
+linking (docs/dynamic-linking.md, D-1.2-1..7) and 27 ports
+(docs/ports.md, D-1.2-8, D-1.2-10). No system call added (D-1.2-9).
+QEMU TCG on the Windows host; nothing here ran on hardware.
+
+| Roadmap item | Status | Evidence |
+|---|---|---|
+| A dynamic linker | **implemented+tested** | `/system/lib/ld.so` (`user/ld`, 22 KB static PIE); kernel `PT_INTERP` support with host tests (`elf/pie_interp`, 44/44 host suites). With `AURORA_DYNAMIC_SYSTEM=1` all 109 system programs were linked dynamically and the desktop booted at 256 MiB in 10 s (measurement build only) |
+| Lazy binding | **implemented+tested** | `dynlink` lazy-binding: `strtol` bound `(plt, lazy)` between dlprobe's "before" and "after"; bind-now: `LD_BIND_NOW=1` binds it `(plt, now)` before "before"; `_dl_runtime_resolve` keeps `%xmm0-7` (printf of a double after a lazy binding: `runtime`) |
+| A shared libc | **implemented+tested** | `/system/lib/libc.so` (827 KB: newlib libc+libm and libaurora, `-fPIC`, initial-exec TLS); TLS in two threads, constructors (`runtime`); every port links against it |
+| ASLR for every loaded library | **implemented+tested** | `dynlink` aslr: libc.so at three different page-aligned addresses in three runs (e.g. `0x1185fb7f8000`, `0x1289f1449000`, `0x125414deb000`), the program too; ld.so at its own kernel-chosen base |
+| Updating the shared libc fixes a bug in every dynamically linked program without rebuilding them | **pass** | `dynlink` libc-update: `dynrev`/`dynupper`/`dyncount` against `libc-bug.so` print `ba`, `lroW olleH`, `AB`, `HELLO WORL`, `2 ab`, `10 Hello Worl`; only `/work/lib/libc.so` replaced by the fixed libc: `cba`, `dlroW olleH`, `ABC`, `HELLO WORLD`, `3 abc`, `11 Hello World`; program CRC-32s unchanged (`fbcb6d3f`, `6a312414`, `8713ff44`) |
+| A ports format: source URL, checksum, patches, build steps | **implemented+tested** | `ports/<name>/Portfile` + `ports/ports.mk` + `port` (verify, extract, patch, copy); 27 ports, 8 with patches |
+| Every port builds from a clean tree with checksums verified | **pass (host)** | `tools/ports.py test`: 27/27 from an empty work tree, every log "SHA-256 verified"; a corrupted distfile refused (MISMATCH, nothing extracted); 234 s |
+| Built on the OS itself using 1.1 | **pass (10 of 27 on Aurora)** | `tools/ports_test.py` (`-smp 4`, 2 GiB): zlib, bzip2, lua, xxhash, cjson, inih, jsmn, tinyexpr, minilzo, md4c built on Aurora from SHA-256-verified distfiles with the 1.1 toolchain (relinked, D-1.2-10), **every program and library byte-identical to the host build**; times 3-92 s per port (zlib 34 s alone, 247 s while other guests ran; lua 90-92 s). The other 17 were built on the host only |
+| Ports run on Aurora | **pass** | `tools/ports_test.py` run-*: 27/27 test commands print the expected output (sqlite query, lua, mujs, gmake --version, round trips through bzip2/lz4/zstd/brotli/libdeflate, CoreMark validated in 14 s, ...) |
+| Re-measure 128 MiB with shared libc | **measured: no change** | D-1.2-7: initramfs 11.52 MB static vs 6.67 MB with every system program dynamic; at 128 MiB neither boots (no kernel output in 400 s after Limine starts), at 256 MiB both reach the desktop. Minimum stays 256 MiB (D-INT-3) |
+| Pinned 1.0 static binaries keep running | **pass** | `make conformance` at -smp 1 and 4 (matrix below) |
+
+Self-hosting after 1.2 (release image now holds ld.so and libc.so):
+`selfhost --host` 113/113 identical; on Aurora (`make selfhost`, -smp 4,
+-j4, 4 GiB) **287/287 identical** in 2173 s of build: `kernel.elf`
+`287d4cbde248dd56acc403ed536e6abe42a9a13d0700a49e0c5fce5c438430f1`,
+`initramfs.img` `f7bd5458d0a55681de5d0bde24d97089893295863d25bd07fe4fff866c14396b`,
+`aurora.img` `415ca6678ffd0eae3068b644b285709427996b5586a5faec2c9943d205aec762`;
+0 make retries, 0 compiler crashes. The clang self-rebuild (6+ h) was not
+re-run.
+
+Suite matrix on the 1.2 tip:
+
+```
+smoke              smp=1 exit=0     67s  smoke: 5/5 passed
+posix              smp=1 exit=0    683s  posix: 11/11 passed
+interaction        smp=1 exit=0    255s  interaction: 23/23 passed
+storage            smp=1 exit=0    355s  storage: 5/5 passed
+network            smp=1 exit=0    128s  network: 10/10 passed or skipped
+hardening          smp=1 exit=0    169s  hardening: 9/9 passed
+smp                smp=1 exit=0    406s  smp: 8/8 passed
+desktop            smp=1 exit=0     82s  desktop: 10/10 passed
+conformance        smp=1 exit=0    118s  conformance: 3/3 passed
+dynlink            smp=1 exit=0     26s  dynlink: 7/7 passed
+ports              smp=1 exit=0    459s  ports-guest: 37/37 passed (446 s)
+smoke              smp=4 exit=0     73s  smoke: 5/5 passed
+```
+
+The -smp 4 run of the 1.2 tip was still in progress when this was written; the suites listed above are all that had finished. The merge commit (19adcdc) passed smoke, posix, interaction, storage, network, hardening, smp and desktop at both -smp 1 and -smp 4.
+
+Not done in 1.2: `dlopen`, page sharing of library text between
+processes, RELRO, symbol versioning, `DT_RUNPATH`; the ports are not in
+the system image (tests carry them on a disk); 17 ports were not built on
+Aurora; the 1.1 toolchain package's crash on the merged kernel was worked
+around (relinked), not explained.
+
 ## 2.2: Bluetooth audio (A2DP source, AVRCP)
 
 Aurora plays to Bluetooth headphones and speakers (design: the "Audio"

@@ -3536,3 +3536,156 @@ Decisions for release 1.1 (D-1.1-N).
   before, +0.6 MiB after (the growth of the live data).
 * **Rejected:** only raising the limit (postpones the failure); a new
   allocator (larger change than the bug needs).
+
+## D-1.2-1: the kernel starts the dynamic linker; the program is mapped, not relocated
+
+* **Choice:** a PIE may carry one `PT_INTERP` (an absolute, NUL-terminated
+  path of at most 255 bytes inside the file; `kernel/core/elf.c`, host
+  tests `elf/pie_interp`). `load_image` maps such a program at its random
+  base without applying any relocation and loads the interpreter, which
+  must be a static PIE without `PT_INTERP` that the caller may execute, at
+  a second random base that does not overlap the program; the interpreter
+  is relocated like any static PIE and entered. `AT_PHDR`, `AT_ENTRY` and
+  `AT_BASE` keep describing the program (AT_BASE has meant "the program's
+  load bias" on Aurora since 0.9b, unlike System V where it is the
+  interpreter's base).
+* **Alternatives:** no kernel change (programs as static PIEs whose crt0
+  loads libraries); the kernel loading the libraries too.
+* **Why:** a few dozen lines in the loader, and everything else (search
+  paths, binding, TLS) stays in user space where a bug only hurts one
+  process. Keeping AT_BASE's meaning lets the same libc start code serve
+  static and dynamic programs. No system call was added.
+
+## D-1.2-2: ld.so is freestanding and copies libraries into each process
+
+* **Choice:** `/system/lib/ld.so` (`user/ld`) uses no libc, only raw system
+  calls (open, fstat, mmap, mprotect, munmap, getrandom, write, exit). A
+  library file is read through a private file mapping (a copy), its
+  segments copied into one fresh anonymous region, read-only segments
+  `mprotect`ed to R or R+X before any relocation is applied (relocations
+  may only touch writable segments; text relocations are refused). No
+  `dlopen`.
+* **Alternatives:** page sharing of library text between processes (a
+  shared file mapping, or 1.1's /work file-view pages); `dlopen`.
+* **Why:** Aurora has no shared file mappings for ordinary files; the
+  roadmap's acceptance needs load-time linking only. The cost is that each
+  process has its own copy of libc's text: memory use stays what a static
+  program's is (see D-1.2-7). `dlopen` would need dynamic TLS; listed as
+  a follow-up.
+
+## D-1.2-3: static TLS, and a versioned hand-over from ld.so to the libc
+
+* **Choice:** ld.so lays out every object's TLS block below the thread
+  pointer (variant II), the program's first so its local-exec offsets stay
+  valid, and resolves `R_X86_64_TPOFF64`. Shared libraries are compiled
+  with `-ftls-model=initial-exec`. ld.so writes the layout and the
+  preinit/init/fini arrays into the libc's `__aurora_dl`
+  (`user/libc/src/dl.h`, `version` 1; fields are only added at the end);
+  libc's `__aurora_start` builds every thread's TLS from it and runs the
+  constructors. A static program leaves `__aurora_dl` zero and works as
+  before.
+* **Why:** newlib keeps errno and its reentrancy state in TLS
+  (`_REENT_THREAD_LOCAL`), so a shared libc needs working TLS from the
+  first instruction; with libraries fixed at start-up, static TLS is
+  enough and needs no `__tls_get_addr`. The versioned struct lets ld.so
+  and libc.so be updated independently.
+
+## D-1.2-4: ASLR for every object
+
+* **Choice:** the program and ld.so get independent kernel-chosen bases;
+  each library gets the kernel's per-exec random mmap base plus a random
+  gap of up to 2^16 pages drawn by ld.so from `SYS_GETRANDOM`.
+* **Why:** the roadmap asks for ASLR of every loaded library; the gap
+  decorrelates libraries from each other without any new kernel interface.
+
+## D-1.2-5: lazy binding by default; LD_BIND_NOW, LD_DEBUG, LD_LIBRARY_PATH
+
+* **Choice:** `JUMP_SLOT`s are bound on first call through
+  `_dl_runtime_resolve`, which preserves all argument registers including
+  `%xmm0-7`; `LD_BIND_NOW` or `DF_BIND_NOW`/`DF_1_NOW` binds at start-up;
+  `LD_DEBUG=libs|bindings|all` reports loads and bindings on stderr;
+  `LD_LIBRARY_PATH` precedes `/system/lib` and `/system/ports/lib`.
+* **Why:** the roadmap names lazy binding; the debug output is what the
+  acceptance tests observe (binding between two markers of the program).
+  Aurora has no set-user-ID programs (`issetugid()` is 0), so honouring
+  `LD_LIBRARY_PATH` does not open a privilege escalation.
+
+## D-1.2-6: what goes into libc.so, and the deliberately buggy libc
+
+* **Choice:** libc.so is newlib's libc and libm and libaurora, compiled a
+  second time position independent. Like the static link (libaurora.a
+  before libc.a, first archive member wins), an object is left out when
+  libaurora or an earlier newlib object already defines one of its
+  symbols, and objects whose references nothing defines (long-double
+  complex functions, compiler-rt helpers, ndbm) are left out until nothing
+  changes. The result (26 objects) is committed as
+  `user/libc/shared-exclude.txt`, which `tools/selfhost/build.mk` uses on
+  Aurora (no llvm-nm there) and `tools/build.py` checks. For the
+  acceptance test, `libc-bug.so` (test images only) is the same libc with
+  `AURORA_LIBC_TEST_BUG`: getline/getdelim lose the character before each
+  line's delimiter.
+* **Why:** the shared libc must offer what static programs get, and must
+  link with `--no-undefined` programs. The bug lives in a separate,
+  clearly named test artifact; libc.so and libc.a never contain it.
+
+## D-1.2-7: system programs stay static; the 128 MiB question
+
+* **Choice:** `/system/bin` keeps its static programs; dynamic linking is
+  for ports and new programs. `AURORA_DYNAMIC_SYSTEM=1` links every system
+  program against libc.so for measurement only.
+* **Measured (release build, QEMU TCG, UEFI):** all 109 system programs
+  stripped: 16.3 MB static, 5.7 MB dynamic; compressed initramfs 11.52 MB
+  static, 6.67 MB dynamic (below the ~7 MiB block Limine found at 128 MiB
+  in D-INT-2). The dynamic image boots to the desktop at 256 MiB (10 s,
+  every system program dynamically linked). At 128 MiB **neither image
+  boots**: in 400 s OVMF starts Limine from the disk and the kernel never
+  prints a line, for the 6.67 MB initramfs as for the 11.52 MB one.
+* **Why:** shared libraries roughly halve the initramfs, but that alone does
+  not bring back 128 MiB: the minimum stays 256 MiB (D-INT-3 unchanged),
+  and what else blocks 128 MiB (the kernel image, the boot-time
+  allocations, Limine's own placement) was not investigated. Keeping the
+  system programs static keeps every 0.9-1.1 test, the pinned 1.0
+  binaries' environment and the boot path independent of ld.so; switching
+  is a one-line build option once there is a reason (page sharing between
+  processes would be one: D-1.2-2).
+
+## D-1.2-8: the ports tree: Portfiles, one make driver, one helper
+
+* **Choice:** `ports/<name>/Portfile` is a make fragment (version, URL,
+  SHA-256, source directory, patches, copies, flags, libraries, programs,
+  and a test command). `ports/ports.mk` builds any port with GNU make,
+  clang and ld.lld and no shell-dependent recipe; `user/bin/port.c`
+  verifies the SHA-256 (nothing is extracted from an unverified file),
+  extracts gzip'd tar (refusing absolute and `..` names), applies exact
+  unified diffs and copies headers. The same driver and helper run on the
+  host (`tools/ports.py`, the helper compiled with the host compiler) and
+  on Aurora (`/system/bin/port`, GNU make and clang from the 1.1
+  toolchain). Distfiles are downloaded on the host into
+  `third_party/distfiles` (never committed) and carried to Aurora on a
+  disk, where they are verified again. Configure scripts never run:
+  configuration headers are written by hand in `ports/<name>/files`.
+* **Alternatives:** a package format with binary packages and a database;
+  running upstream build systems.
+* **Why:** the roadmap asks for a bounded set of build recipes, not a
+  package ecosystem; Aurora's shell cannot run autoconf, and hand-written
+  file lists are what 1.1 already does for GNU make and zlib.
+
+## D-1.2-9: no new system calls
+
+* **Choice:** 1.2 uses only existing calls (open, fstat, mmap with a private
+  file mapping, mprotect, munmap, getrandom, write, exit). The 280-299 range
+  reserved for 1.2 stays unused.
+* **Why:** everything the dynamic linker needs already existed; the only
+  kernel change is in exec (D-1.2-1).
+
+## D-1.2-10: the 1.1 toolchain package, relinked, builds the ports on Aurora
+
+* **Choice:** the Aurora-side ports test uses the toolchain package with
+  clang/ld.lld/llvm-ar relinked against the merged sysroot
+  (`tools/selfhost/relink_toolchain.py`, from the merge of 1.1); the
+  package built by 1.1 crashes at its first instruction on the merged
+  kernel (cause not investigated). On Aurora 10 ports were built with it,
+  every result byte-identical to the host build of the same port.
+* **Why:** the roadmap asks for ports built on the OS itself using 1.1's
+  toolchain; under TCG building all 27 (sqlite alone takes 15-19 s on the
+  16-core host) was not attempted.
