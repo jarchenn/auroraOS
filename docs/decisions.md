@@ -775,7 +775,31 @@ the old one.
   third of a second matches host scheduling noise and made suites fail
   with no kernel fault.
 
-; D-1.0-1 and up belong to the
+## D-1.0-32: the syscall fuzzer must not sabotage itself, and its harness must see it die
+
+* **Finding (T-17):** "the fuzzer stops making progress at a fixed guest
+  time per seed" (2.0b agent, also on 835c844). Two causes, neither a
+  kernel hang: (1) the harness stops after `--seconds` of host time while
+  `t=` is guest time, which runs about 3.9x slower on the loaded host
+  (D-1.0-30): 420 wall-s gave t=108; (2) `sysfuzz` itself died and the
+  harness, which watched only for panics and lock reports, kept waiting
+  and reported the last progress line. At -smp 1 it died every boot within
+  a second: worker 0's random mmap/mprotect split the 64 MiB sandbox into
+  many VMAs, the process reached `UVM_MAX_VMAS` (64), and the next
+  worker's scratch `mmap` failed with ENOMEM (unchecked: segfault at
+  0xfff). The fuzzer, running as root, could also lower its own
+  `RLIMIT_AS`/`RLIMIT_NOFILE` through `setrlimit`.
+* **Choice:** workers set up (mappings, descriptors) and every thread is
+  created before any fuzz call; a failed setup is reported
+  (`FUZZ_WORKER_FAILED`); `setrlimit` is masked like `sigaction` and
+  `brk`. The harness fails the run when `sysfuzz` exits or a worker fails,
+  and when no progress line arrives for 180 host seconds (with every CPU's
+  registers saved); it reports guest and host seconds.
+* **Why:** a fuzzer that dies or stalls unseen reports hours it did not
+  fuzz. The 64-mapping limit is a real limit of 1.0 (known issue), not
+  raised at the release candidate: `struct mm` embeds the array.
+
+<!-- 1.0e/1.0f decisions (D-1.0-50 and up; D-1.0-1 and up belong to the
      1.0d/1.0g work on another branch). -->
 
 ## D-1.0-50: upgrade in place on the ESP, two generations, menu as the commit point

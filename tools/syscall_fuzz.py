@@ -9,6 +9,11 @@ a UBSan report (any of which is a finding and fails the run) and records the
 coverage/iteration progress and any deduplicated findings.
 
 The 24-hour acceptance run is `--seconds 86400 --smp 4`; see STATUS.md.
+--seconds is host (wall) time; the progress `t=` is guest time, which runs
+slower under a loaded TCG host (D-1.0-30), so a run reaches fewer guest
+seconds than requested. A guest that prints no progress line for
+STALL_WALL_S is a stall: a finding that fails the run, with every CPU's
+registers saved (1.0 triage T-17).
 
 Usage: python tools/syscall_fuzz.py [--smp N] [--seconds S] [--threads T]
 """
@@ -25,6 +30,7 @@ from qemu_harness import Guest, GuestError  # noqa: E402
 
 IMG = env.BUILD / "fuzz" / "aurora.img"
 OUT = env.RESULTS
+STALL_WALL_S = 180  # progress comes every guest second (a few wall seconds)
 
 
 def main():
@@ -52,6 +58,7 @@ def main():
         done = False
         last_report = 0
         panicked = False
+        last_progress_wall = time.time()
         while time.time() < deadline:
             text = g.serial()
             if "AURORA_PANIC" in text:
@@ -62,6 +69,14 @@ def main():
             if "LOCKDEP:" in text:
                 panicked = True
                 findings.append({"kind": "lockdep", "detail": text[text.find("LOCKDEP:") - 20:][:1000]})
+                break
+            # T-17: the fuzzer killing itself ends the fuzzing; before this the
+            # run waited on and reported the last progress line as a result.
+            em = re.search(r"proc: sysfuzz \(pid \d+\) exited, (.*)", text)
+            if em or "FUZZ_WORKER_FAILED" in text:
+                panicked = True
+                findings.append({"kind": "fuzzer-exit",
+                                 "detail": em.group(1) if em else "a worker could not set up (FUZZ_WORKER_FAILED)"})
                 break
             for m in re.finditer(r"@@FUZZ_STUCK worker=(\d+) nr=(-?\d+)", text):
                 key = ("stuck", m.group(2))
@@ -78,6 +93,7 @@ def main():
                 t = int(last.group(1))
                 if t > last_report:
                     last_report = t
+                    last_progress_wall = time.time()
                     progress.append(dict(t=t, iters=int(last.group(2)), coverage=int(last.group(3)),
                                          findings=int(last.group(5))))
                     if t % 60 == 0 or t < 5:
@@ -87,6 +103,13 @@ def main():
                 done = True
                 summary = dict(iters=int(dm.group(1)), coverage=int(dm.group(2)), findings=int(dm.group(3)),
                                seconds=int(dm.group(4)))
+                break
+            if time.time() - last_progress_wall > STALL_WALL_S:
+                panicked = True
+                regs = g.hmp("info registers -a")
+                (OUT / "syscall-fuzz-stall-regs.txt").write_text(str(regs))
+                findings.append({"kind": "stall", "detail": f"no progress line for {STALL_WALL_S} wall-s "
+                                 f"after guest t={last_report}; registers in syscall-fuzz-stall-regs.txt"})
                 break
             time.sleep(2)
         if not done:
@@ -106,14 +129,15 @@ def main():
               "wall_seconds": round(elapsed, 1), "summary": summary, "findings": findings,
               "ubsan_findings": len(findings)}
     (OUT / "syscall-fuzz.json").write_text(json.dumps(result, indent=2))
-    print(f"\nsyscall-fuzz: smp={args.smp} threads={args.threads} ran ~{summary.get('seconds', '?')}s")
+    print(f"\nsyscall-fuzz: smp={args.smp} threads={args.threads} ran ~{summary.get('seconds', '?')} guest-s "
+          f"in {elapsed:.0f} wall-s")
     print(f"  iterations: {summary.get('iters', '?')}  kernel coverage PCs: {summary.get('coverage', '?')}")
-    crashes = [f for f in findings if f.get("kind") in ("panic", "lockdep")]
+    crashes = [f for f in findings if f.get("kind") in ("panic", "lockdep", "stall", "fuzzer-exit")]
     ubsan = [f for f in findings if f.get("kind") == "ubsan"]
-    print(f"  findings: {len(crashes)} kernel crash(es), {len(ubsan)} UBSan report(s) (deduplicated by stack hash)")
+    print(f"  findings: {len(crashes)} kernel crash(es)/stall(s), {len(ubsan)} UBSan report(s) (deduplicated by stack hash)")
     for f in findings:
         print(f"    {f.get('kind')}: {f.get('stackhash') or f.get('detail','')[:200]}")
-    print("  no panic, no lock-validator report" if not crashes else "  KERNEL CRASH during fuzzing")
+    print("  no panic, no lock-validator report" if not crashes else "  KERNEL CRASH OR STALL during fuzzing")
     # A kernel crash fails the run; UBSan reports are listed as bugs to fix.
     sys.exit(1 if crashes else 0)
 

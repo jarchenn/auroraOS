@@ -460,15 +460,15 @@ and final-run table in the "1.4: Power management" section.
 
 ## 1.0: freeze, interfaces, conformance, release candidate (branch `roadmap-1.0-freeze`)
 
-From `integration-1.6-1.8` at c3e5bcf. Release candidate `1.0.0-rc1`,
-local annotated tag `1.0-rc1` on 3b836f6 (not pushed). Decisions
-D-1.0-20..28; triage `docs/triage-1.0.md`; interfaces `docs/abi/`. All
+From `integration-1.6-1.8` at c3e5bcf. Release candidates `1.0.0-rc1`
+(local annotated tag `1.0-rc1` on 3b836f6) and `1.0.0-rc2` (tag `1.0-rc2`
+on 86d9994); neither tag is pushed. Decisions D-1.0-20..31; triage `docs/triage-1.0.md`; interfaces `docs/abi/`. All
 results are from QEMU 11.1 (TCG) on the shared Windows 11 host (other
 agents' QEMU guests ran at the same time); nothing ran on real hardware.
 
 | Item | Status | Evidence |
 |---|---|---|
-| 1.0a every open issue sorted (must-fix / known issue / post-1.0) | implemented | `docs/triage-1.0.md`: 13 must-fix (12 fixed, T-3 = D-INT-3 decided as known issue, D-1.0-26), 27 known issues (`KNOWN-ISSUES.md`), 29 post-1.0 |
+| 1.0a every open issue sorted (must-fix / known issue / post-1.0) | implemented | `docs/triage-1.0.md`: 16 must-fix (14 fixed; decided: T-3 = D-INT-3 as known issue, D-1.0-26, and T-16 CLOCK_MONOTONIC, D-1.0-30), 27 known issues (`KNOWN-ISSUES.md`), 29 post-1.0 |
 | 1.0a idle-desktop free-memory decline (1.6 report) | fixed earlier, verified | not present: soak idle checks after the Terminal's scrollback is full: 600 guest-s 114,838 -> 114,838 (+0) on the freeze tree (before heap trimming), 120 guest-s 114,940 -> 114,940 (+0) with it; posix `memory-baseline` 60 s idle 115,101 -> 115,101 |
 | 1.0a free memory back at the baseline after the workload (the soak's rule) | **fixed** (kernel heap trims its free top, D-1.0-25) | before: kernel heap used bytes constant (155,999 B) over 19 cycles while its mapped size grew 7,040 -> 8,440 KiB and free pages fell by 393; after: mapped size moves both ways (4,040-5,704 KiB over 14 cycles), free pages within -195..+249 of the first cycle, used bytes constant; host `memory` test `heap_trim_returns_free_top` |
 | 1.0a "leak" of ~120 pages per soak cycle | not a leak (D-1.0-24) | each piece measured alone, 3 runs each, kernel heap used bytes +0: fsstress, tcpecho, Files/Notes/Settings open+close, forktest 100, posixtest, pipeline, ls; new fsstress directories cost 9,072 B each (the files' VFS nodes) |
@@ -478,13 +478,18 @@ agents' QEMU guests ran at the same time); nothing ran on real hardware.
 | 1.0c conformance suite exercising every documented call and message | implemented+tested | `make conformance`: abi-table, abi-current (357/357 checks, 120/120 calls), pinned-1.0 |
 | 1.0c pinned 1.0 binaries, hash-verified, run by CI against later builds | implemented+tested | `tests/pinned-1.0/` (6 binaries, SHA256SUMS below), in every test image under `/system/bin/pinned-1.0/`; pinned abitest 357/357 |
 | 1.0h tag 1.0-rc1, release artifacts, signed checksums, notes, known issues | implemented+tested | `make release` + `make release-test` 8/8 (below) |
-| 1.0h 72-hour soak at -smp 4 | **not met**: the hours run are below; the 72 h run is for the final tree | `tools/soak_test.py` |
+| 1.0h 72-hour soak at -smp 4 | **not met**: 7.23 h on rc2 passed (below); the 72 h run is for the final tree | `tools/soak_test.py` |
 | USB install on the reference machine; 7 days of daily use | **not run (no hardware)** | |
+| T-15 lock-validator long holds ("vmm held 308 ms / heap held 324 ms") | **fixed in rc2** (865f55b, D-1.0-31) | traced heap growths in that window: 528 KiB in 1.4-1.7 ms, 436 KiB in 1.1-1.3 ms (3 boots at -smp 4 with HDA); holds of 200 ms-2 s are logged and counted, over 2 s are `LOCKDEP:` |
+| T-16 CLOCK_MONOTONIC runs slow under loaded TCG | decided (D-1.0-30): known issue K-4 in 1.0 | - |
+| T-17 syscall fuzzer "stops at a fixed guest time per seed" (2.0b agent) | **fixed after rc2** (e6a3695, D-1.0-32): not a kernel hang; `sysfuzz` died unseen (at -smp 1 on every boot: 64-VMA limit, ENOMEM, segfault at 0xfff) and `--seconds` is host time | `syscall_fuzz.py` 1,500 host-s each on the fix: -smp 1 385 guest-s, 17,166,602 calls, 1,463 PCs, 0 findings; -smp 4 386 guest-s, 15,720,736 calls, 1,419 PCs, 0 findings (before: -smp 1 died within 1 guest-s; -smp 4 ran to t=495 with no stop). Self-test: a guest paused through QMP is reported as a stall, exit 1, 4 CPUs' registers saved |
 | T-14 S3 AP park race at -smp 4 (reported by the matrix and by another agent on d1b4b0b) | **fixed after rc1** (da8372c, D-1.0-29) | power at -smp 4 on the fix: 3 runs, 7/7 each; `s3-100-cycles-devices` 300/300 cycles with `aps=3 parked=3` (rc1: 99/100, cycle 77 `parked=2`) |
 
-Commits after the tag (not in 1.0-rc1; a 1.0-rc2 would carry them): da8372c
-(S3 AP park), 901cbf3 (`bench settle` and the throughput timeout), and
-documentation.
+`1.0-rc2` (86d9994) adds to rc1: da8372c (S3 AP park), 901cbf3 (`bench
+settle` and the throughput timeout), 865f55b (long-hold threshold, T-15/T-16)
+and documentation. After the rc2 tag: 4df8947 (`power_test.py` only: the
+`s3-desktop-entry-points` check waits for the systemctl line printed after the
+cycle started; the image is unchanged).
 
 ### Pinned binaries (tests/pinned-1.0/SHA256SUMS)
 
@@ -497,7 +502,19 @@ documentation.
 | tlsalign | 94,472 | 2142807a0ea15751f2cefa376736cdd8e760e4c345e6d75757643d2d54f73154 |
 | hello | 90,200 | bf15714d7a2110223ff76dcb074ddeed88b82d8f559ef7fa09d2ea20a4e68ab0 |
 
-### Release artifacts (build/release-artifacts/aurora-1.0.0-rc1, commit 3b836f6)
+### Release artifacts (build/release-artifacts/aurora-1.0.0-rc2, commit 86d9994)
+
+| File | SHA-256 |
+|---|---|
+| RELEASE-NOTES.md | 56eef91b069bfefb446d84865cae3952082eedc014007e97b4ae4fdabca4bb14 |
+| aurora-1.0.0-rc2-kernel.elf | 50881dc4831e696c8bc572c3f4183635154c4ee14687cffaae05ad47d5c9cd8f |
+| aurora-1.0.0-rc2-qemu.img | c089eb9e915aa274effec43532fde678de43f88a981f45133c3c8024e1c5b757 |
+| aurora-1.0.0-rc2-src.tar.gz | b3863823bdf494ed842a6d1a60a8d4bf3e205305db0feac4bae45e962ea828ad |
+| aurora-1.0.0-rc2-usb.img | 3d2ea870edc9ca54fad8becaedc7a18d84b8159687ef601be0156539b3bf93bb |
+
+Signature good (same key as below); `release_test.py` 8/8.
+
+### Release artifacts (rc1, commit 3b836f6; removed from build/, hashes kept)
 
 | File | SHA-256 |
 |---|---|
@@ -516,7 +533,49 @@ image under UEFI (8.9 s).
 
 ### Soak
 
-(The soak of 1.0-rc1 is recorded here when it ends.)
+**1.0-rc2 (86d9994): PASS, 7.23 h** (26,044 s; started 02:27:25 EST,
+ended 09:41:33 EST on 2026-11-30) at -smp 4, 512 MiB, `make soak-long`
+with 7 h + 180 s final quiet. 160 cycles (10 warm-up): 320 fsstress,
+160 TCP echo, 160 forktest 100, 160 posixtest, 160 pipelines, 480 window
+open/close, 4,800 mouse moves. Free pages: baseline 114,031, final 114,026
+(-5, all kernel-heap pages: mapped +5 pages, used bytes 157,231 ->
+157,231), lowest after warm-up 113,840; user memory flat at 17,764 KiB
+from cycle 9 to the end; no panic, no lock-validator or UBSan report. Idle check
+before the cycles: 600 guest-s on the idle desktop, 114,871 -> 114,989
+free pages (+118). The other suites ran alongside it (matrix below).
+
+1.0-rc1 (3b836f6): stopped by a host pause at cycle ~331 (about 5.8 h)
+with no failure and free pages within 4 of the baseline; it never wrote a
+final result, so it counts as not run.
+
+### Suite matrix (commit 86d9994 = 1.0-rc2)
+
+`make test` 35/35; `make check` 29 ok, 0 FAIL. Guest suites one at a time
+next to the rc2 soak, each at -smp 1 then -smp 4.
+
+| Suite | -smp 1 | -smp 4 |
+|---|---|---|
+| smoke | 4/5: `boot-uefi-128M` (D-INT-3, known issue) | 4/5: same |
+| conformance | 3/3 | 3/3 |
+| interaction | 23/23 | 23/23 |
+| desktop | 10/10 | 10/10 |
+| storage | 5/5 | 5/5 |
+| network | 10/10 | 10/10 |
+| posix | 11/11 | 11/11 |
+| smp | 8/8 | 8/8 |
+| hardware | 12/12 | 12/12 |
+| hardening | 9/9 | 9/9 |
+| tls | 5/5 | 5/5 |
+| crashcheck virtio-blk | 1,000/1,000 | 1,000/1,000 |
+| crashcheck NVMe | 1,000/1,000 | 1,000/1,000 |
+| power | 7/7 | 6/7: `s3-desktop-entry-points` matched the systemctl line of an earlier cycle (test race; `s3-100-cycles-devices` passed, every cycle `parked=3`); fixed in 4df8947, rerun of the suite at -smp 4: 7/7 (100/100 cycles) |
+| users | 4/4 | 4/4 |
+| storage2 | 8/8 | 8/8 |
+| network2 | 8/8 | 8/8 |
+| upgrade | 3/3 | 3/3 |
+| guide | 2/2 | 2/2 |
+| media | 13/14: `lowmem-128M` (D-INT-3) | 13/14: same |
+| observability | 6/6 | 6/6 |
 
 ### Suite matrix (commit 3b836f6 = 1.0-rc1)
 

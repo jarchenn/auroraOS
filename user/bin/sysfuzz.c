@@ -68,6 +68,11 @@ int pipe2(int fds[2], int flags); /* libc layer (not declared by newlib) */
 #define ARGS 6
 
 static volatile int running = 1;
+/* 1.0 T-17: no worker fuzzes until every worker has its mappings and every
+ * thread exists: random mmap/mprotect in the sandbox split it into many VMAs,
+ * and at the per-process limit (UVM_MAX_VMAS) the late setup got ENOMEM. */
+static volatile int go;
+static int ready;
 static uint64_t g_seed;
 
 /* A large reserved region that memory-management syscalls are confined to,
@@ -106,6 +111,9 @@ static int masked(long nr)
     /* brk and shm would move/replace the fuzzer's own heap; mmap/munmap/
      * mprotect are allowed but confined to the sandbox (sanitize_mem). */
     case SYS_BRK: case SYS_SHM_CREATE:
+    /* 1.0 T-17: the fuzzer runs as root, so a random setrlimit could lower its
+     * own RLIMIT_AS/NOFILE and kill it (mmap and page faults then fail). */
+    case SYS_SETRLIMIT:
         return 1;
     default:
         return 0;
@@ -305,6 +313,11 @@ static void *worker_main(void *arg)
      * length then fails with EFAULT instead of overwriting the fuzzer's own
      * coverage buffer and corpus (which an earlier version did). */
     uint8_t *region = mmap(NULL, SCRATCH + 2 * 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (region == MAP_FAILED) {
+        aurora_test_event("FUZZ_WORKER_FAILED mmap errno=%d", errno);
+        __atomic_add_fetch(&ready, 1, __ATOMIC_SEQ_CST);
+        return NULL;
+    }
     mprotect(region, 4096, PROT_NONE);
     mprotect(region + 4096 + SCRATCH, 4096, PROT_NONE);
     w->scratch = region + 4096;
@@ -337,6 +350,9 @@ static void *worker_main(void *arg)
         w->fds[w->nfds++] = pfd[0];
         w->fds[w->nfds++] = pfd[1];
     }
+    __atomic_add_fetch(&ready, 1, __ATOMIC_SEQ_CST);
+    while (!go)
+        usleep(1000);
     long iters = 0, newcov = 0;
     while (running) {
         /* Pick an input: mutate a corpus entry, or draw a fresh one. */
@@ -478,6 +494,9 @@ int main(int argc, char **argv)
         workers[i].seed = g_seed + (uint64_t)i * 0x1000193u + 1;
         pthread_create(&tid[i], NULL, worker_main, &workers[i]);
     }
+    while (__atomic_load_n(&ready, __ATOMIC_SEQ_CST) < threads)
+        usleep(1000);
+    go = 1;
     uint64_t start = aurora_uptime_ms();
     uint64_t next = start + 1000;
     while (aurora_uptime_ms() - start < (uint64_t)seconds * 1000) {

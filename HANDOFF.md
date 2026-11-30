@@ -575,7 +575,10 @@ in STATUS.md).
     has its own fix for the same race (ab428cf, "APs counted parked only
     once their cache flush is done"): expect a small conflict in
     `kernel/arch/x86_64/smp.c` (`smp_park_aps`/`smp_park_self`) and keep
-    one of the two.
+    one of the two. rc2 (tag `1.0-rc2`, 86d9994) carries both; its matrix
+    and its 7.23 h soak are in STATUS.md. After rc2: 4df8947 (power_test
+    race) and e6a3695 (syscall fuzzer T-17, D-1.0-32; a branch that changed
+    `sysfuzz.c` keeps the start gate and the `SYS_SETRLIMIT` mask).
     **Merge notes** (`docs/abi/changes-1.0.md` has the full list): the
     2.0d/2.1/1.1 branches were started before the freeze. When merging
     them: rebuild everything; every hand-built `msg_hdr` needs `version =
