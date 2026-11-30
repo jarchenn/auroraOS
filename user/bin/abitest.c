@@ -786,6 +786,25 @@ static void t_abi_1_2(void)
     EQ(S3(SYS_DEVICE_DMA, 1, 4096, 0), -AURORA_EINVAL);
 }
 
+/* ---- ABI 1.3 additions: user-space drivers (2.0c) ---------------------------------- */
+
+static void t_abi_1_3(void)
+{
+    if (kminor < 3)
+        return; /* a 1.2 kernel has no driver calls */
+    struct aurora_device_info di;
+    struct aurora_pio pio;
+    memset(&pio, 0, sizeof pio);
+    pio.width = 1;
+    /* error paths only: binding a real device would take it from its driver */
+    EQ(S2(SYS_DEVICE_INFO, 1, &di), -AURORA_EINVAL); /* a terminal is not a device */
+    EQ(S2(SYS_DEVICE_INFO, 999, &di), -AURORA_EBADF);
+    EQ(S2(SYS_DEVICE_RING, 1, 0), -AURORA_EINVAL);
+    EQ(S2(SYS_DEVICE_PIO, 1, &pio), -AURORA_EINVAL);
+    EQ(S3(SYS_DEVICE_CTL, 1, AURORA_DCTL_KICK, 0), -AURORA_EINVAL);
+    EQ(S1(SYS_DRV_SUPERVISE, 1), -AURORA_EINVAL); /* flags must be 0 */
+}
+
 static void t_later(void)
 {
     uint8_t r[16];
@@ -1256,6 +1275,7 @@ int main(int argc, char **argv)
     GROUP("later", t_later());
     GROUP("1.1", t_abi_1_1());
     GROUP("1.2", t_abi_1_2());
+    GROUP("1.3", t_abi_1_3());
     if (gui)
         GROUP("display", t_display());
     if (audio)

@@ -931,8 +931,8 @@ static long node_read(void *ctx, struct file *f, uint64_t pos, void *buf, size_t
     UNUSED(ctx);
     UNUSED(f);
     char t[1536];
-    size_t n = (size_t)k_snprintf(t, sizeof t, "drivers mode=%s gate_waits=%llu\n", offered() ? "user" : "kernel",
-                                  (unsigned long long)g_bkl_gate_waits);
+    size_t n = (size_t)k_snprintf(t, sizeof t, "drivers mode=%s net=%s gate_waits=%llu\n", offered() ? "user" : "kernel",
+                                  net_offered() ? "user" : "kernel", (unsigned long long)g_bkl_gate_waits);
     for (int i = 0; i < ndevs && n < sizeof t - 300; i++) {
         struct udrv *u = &devs[i];
         n += (size_t)k_snprintf(t + n, sizeof t - n,
