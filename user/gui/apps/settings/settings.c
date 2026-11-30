@@ -132,13 +132,14 @@ static bool render_update(struct surface *s, int32_t *y, int32_t box_y)
     if (strcmp(st, "rolled-back"))
         return false;
     const struct theme *t = g_theme;
-    snprintf(buf, sizeof buf,
+    char msg[320];
+    snprintf(msg, sizeof msg,
              "The update to %s did not start twice, so Aurora went back to %s automatically. "
              "Your files were not changed. 'update status' in Terminal has the details.",
              tv, gv);
     text_draw(s, FONT_UI_BOLD, 24, box_y, "Update rolled back", t->text);
     draw_round_rect(s, rect_make(20, box_y + 16, s->w - 40, 60), 6, t->warning_bg, 255, 0xF);
-    app_draw_wrapped(s, FONT_UI, 30, box_y + 22, s->w - 60, 17, buf, t->warning_text);
+    app_draw_wrapped(s, FONT_UI, 30, box_y + 22, s->w - 60, 17, msg, t->warning_text);
     if (!noticed)
         TEST_EVENT("SETTINGS_UPDATE_NOTICE failed_release=%s", fr);
     noticed = true;
