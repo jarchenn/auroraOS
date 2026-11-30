@@ -98,7 +98,12 @@ read-only.
 | 308 | `SYS_DEVICE_MMIO(dev, index, flags)` | memory-region handle for MMIO range *index* |
 | 309 | `SYS_DEVICE_IRQ(dev, index, flags)` | IRQ handle (`O_NONBLOCK` allowed) |
 | 310 | `SYS_DEVICE_DMA(dev, bytes, flags)` | DMA buffer handle: memory mapped into the device's DMA domain |
-| 311-319 | reserved for 2.0c | |
+| 311 | `SYS_DEVICE_INFO(dev, struct aurora_device_info *)` | 2.0c: name, PCI ids, state, driver pid, counters |
+| 312 | `SYS_DEVICE_RING(dev, flags)` | 2.0c: memory handle of the request ring (binds the device) |
+| 313 | `SYS_DEVICE_PIO(dev, struct aurora_pio *)` | 2.0c: port I/O inside the device's I/O BAR |
+| 314 | `SYS_DEVICE_CTL(dev, op, arg)` | 2.0c: `KICK`, `FALLBACK` (test builds: `TEST_VICTIM`) |
+| 315 | `SYS_DRV_SUPERVISE(0)` | 2.0c: the caller becomes the driver supervisor (root) |
+| 316-319 | reserved | |
 
 libc: `aurora_handle_*`, `aurora_device_*` in `<aurora.h>`.
 
@@ -161,5 +166,11 @@ socket creation and connect). They are listed in
   is 22 bits: unforgeable within a process with probability 1 - 2^-22 per
   guess, not cryptographically.
 * Descriptor numbers stay valid names (POSIX); they carry no tag.
-* An IRQ handle's acknowledge only counts (no line to unmask on the stub).
-* Only capstub is offered; real devices come with 2.0c.
+* An IRQ handle's acknowledge only counts on capstub; on a 2.0c device it
+  unmasks the MSI-X vector.
+* 2.0c offers real PCI devices (`nvme0`, `vnet0`, test builds `edu0`):
+  deriving from one binds it to the calling process, derived handles lose
+  `TRANSFER` and are never inherited or forked (`file.bound`), MMIO is the
+  BAR itself mapped uncached, IRQ handles are forwarded MSI-X/MSI vectors
+  (masked until the acknowledge), and a process's death or revocation takes
+  every derived mapping away at once. See [drivers.md](drivers.md).

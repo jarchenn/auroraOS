@@ -37,6 +37,20 @@ Tool change (not ABI): the `sandbox` command closes every descriptor except
 0-2 and `--keep FD` before starting the program; scripts that passed extra
 descriptors into a sandbox need `--keep`.
 
+## From 2.0c (user-space drivers, ABI 1.3; docs/drivers.md)
+
+No 1.x interface was removed or changed: calls 311-315 are additions, and
+`/dev/disk/nvme*`, the block layer and the network stack behave the same
+whether the in-kernel driver or a driver process serves the device. What
+1.x programs can observe:
+
+| Interface / behaviour | Status | What 2.0e must do |
+|---|---|---|
+| NVMe and virtio-net served by processes (`nvmed`, `vnetd`) by default | new default (`drivers=kernel` restores 1.x) | nothing: same results; slower (STATUS.md 2.0c) |
+| a block request may pause the system while a driver restarts (the BKL gate, D-2.0c-2) | new behaviour | nothing (timing only) |
+| `/dev/usbraw<N>` (2.1 interim Bluetooth transport) | kept; **candidate** to become a device handle once xHCI moves to user space (D-2.0c-10) | keep the node for 1.x binaries if it is replaced |
+| `SYS_DEVICE_MMIO/IRQ/DMA` on a real device: derived handles have no `TRANSFER` and bind the device to the caller | new (2.0b offered only capstub) | nothing (2.x only) |
+
 ## From 2.0d (asynchronous I/O rings, ABI 1.1)
 
 No 1.x interface was changed or superseded (calls 320-322 are additions;

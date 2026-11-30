@@ -50,7 +50,8 @@ the kernel's minor number is at least its own.
 | 240-253 | 1.5 | dual-stack sockets, packet filter |
 | 260-263 | 1.3 | accounts, authentication, sandbox, audit |
 | 280-299 | reserved for 1.1 (self-hosting) | |
-| 300-310 | 2.0b (ABI 1.2) | capability handles: dup/reduce/info/close, send/receive, sandbox, device/MMIO/IRQ/DMA handles ([../capabilities.md](../capabilities.md)); 311-319 reserved for 2.0c |
+| 300-310 | 2.0b (ABI 1.2) | capability handles: dup/reduce/info/close, send/receive, sandbox, device/MMIO/IRQ/DMA handles ([../capabilities.md](../capabilities.md)) |
+| 311-315 | 2.0c (ABI 1.3) | user-space drivers: device info, request ring, port I/O, device control (kick, fallback), supervisor mark ([../drivers.md](../drivers.md)); 316-319 reserved |
 | 320-322 | 2.0d (ABI 1.1) | asynchronous I/O rings; 323-329 reserved |
 
 Numbers are never reused. `SYS_COUNT`, `SYS_COUNT_09`, `SYS_COUNT_14`,

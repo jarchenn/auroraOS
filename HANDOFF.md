@@ -1,5 +1,70 @@
 # Handoff
 
+## 2.0c (user-space drivers) — branch `roadmap-2.0c`, built on `roadmap-2.0b`
+
+NVMe and virtio-net run as processes by default (`nvmed`, `vnetd` in
+`user/drv/`), started and restarted by the supervisor `drvsup`, which init
+starts. The kernel side is `kernel/core/udrv.c` (devices, claim/revoke,
+the block and network clients of the ring, fallback, `/dev/drivers`),
+`kernel/core/drv_ring.c` (the portable request ring with replay), the BKL
+gate in `kernel/core/spinlock.c` + the scheduler filter, real MMIO handles
+(`shm_obj.devmem`, uncached, `PTE_DEV`), forwarded MSI-X vectors, a DMA
+domain per driver process. Calls 311-315 (ABI 1.3). Design:
+`docs/drivers.md`; decisions D-2.0c-1..12; 2.0e list:
+`docs/abi/deprecations.md`; evidence, suite matrix and performance:
+STATUS.md 2.0c. `make drivers` (8 scenarios at -smp 1 plus the perf
+comparison; 8 at -smp 4); `make test` gains host suites `drvring`,
+`drvpolicy`; `make fuzz` gains target `drvring`. Default `drivers=user`;
+`drivers=kernel` keeps everything in the kernel. btd stays on
+`/dev/usbraw` (D-2.0c-10).
+
+**For 2.0e (compatibility):** nothing removed or changed for 1.x programs
+(deprecations.md "From 2.0c"). The pinned 1.0 binaries were not re-run
+here (`make conformance` not in this slice's list).
+
+**Merge notes:**
+
+- **sys_poll** now registers its wait object before checking (a wake-up
+  on another CPU was lost before; IRQ handles made it visible).
+- **BKL users.** `bkl_lock()` now increments the depth *after* taking the
+  lock and may sleep at the gate when the depth was 0; `bkl_reacquire` too.
+  Code that takes the BKL with interrupts off or holding a spinlock at depth
+  0 (none today) would now be able to sleep there. `can_run_here()` calls
+  `bkl_may_run()`; a merge touching the scheduler's pick must keep it.
+- **Any new block request path** that waits for something a process does
+  must go through `ub_io` (the gate); a new client of a user-driven device
+  that can wait under the BKL needs the gate too.
+- **A new in-kernel driver offered to user space** calls
+  `udrv_register_blk/net` after its probe with a `rebind` (its S3 resume
+  path) and, for block devices, optionally `panic_takeover`.
+- `struct hdev` lost `dom` (now `bind->dom`) and gained `claim`, `priv`,
+  `bind`; `struct hirq` gained `unmask/ctx/index`; `struct file` gained
+  `bound`; `struct shm_obj` gained `devmem`; `struct task` gained
+  `bkl_parked`; `struct process` gained `drv_gate`; `struct udrv_kops` is
+  new. `net_set_device()` (stack.c) swaps the stack's NIC.
+- **1.x syscall table merges:** rows for SYS_DEVICE_RING/PIO/CTL in
+  `sys_table` (`kernel/core/handle.c`) and in `syscall_rights_table`.
+  `AURORA_ABI_MINOR` is 3 here.
+- **Suites that use NVMe or virtio-net** now run through the user-space
+  drivers; a test that needs the in-kernel path passes `drivers=kernel`
+  on the command line (`hwimage.build(cmdline=...)`).
+- init gained a third service (`drvsup`); the 2.1 merge note about moving
+  btd under the supervisor is answered by D-2.0c-10 (not moved).
+
+**Known cost:** vnetd's TCP receive throughput is a twentieth of the
+in-kernel driver's in the same boot (STATUS.md 2.0c table), so
+`network2`'s `tcp-throughput` gate fails with the default `drivers=user`;
+NVMe raw throughput halves. An interrupt-driven receive path (modern
+virtio with MSI-X) is the next step; until then a release could default
+the NIC to the kernel driver.
+
+**What 2.0e / later needs:** a device handle for USB interfaces once xHCI
+is in user space; MSI-X table pages kept out of the driver's BAR mapping
+(D-2.0c-11); confining virtio-net DMA needs a modern (non-legacy) virtio
+driver that negotiates ACCESS_PLATFORM; e1000e, AHCI, virtio-blk and HDA are
+still in the kernel; the gate pauses the system while a disk driver
+restarts (a VFS/PFS lock of their own would remove that).
+
 ## 2.0b (capability handles) — branch `roadmap-2.0b`, built on `integration-1.6-1.8`
 
 Every descriptor-table entry is now a capability handle: object + rights

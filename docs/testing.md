@@ -38,6 +38,8 @@ compiler supports them (llvm-mingw on Windows does).
 | gpt (1.7 additions) | +12 | MBR tables: entries, bounds, overlaps, boot code, superfloppy FAT32, protective MBR |
 | users | 188,262 | 1.3: base64 and PHC strings, Argon2id password verification, the account file parser (bad lines, control characters, duplicates, limits) and its round trip, 20,000-mutant fuzzing of the account file and of hash strings, sandbox grants (prefixes, per-bit coverage, devices, narrowing, nesting), the audit log on the RAM file system (format, rotation); see section 9c |
 | handle | 210,243 | 2.0b: handle values (encoding, forged/odd values, every other tag of a slot, foreign tables, stale values after 20,000 slot reuses with a repeating random source), rights checks, dup and reduce never raising (every rights x mask pair), the system call and ring rights tables (the ring never needs less than the call), default rights, a 300,000-step two-process model with send/receive; see section 25 |
+| drvring | 287 | 2.0c: the driver request ring's kernel half against a simulated driver: header/request layout, unknown/stale/duplicate completion ids, impossible `cpl_tail`, receive lengths, index wraparound at 2^32, replay after the driver dies (kept in order with new ids, refill of write data, completed reads read again, sends dropped, a dead driver's id rejected), a 200,000-step randomized misbehaving driver (every request ends exactly once); see section 26 |
+| drvpolicy | 70 | 2.0c: the supervisor's restart policy: back-off doubling and cap, giving up after 5 crashes in 60 s (final), spread-out crashes never give up, a stable run resets the back-off |
 | btaudio (2.2) | 34552 | SBC encoder against the Python reference (4 configurations, byte for byte), frame lengths, CRC, 2000 random bit allocations, volume mapping; AVDTP as initiator and acceptor; AVRCP volume and buttons; SDP server and sink records (section 22) |
 
 Final run: **10/10 suites, 7297 checks, 0 failures** (ASan+UBSan on).
@@ -568,6 +570,39 @@ stalls at a fixed guest time per seed, with or without 2.0b (STATUS.md,
 `make users` (section 9c) runs unchanged on the handle-based sandbox, and
 `make conformance` (section 23) issues the new calls 300-310 (abitest group
 `1.2`) and runs the pinned 1.0 binaries.
+
+## 26. User-space drivers (2.0c): `make drivers` (`tools/drivers_test.py`)
+
+`make drivers` builds the test image and runs the scenarios at -smp 1
+(with the performance comparison) and at -smp 4 (`--no-perf`); results in
+`build/test-results/drivers-smpN.json` and `drivers-perf-smp1.json`. Each
+scenario is a fresh boot with an autorun script; `drvctl` waits for
+driver states, kills drivers and injects crashes (test builds:
+`drvctl crash NAME N [always]` makes the bound driver crash on its N-th
+request through its ring header).
+
+| Scenario | What it checks |
+|---|---|
+| bind | drvsup starts nvmed and vnetd; both devices bound; 4000 sectors written and verified through the ring; ping; the NVMe completions came through the forwarded MSI-X vector (`irqs` in `/dev/drivers`) |
+| nvme-kill-fsync | **acceptance 1**: `/home` is PFS on an NVMe partition; crashgen writes and fsyncs 400 rounds while the NVMe driver crashes once in the middle of a request and is SIGKILLed twice; the workload finishes without an error and without a reboot, requests were replayed; then QEMU is stopped without a shutdown and a second boot checks every file's CRC against its last fsync |
+| nic-kill | **acceptance 2**: vnetd SIGKILLed during a slow TCP echo; restarted by the supervisor; ping and a new TCP connection work afterwards; the fate of the open connection is reported (it survived in every run so far: TCP retransmitted) |
+| malicious-dma | **acceptance 3** (q35 + VT-d + edu): `evildrv` drives edu from user space (MMIO handle, DMA handle) and aims its DMA engine at a never-granted page (write, read), past its buffer (guard page) and at a buffer it closed; each attempt is a VT-d fault logged with edu's source id, the driver is revoked and killed, the victim pages are unchanged; legitimate DMA through its buffer works |
+| malicious-dma-control | the same programming without an IOMMU does reach the victim pages (the attack is real) |
+| iommu-drivers | nvmed and vnetd under VT-d: per-process domains in `/dev/iommu`, I/O verified, ping, no fault |
+| giveup-fallback | every driver crashes on its first request (`always`): the supervisor gives up after 5, the in-kernel driver takes the device back and completes the waiting write; data verifies |
+| kernel-option | `drivers=kernel`: nothing offered, in-kernel drivers serve I/O and ping |
+| perf | `drivers=kernel` vs `drivers=user`, 3 boots each at -smp 1: PFS write+fsync and read (`bench file`), raw NVMe (`blktest` 8 MB), TCP send/receive (`bench tcp`/`tcprecv`, 4 MiB), ping RTT; TSC-timed; reported, not gated (STATUS.md 2.0c) |
+
+Acceptance 4 (process-handle isolation) is `make caps`.
+
+Host suites `drvring` and `drvpolicy` (section 1). Fuzz target `drvring`
+(`tools/fuzz/harness/fuzz_drvring.c`, in `make fuzz` / `make fuzz-run`):
+programs over the kernel half of the ring and a driver that writes any
+byte, completion or index anywhere in the shared region, dies and
+re-binds; it aborts if a completion changes a slot that was not posted, a
+request ends twice or is lost, a result or length is impossible, and ASan
+catches any access outside the region. 30-minute libFuzzer run: 8,696,409
+executions, no finding; corpus minimized to 311 inputs.
 
 ## Manual checks
 
