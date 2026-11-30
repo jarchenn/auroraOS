@@ -837,6 +837,58 @@ def s_crash_report(d):
             f"{' <- '.join(fns2[:6])}")
 
 
+def s_screen_reader(d):
+    close_all(d)
+    since = d.g.mark()
+    d.g.key("ctrl", "alt", "s")
+    d.g.wait_for(r"@@A11Y_WATCH app=ScreenReader on=1", timeout=30, since=since)
+    said = []
+
+    def hear(pattern, timeout=15):
+        m = d.g.wait_for(r"@@SPEAK text=(" + pattern + r")\s*$", timeout=timeout, since=since)
+        said.append(m.group(1))
+        return m.group(1)
+    hear(r"Screen reader on")
+    # a window gets the focus; arrows move the Calculator's focus ring over its buttons
+    launch_menu(d, "Calculator", "Calculator")
+    hear(r"Calculator, window")
+    d.g.key("down")
+    hear(r"7, button")
+    d.g.key("right")
+    hear(r"8, button")
+    # the menu bar from the keyboard
+    d.g.key("f10")
+    hear(r"About Aurora, menu item")
+    d.g.key("down")
+    hear(r"Settings\.\.\., menu item")
+    d.g.key("esc")
+    # Files: the focused list and its selected row
+    ctrl(d, "2", "Files")
+    hear(r"Files - /home, window")
+    d.g.key("down")
+    hear(r"Files, list, \S+")
+    # a notification, a desktop switch
+    term(d, 'notify "Battery low" "10 percent left"')
+    hear(r"Notification\. Battery low: 10 percent left", timeout=30)
+    d.g.key("ctrl", "alt", "2")
+    hear(r"Desktop 2")
+    d.g.key("ctrl", "alt", "1")
+    hear(r"Desktop 1")
+    # the spoken stream is in ~/.speech.log, in order
+    s2 = d.g.mark()
+    d.terminal("cat /home/.speech.log", r"@@TERM \d+ Desktop 1\s*$", timeout=30)
+    logged = [ln.split(" ", 1)[1].rstrip() for ln in re.findall(r"@@TERM (\d+ .*)", d.g.serial()[s2:]) if " " in ln]
+    it = iter(logged)  # what we heard is a subsequence of the log, in the same order
+    check(all(x in it for x in said), f"~/.speech.log {logged} vs said {said}")
+    since = d.g.mark()
+    d.g.key("ctrl", "alt", "s")
+    hear(r"Screen reader off")
+    d.g.wait_for(r"@@CLIENT_GONE app=ScreenReader", timeout=20, since=since)
+    close_all(d)
+    return (f"Ctrl+Alt+S on/off; {len(said)} utterances in order, also in ~/.speech.log: " + " | ".join(said) +
+            " (no speech synthesizer: the text stream is the output, D-2.4-11)")
+
+
 def mail_fill_account(d, imap_port, smtp_port):
     import mail_test_server as ms
     since = d.g.mark()
@@ -940,6 +992,7 @@ DESKTOP = [
     ("i18n", s_i18n),
     ("print-ipp", s_print_ipp),
     ("crash-report", s_crash_report),
+    ("screen-reader", s_screen_reader),
 ]
 
 

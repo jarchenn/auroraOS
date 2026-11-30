@@ -9,6 +9,7 @@
 #include "compose.h"
 #include "lib.h"
 #include "gui/i18n.h"
+#include <stdio.h>
 #include <string.h>
 
 #define NOTIFY_MAX 32
@@ -78,6 +79,9 @@ void notify_post(const char *app, const char *title, const char *body)
     }
     damage();
     TEST_EVENT("NOTIFY n=%d app=%s title=\"%s\" body=\"%s\"", nnotes, n->app, n->title, n->body);
+    char said[160];
+    snprintf(said, sizeof said, "%s: %s", n->title, n->body);
+    a11y_announce(A11Y_EV_NOTIFY, NULL, said); /* 2.4: screen readers say it */
 }
 
 void notify_toggle(void)

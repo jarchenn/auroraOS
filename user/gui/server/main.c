@@ -240,10 +240,26 @@ static void ime_caret_for(struct window *w)
         ime_set_caret(rect_make(c.x + 16, c.y + 16, 2, 18));
 }
 
+/* 2.4: events for screen readers (C_A11Y_WATCH clients). */
+void a11y_announce(int kind, const struct window *w, const char *text)
+{
+    struct m_a11y_event e;
+    memset(&e, 0, sizeof e);
+    e.kind = (uint32_t)kind;
+    e.window = w ? w->id : 0;
+    if (w)
+        str_copy(e.app, wm_app_name(w), sizeof e.app);
+    str_copy(e.text, text ? text : "", sizeof e.text);
+    for (int i = 0; i < MAX_CLIENTS; i++)
+        if (clients[i].alive && clients[i].a11y_watch)
+            send_to(&clients[i], S_A11Y_EVENT, 0, &e, sizeof e);
+}
+
 void send_focus_change(struct window *old, struct window *now)
 {
     if (old == now)
         return;
+    a11y_announce(A11Y_EV_FOCUS, now, now ? now->title : "");
     ime_focus_changed(); /* 1.6: a composition goes to the window it was typed in */
     ime_caret_for(now);
     struct m_focus f0 = { 0 }, f1 = { 1 };
@@ -1470,6 +1486,8 @@ static void menu_key_hover(int dir)
     menu_hover = h;
     compositor_damage(menu_rect);
     TEST_EVENT("MENU_HOVER item=%s", it[h].label ? it[h].label : "");
+    if (it[h].label)
+        a11y_announce(A11Y_EV_MENU, NULL, _(it[h].label));
 }
 
 /* 1.6: the menu bar from the keyboard: F10 opens the Aurora menu,
@@ -1538,6 +1556,17 @@ static bool ctrl_alt_keys(const struct key_event *e)
     }
     if (e->key == KEY_CHAR && e->ascii == ' ') {
         launch("search", NULL);
+        return true;
+    }
+    if (e->key == KEY_CHAR && (e->ascii | 0x20) == 's') { /* 2.4: the screen reader on or off */
+        bool running = false;
+        for (int i = 0; i < MAX_CLIENTS; i++)
+            running |= clients[i].alive && clients[i].a11y_watch;
+        if (running)
+            a11y_announce(A11Y_EV_QUIT, NULL, NULL);
+        else
+            launch("reader", NULL);
+        TEST_EVENT("SCREEN_READER toggle running=%d", running);
         return true;
     }
     if (e->key == KEY_DOWN && f) {
@@ -1653,6 +1682,8 @@ static void deliver_key(const struct key_out *o, bool repeat)
         return;
     struct m_key k = { e->key, 0, e->ascii, e->mods, e->pressed, repeat };
     send_to(f->c, S_KEY, f->cid, &k, sizeof k);
+    if (e->pressed && !keymap_is_modifier(e->key))
+        a11y_announce(A11Y_EV_KEY, f, NULL); /* 2.4: the reader looks at the window's focus again */
     if (o->text[0] && e->pressed) {
         struct m_text t;
         memset(&t, 0, sizeof t);
@@ -2052,6 +2083,14 @@ static void handle_message(struct client *c, uint8_t *buf, long n, int *fds, uns
         } else if (m.op == 3 || m.op == 4) {
             osk_show(m.op == 3);
         }
+        break;
+    }
+    case C_A11Y_WATCH: { /* 2.4 */
+        NEED(struct m_op);
+        struct m_op m;
+        memcpy(&m, p, sizeof m);
+        c->a11y_watch = m.op != 0;
+        TEST_EVENT("A11Y_WATCH app=%s on=%d", c->name, c->a11y_watch);
         break;
     }
     case C_NOTIFY: { /* 2.4 */

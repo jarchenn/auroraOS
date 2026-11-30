@@ -395,6 +395,15 @@ void ui_notify(const char *title, const char *body)
     send_msg(C_NOTIFY, 0, &m, sizeof m);
 }
 
+static ui_a11y_event_fn a11y_ev_cb;
+
+void ui_a11y_watch(ui_a11y_event_fn fn)
+{
+    a11y_ev_cb = fn;
+    struct m_op m = { fn ? 1u : 0u };
+    send_msg(C_A11Y_WATCH, 0, &m, sizeof m);
+}
+
 void ui_set_osk(int op)
 {
     struct m_op m = { (uint32_t)op };
@@ -794,6 +803,15 @@ static void handle(uint8_t *buf, long n, int *fds, unsigned nfds)
         a11y_cb(a11y_ctx, &t, nodes, count);
         break;
     }
+    case S_A11Y_EVENT: /* 2.4 */
+        if (len >= sizeof(struct m_a11y_event) && a11y_ev_cb) {
+            struct m_a11y_event e;
+            memcpy(&e, p, sizeof e);
+            e.app[sizeof e.app - 1] = 0;
+            e.text[sizeof e.text - 1] = 0;
+            a11y_ev_cb(&e);
+        }
+        break;
     case S_LOGIN_RESULT:
         if (len >= sizeof(struct m_login_result) && login_cb) {
             struct m_login_result r;

@@ -51,6 +51,7 @@ struct client {
     int app;
     char name[32];
     bool alive;
+    bool a11y_watch;     /* 2.4: receives S_A11Y_EVENT */
 };
 
 /* wm.c */
@@ -111,6 +112,7 @@ struct rect desktop_output_area(int32_t x, int32_t y);
 struct rect dock_rect(void);
 void send_to(struct client *c, uint16_t type, uint32_t win, const void *p, size_t n);
 void send_focus_change(struct window *old, struct window *now);
+void a11y_announce(int kind, const struct window *w, const char *text); /* 2.4: to screen readers */
 
 /* btstatus.c (2.1): the menu-bar Bluetooth item */
 int btstatus_fd(void);

@@ -652,6 +652,9 @@ void wm_switch_desk(int d)
     desktop_damage(rect_make(0, 0, desktop_width(), desktop_height()));
     TEST_EVENT("DESK cur=%d", d + 1);
     report_focus();
+    char said[32];
+    k_snprintf(said, sizeof said, "Desktop %d", d + 1);
+    a11y_announce(A11Y_EV_DESK, NULL, said);
 }
 
 void wm_move_to_desk(struct window *w, int d)

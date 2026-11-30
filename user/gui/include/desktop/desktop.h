@@ -119,6 +119,9 @@ void ui_set_ime(const char *engine);         /* "direct", "kana" */
 void ui_set_osk(int op);
 /* 2.4: posts to the notification centre (a banner, then the list). */
 void ui_notify(const char *title, const char *body);
+/* 2.4: screen readers: the server's S_A11Y_EVENTs go to fn (NULL stops). */
+typedef void (*ui_a11y_event_fn)(const struct m_a11y_event *e);
+void ui_a11y_watch(ui_a11y_event_fn fn);
 /* Where the text caret is (content coordinates): the input method puts
  * its composition window there. Cheap to call on every draw. */
 void ui_text_cursor(struct window *w, struct rect caret);
