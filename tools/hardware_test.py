@@ -228,7 +228,9 @@ def storage_irq_modes():
     out = []
     for opt, want_nvme, want_ahci in (("", "msix", "msi"), ("pci=nomsix", "intx", "msi"), ("pci=nomsi", "intx", "intx")):
         nv, sa = blank(WORK / "nvme.img", 64), blank(WORK / "sata.img", 64)
-        g = autorun_guest(f"storage{opt.replace('=', '-')}", STORAGE_SCRIPT, cmdline=opt,
+        # the in-kernel NVMe driver's interrupt modes and counters: nvmed (2.0c)
+        # binding mid-test would carry the I/O and the flush (D-INT-9)
+        g = autorun_guest(f"storage{opt.replace('=', '-')}", STORAGE_SCRIPT, cmdline=f"{opt} drivers=kernel".strip(),
                           extra=nvme_args(nv) + ahci_args(sa))
         with g:
             g.wait_for(r"autorun-done", timeout=240)
