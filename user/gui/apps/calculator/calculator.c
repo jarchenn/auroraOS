@@ -97,7 +97,8 @@ static void render(struct window *w, struct surface *s)
         for (int c = 0; c < COLS; c++) {
             struct rect b = btn_rect(r, c);
             int style = keys_[r][c][0] == '=' ? BTN_PRIMARY : keys_[r][c][0] == 'C' ? BTN_DANGER : BTN_NORMAL;
-            widget_button(s, b, keys_[r][c], style, C.pressed_r == r && C.pressed_c == c);
+            char dec[2] = { i18n_locale()->decimal, 0 }; /* the locale's decimal separator */
+            widget_button(s, b, keys_[r][c][0] == '.' ? dec : keys_[r][c], style, C.pressed_r == r && C.pressed_c == c);
             if (C.focus_on && C.focus_r == r && C.focus_c == c)
                 draw_round_frame(s, rect_inset(b, -2), 8, t->focus_ring, 255);
         }

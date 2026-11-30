@@ -5,6 +5,7 @@
 #include "apps/app_util.h"
 #include "fs/vfs.h"
 #include "gui/image.h"
+#include "gui/i18n.h"
 #include "lib.h"
 #include <aurora.h>
 #include <errno.h>
@@ -49,6 +50,7 @@ static struct {
     struct image pv_img;
     int pv_err;
     char pv_text[1200];
+    char pv_info[160];
     struct aurora_snapshot snaps[MAX_ENTRIES];
 } F;
 
@@ -283,16 +285,29 @@ static void paint_preview(struct surface *s)
     }
     const struct vfs_dirent *e = &F.ents[F.sel];
     text_draw_fit(s, FONT_UI_BOLD, r.x + 16, r.y + 12, e->name, r.w - 32, t->text);
-    char info[96];
+    char info[160], when[48] = "", size[24];
+    struct vfs_stat st;
+    char full[VFS_PATH_MAX + 1];
+    entry_path(F.sel, full, sizeof full);
     if (!strcmp(F.path, SNAP_DIR))
-        k_snprintf(info, sizeof info, "Snapshot of /home, %u files, %s", F.snaps[F.sel].files,
-                   (F.snaps[F.sel].flags & AURORA_SNAP_MOUNTED) ? "mounted" : "Enter mounts it");
+        i18n_datetime(F.snaps[F.sel].time, when, sizeof when);
+    else if (vfs_stat(full, &st) == VFS_OK && st.mtime > 0)
+        i18n_datetime(st.mtime, when, sizeof when);
+    i18n_integer(e->size, size, sizeof size);
+    if (!strcmp(F.path, SNAP_DIR))
+        snprintf(info, sizeof info, _("Snapshot of /home, %u files, %s; %s"), F.snaps[F.sel].files, when,
+                 _((F.snaps[F.sel].flags & AURORA_SNAP_MOUNTED) ? "mounted" : "Enter mounts it"));
     else if (e->type == VFS_DIR)
-        k_snprintf(info, sizeof info, "Folder");
+        snprintf(info, sizeof info, "%s, %s", _("Folder"), when);
     else if (F.pv_img.rgba)
-        k_snprintf(info, sizeof info, "Image, %d x %d pixels, %u bytes", F.pv_img.w, F.pv_img.h, e->size);
+        snprintf(info, sizeof info, _("Image, %d x %d pixels, %s bytes, %s"), F.pv_img.w, F.pv_img.h, size, when);
     else
-        k_snprintf(info, sizeof info, "%s, %u bytes", is_image(e->name) ? "Image (unreadable)" : "Text", e->size);
+        snprintf(info, sizeof info, _("%s, %s bytes, %s"), _(is_image(e->name) ? "Image (unreadable)" : "Text"), size,
+                 when);
+    if (strcmp(info, F.pv_info)) {
+        str_copy(F.pv_info, info, sizeof F.pv_info);
+        TEST_EVENT("FILES_PREVIEW_INFO \"%s\"", info);
+    }
     text_draw_fit(s, FONT_UI, r.x + 16, r.y + 32, info, r.w - 32, t->text_dim);
     struct rect body = rect_make(r.x + 16, r.y + 58, r.w - 32, r.h - 74);
     draw_hline(s, r.x + 8, body.y - 6, r.w - 16, t->separator);
@@ -356,7 +371,7 @@ static void render(struct window *w, struct surface *s)
     /* Sidebar */
     draw_fill(s, rect_make(0, TOOLBAR_H, SIDEBAR_W, s->h - TOOLBAR_H), t->sidebar_bg);
     draw_vline(s, SIDEBAR_W - 1, TOOLBAR_H, s->h - TOOLBAR_H, t->separator);
-    text_draw(s, FONT_UI, 16, TOOLBAR_H + 10, "Locations", t->text_dim);
+    text_draw(s, FONT_UI, 16, TOOLBAR_H + 10, _("Locations"), t->text_dim);
     for (int i = 0; i < (int)ARRAY_LEN(places); i++) {
         struct rect r = place_rect(i);
         bool cur = !strcmp(F.path, places[i].path);
@@ -367,7 +382,7 @@ static void render(struct window *w, struct surface *s)
         if (F.side_focus && i == F.place_sel) /* 1.6: keyboard focus */
             draw_round_frame(s, rect_inset(r, -1), 7, g_theme->focus_ring, 255);
         app_draw_folder_icon(s, r.x + 8, r.y + 5);
-        text_draw(s, FONT_UI, r.x + 34, r.y + 5, places[i].label, cur ? t->sel_text : t->text);
+        text_draw(s, FONT_UI, r.x + 34, r.y + 5, _(places[i].label), cur ? t->sel_text : t->text);
     }
     if (F.nmedia) {
         text_draw(s, FONT_UI, 16, devices_y(), "Devices", t->text_dim);
@@ -391,9 +406,9 @@ static void render(struct window *w, struct surface *s)
     int32_t lx = SIDEBAR_W;
     int32_t lw = s->w - SIDEBAR_W;
     int32_t y = TOOLBAR_H;
-    text_draw(s, FONT_UI, lx + 40, y + 5, "Name", t->text_dim);
-    text_draw(s, FONT_UI, lx + lw - 200, y + 5, "Size", t->text_dim);
-    text_draw(s, FONT_UI, lx + lw - 110, y + 5, "Kind", t->text_dim);
+    text_draw(s, FONT_UI, lx + 40, y + 5, _("Name"), t->text_dim);
+    text_draw(s, FONT_UI, lx + lw - 200, y + 5, _("Size"), t->text_dim);
+    text_draw(s, FONT_UI, lx + lw - 110, y + 5, _("Kind"), t->text_dim);
     draw_hline(s, lx, y + HEADER_H - 1, lw, t->separator);
     y += HEADER_H;
     if (F.err) {
@@ -424,8 +439,8 @@ static void render(struct window *w, struct surface *s)
             k_snprintf(size, sizeof size, "%u B", F.ents[i].size);
         text_draw(s, FONT_UI, lx + lw - 200, r.y + 5, size, dim);
         text_draw(s, FONT_UI, lx + lw - 110, r.y + 5,
-                  !strcmp(F.path, SNAP_DIR) ? ((F.snaps[i].flags & AURORA_SNAP_MOUNTED) ? "Mounted" : "Snapshot")
-                  : F.ents[i].type == VFS_DIR ? "Folder" : is_image(F.ents[i].name) ? "Image" : "Text", dim);
+                  _(!strcmp(F.path, SNAP_DIR) ? ((F.snaps[i].flags & AURORA_SNAP_MOUNTED) ? "Mounted" : "Snapshot")
+                    : F.ents[i].type == VFS_DIR ? "Folder" : is_image(F.ents[i].name) ? "Image" : "Text"), dim);
         y += ROW_H;
     }
     if (F.preview) {
@@ -437,7 +452,7 @@ static void render(struct window *w, struct surface *s)
     draw_fill(s, rect_make(lx, fy, lw, FOOTER_H), t->win_bg);
     draw_hline(s, lx, fy, lw, t->separator);
     char foot[96];
-    k_snprintf(foot, sizeof foot, "%d item%s%s", F.n, F.n == 1 ? "" : "s", F.truncated ? " (list truncated)" : "");
+    k_snprintf(foot, sizeof foot, F.n == 1 ? _("%d item%s") : _("%d items%s"), F.n, F.truncated ? _(" (list truncated)") : "");
     if (F.msg[0] && aurora_uptime_ms() < F.msg_until)
         str_copy(foot, F.msg, sizeof foot);
     text_draw(s, FONT_UI, lx + 12, fy + 5, foot, t->text_dim);
@@ -706,4 +721,8 @@ static struct window *files_open(const char *path)
     return w;
 }
 
-int main(int argc, char **argv) { return app_main(APP_FILES, "Files", files_open, argc, argv); }
+int main(int argc, char **argv)
+{
+    i18n_init("files");
+    return app_main(APP_FILES, "Files", files_open, argc, argv);
+}

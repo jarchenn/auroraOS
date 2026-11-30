@@ -6,6 +6,7 @@
  * every control. */
 #include "desktop/desktop.h"
 #include "gui/tk.h"
+#include "gui/i18n.h"
 #include "apps/app_util.h"
 #include "fs/vfs.h"
 #include "lib.h"
@@ -59,6 +60,7 @@ static struct {
     /* 1.6 */
     struct tk_panel lang, access;
     struct tk_widget *ime_list, *ime_apply, *lang_field, *hc_button, *hc_note;
+    struct tk_widget *region_menu; /* 2.4 */
     char ime_names[4][48];
     int card_focus;      /* Appearance: keyboard focus on a theme card, -1 = none */
 } S;
@@ -338,6 +340,14 @@ static void render_language(struct surface *s)
     const struct theme *t = g_theme;
     text_draw(s, FONT_UI_BOLD, 24, 62, "Input method", t->text);
     text_draw(s, FONT_UI, 290, 62, "Ctrl+Space turns it on and off.", t->text_dim);
+    /* 2.4: the region: language of the apps, numbers and dates */
+    text_draw(s, FONT_UI_BOLD, 300, 96, _("Region"), t->text);
+    char num[32], when[48], sample[96];
+    i18n_number(1234567.89, num, sizeof num);
+    i18n_datetime(1796048700, when, sizeof when);
+    snprintf(sample, sizeof sample, "%s   %s", num, when);
+    text_draw(s, FONT_UI, 300, 154, sample, t->text_dim);
+    text_draw(s, FONT_SMALL, 300, 174, _("Apps opened from now on use it."), t->text_dim);
     text_draw(s, FONT_UI_BOLD, 24, 218, "Sample text", t->text);
     int32_t y = 242;
     for (size_t i = 0; i < ARRAY_LEN(samples); i++) {
@@ -890,6 +900,20 @@ static void toggle_contrast(struct tk_widget *w, void *ctx)
     ui_set_theme_mode(mode);
 }
 
+/* 2.4: saved in ~/.locale; this window switches at once, other apps when opened */
+static void apply_region(struct tk_widget *w, void *ctx)
+{
+    (void)ctx;
+    int nl;
+    const struct i18n_locale *ls = i18n_locales(&nl);
+    if (w->selected < 0 || w->selected >= nl)
+        return;
+    int r = i18n_save(ls[w->selected].name);
+    i18n_set(ls[w->selected].name);
+    tk_set_text(w, ls[w->selected].label);
+    TEST_EVENT("SETTINGS_LOCALE name=%s saved=%d", ls[w->selected].name, r == 0);
+}
+
 static void lang_typed(struct tk_widget *w, void *ctx)
 {
     (void)ctx;
@@ -948,6 +972,15 @@ static void build_pages(struct window *w)
     S.lang_field = tk_add(&S.lang, TK_FIELD, rect_make(24, 424, 560, 28), "");
     str_copy(S.lang_field->placeholder, "Type here (Ctrl+Space: Japanese input)", sizeof S.lang_field->placeholder);
     S.lang_field->on_change = lang_typed;
+    {
+        int nl;
+        const struct i18n_locale *ls = i18n_locales(&nl);
+        S.region_menu = tk_add(&S.lang, TK_MENU, rect_make(300, 118, 260, 26), i18n_locale()->label);
+        S.region_menu->nitems = MIN(nl, TK_MENU_ITEMS);
+        for (int i = 0; i < S.region_menu->nitems; i++)
+            S.region_menu->items[i] = ls[i].label;
+        S.region_menu->on_activate = apply_region;
+    }
 
     tk_init(&S.access, w);
     S.hc_button = tk_add(&S.access, TK_BUTTON, rect_make(24, 86, 200, 28), "Turn High Contrast On");
@@ -1163,4 +1196,8 @@ static struct window *settings_open(const char *arg)
     return w;
 }
 
-int main(int argc, char **argv) { return app_main(APP_SETTINGS, "Settings", settings_open, argc, argv); }
+int main(int argc, char **argv)
+{
+    i18n_init("settings");
+    return app_main(APP_SETTINGS, "Settings", settings_open, argc, argv);
+}

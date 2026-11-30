@@ -8,6 +8,7 @@
 #include "notify.h"
 #include "compose.h"
 #include "lib.h"
+#include "gui/i18n.h"
 #include <string.h>
 
 #define NOTIFY_MAX 32
@@ -193,16 +194,16 @@ void notify_paint(struct surface *s)
     if (panel_open) {
         struct rect p = panel_rect();
         panel_bg(s, p);
-        text_draw(s, FONT_UI_BOLD, p.x + 14, p.y + 12, "Notifications", t->text);
+        text_draw(s, FONT_UI_BOLD, p.x + 14, p.y + 12, _("Notifications"), t->text);
         if (nnotes)
-            text_draw(s, FONT_UI, p.x + p.w - 80, p.y + 12, "Clear all", t->accent);
+            text_draw(s, FONT_UI, p.x + p.w - 80, p.y + 12, _("Clear all"), t->accent);
         widget_separator(s, p.x + 8, p.y + 38, p.w - 16);
         if (!nnotes)
-            text_draw(s, FONT_UI, p.x + 14, p.y + 54, "No notifications", t->text_dim);
+            text_draw(s, FONT_UI, p.x + 14, p.y + 54, _("No notifications"), t->text_dim);
         int fit = (p.h - 70) / ITEM_H;
         for (int i = 0; i < nnotes && i < fit; i++)
             paint_note(s, &notes[i], rect_make(p.x + 6, p.y + 44 + i * ITEM_H, p.w - 12, ITEM_H), i == selected, true);
-        text_draw_fit(s, FONT_UI, p.x + 14, p.y + p.h - 24, "Del: dismiss  Shift+Del: clear  Esc: close", p.w - 28,
+        text_draw_fit(s, FONT_UI, p.x + 14, p.y + p.h - 24, _("Del: dismiss  Shift+Del: clear  Esc: close"), p.w - 28,
                       t->text_dim);
         return;
     }

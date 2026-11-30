@@ -54,13 +54,13 @@ def park(d):
     d.move_to(2, d.screen[1] - 2)
 
 
-def golden(d, name, region, settle=0.8):
+def golden(d, name, region, settle=0.8, mask=()):
     park(d)
     time.sleep(settle)
-    return golden_img(shot(d, name).crop(*region), name)
+    return golden_img(shot(d, name).crop(*region), name, mask)
 
 
-def golden_img(img, name):
+def golden_img(img, name, mask=()):
     gpath = GOLDEN / f"{name}.png"
     imgdiff.write_png(SHOTS / f"{name}-region.png", img)
     if UPDATE:
@@ -69,10 +69,10 @@ def golden_img(img, name):
     check(gpath.exists(), f"golden image {gpath.name} missing (run with --update-goldens and inspect it)")
     want = imgdiff.read_png(gpath)
     check((want.w, want.h) == (img.w, img.h), f"{name}: size {img.w}x{img.h}, golden {want.w}x{want.h}")
-    bad, total, worst = imgdiff.diff(img, want, TOL, ())
+    bad, total, worst = imgdiff.diff(img, want, TOL, mask)
     check(bad <= max(MIN_SLACK, total * MAX_DIFF),
           f"{name}: {bad} of {total} pixels differ from the golden image (largest delta {worst})")
-    return f"{name} {bad}/{total} px differ"
+    return f"{name} {bad}/{total} px differ" + (f" ({len(mask)} masked area(s))" if mask else "")
 
 
 def win_golden(d, name, wname):
@@ -416,7 +416,8 @@ def preview_golden(d, name):
     """Only the preview panel (files.c preview_rect): the list behind it depends on earlier scenarios."""
     w = window(d, "Files")
     cx, cy, cw, ch = w["x"], w["y"] + TITLE_H, w["w"], w["h"] - TITLE_H
-    return golden(d, name, (cx + 150 + 24, cy + 44 + 16, cw - 150 - 48, ch - 44 - 26 - 28))
+    # masked: the info line (size and modification date: files.c paint_preview, y 32..52)
+    return golden(d, name, (cx + 150 + 24, cy + 44 + 16, cw - 150 - 48, ch - 44 - 26 - 28), mask=[(0, 30, 442, 24)])
 
 
 def files_goto(d, place_index, path):
@@ -463,7 +464,9 @@ def s_files_preview(d):
     d.g.key("spc")
     m = d.g.wait_for(r"@@FILES_PREVIEW path=(\S+) kind=image result=(\d+) w=(\d+) h=(\d+)", timeout=20, since=since)
     check(m.group(2) == "0", f"image preview failed: {m.group(0)}")
-    r = [win_golden_masked(d, "files-preview-image", "Files")]
+    w = window(d, "Files")
+    r = [golden(d, "files-preview-image", (w["x"], w["y"] + TITLE_H, w["w"], w["h"] - TITLE_H),
+                mask=[(150 + 24, 44 + 16 + 30, 442, 24)])]  # the preview's info line (a date)
     since = d.g.mark()
     d.g.key("esc")
     d.g.wait_for(r"@@FILES_PREVIEW_OPEN 0", timeout=10, since=since)
@@ -695,6 +698,69 @@ def s_terminal_tabs(d):
             f"closed tabs, not the window; {r}")
 
 
+def settings_region(d, index):
+    """Settings > Language > Region with the keyboard: menu item `index` (0 en, 1 en-GB, 2 de)."""
+    ctrl(d, "4", "Settings")
+    cur = re.findall(r"@@SETTINGS tab=(\w+)", d.g.serial())[-1]
+    order = ["Appearance", "Display", "Keyboard", "Language", "Accessibility", "Shortcuts", "Bluetooth", "About"]
+    steps = order.index("Language") - order.index(cur)
+    for _ in range(abs(steps)):
+        s = d.g.mark()
+        d.g.key("ctrl", "pgdn" if steps > 0 else "pgup")
+        d.g.wait_for(r"@@SETTINGS tab=\w+", timeout=10, since=s)
+    time.sleep(0.4)
+    keys(d, "tab", n=3)  # the input method list -> button -> field -> Region
+    since = d.g.mark()
+    d.g.key("ret")
+    keys(d, "down", n=index)
+    d.g.key("ret")
+    m = d.g.wait_for(r"@@SETTINGS_LOCALE name=(\S+) saved=1", timeout=10, since=since)
+    close_focused(d)
+    return m.group(1)
+
+
+def s_i18n(d):
+    term(d, "echo i18n > /home/i18n.txt")
+    close_all(d)
+    check(settings_region(d, 2) == "de", "Deutsch was not chosen")
+    d.g.wait_for(r"@@LOCALE name=de", timeout=15)  # the menus follow
+    # the Calculator in German: title, decimal comma, grouping
+    since = d.g.mark()
+    launch_menu(d, "Calculator", "Calculator")
+    d.g.type_text("1234,5*1000\n")
+    m = d.g.wait_for(r'@@CALC expr="1234,5\*1000" err=0 result="([^"]*)"', timeout=20, since=since)
+    check(m.group(1) == "1.234.500", f"German result {m.group(1)}")
+    d.g.type_text("1/0\n")
+    d.g.wait_for(r'@@CALC expr="1/0" err=3 result="Division durch null"', timeout=10, since=since)
+    r = [win_golden(d, "i18n-calculator-de", "Calculator")]
+    close_all(d)
+    # the Apps menu in German
+    since = d.g.mark()
+    d.g.key("f10")
+    d.g.key("left")
+    m = d.g.wait_for(r"@@MENU open=apps x=(\d+) y=(\d+) w=(\d+) h=(\d+)", timeout=10, since=since)
+    x, y, w, h = (int(v) for v in m.groups())
+    r.append(golden(d, "i18n-apps-menu-de", (x, y, w, h), settle=0.5))
+    d.g.key("esc")
+    # a date and a number in Files' preview
+    ctrl(d, "2", "Files")
+    since = d.g.mark()
+    d.g.key("f5")
+    d.g.wait_for(r"@@FILES path=/home entries=\d+", timeout=10, since=since)
+    files_select(d, since, "i18n.txt")
+    since = d.g.mark()
+    d.g.key("spc")
+    m = d.g.wait_for(r'@@FILES_PREVIEW_INFO "Text, (\d+) Byte, (\d\d\.\d\d\.\d{4}, \d\d:\d\d)"', timeout=10, since=since)
+    d.g.key("esc")
+    close_all(d)
+    check(settings_region(d, 0) == "en", "English was not chosen again")
+    d.g.wait_for(r"@@LOCALE name=en", timeout=15)
+    close_all(d)
+    return (f"Settings > Language > Region chose Deutsch with the keyboard (~/.locale); the menu bar followed; Calculator "
+            f"titled Rechner computed 1234,5*1000 = 1.234.500 and said 'Division durch null'; Files showed "
+            f"'{m.group(1)} Byte, {m.group(2)}'; back to English; " + "; ".join(r))
+
+
 def mail_fill_account(d, imap_port, smtp_port):
     import mail_test_server as ms
     since = d.g.mark()
@@ -795,6 +861,7 @@ DESKTOP = [
     ("app-images", s_app_images),
     ("app-mail", s_app_mail),
     ("terminal-tabs", s_terminal_tabs),
+    ("i18n", s_i18n),
 ]
 
 

@@ -9,6 +9,7 @@
 #include "ime.h"
 #include "osk.h"
 #include "notify.h"
+#include "gui/i18n.h"
 #include "lib.h"
 #include <aurora.h>
 #include <errno.h>
@@ -385,7 +386,7 @@ static void layout_menubar(void)
     mb_aurora_rect = rect_make(6, 2, 26 + text_width(FONT_UI_BOLD, "Aurora") + 10, MENUBAR_H - 4);
     mb_app_rect = rect_make(mb_aurora_rect.x + mb_aurora_rect.w + 4, 2,
                             text_width(FONT_UI_BOLD, focused_app_name()) + 18, MENUBAR_H - 4);
-    mb_apps_rect = rect_make(mb_app_rect.x + mb_app_rect.w + 4, 2, text_width(FONT_UI, "Apps") + 18, MENUBAR_H - 4);
+    mb_apps_rect = rect_make(mb_app_rect.x + mb_app_rect.w + 4, 2, text_width(FONT_UI, _("Apps")) + 18, MENUBAR_H - 4);
     int32_t cw = text_width(FONT_UI, "Uptime 00:00:00") + 16;
     mb_clock_rect = rect_make(desktop_primary().w - cw - 4, 0, cw + 4, MENUBAR_H);
     int32_t pw = (pstat_valid && (pstat.have_battery || pstat.have_ac)) ? text_width(FONT_UI, "AC 100%") + 34 : 0;
@@ -447,7 +448,7 @@ static void paint_menubar(struct surface *s)
     logo_draw(s, mb_aurora_rect.x + 12, MENUBAR_H / 2);
     text_draw(s, FONT_UI_BOLD, mb_aurora_rect.x + 26, ty, "Aurora", t->menubar_text);
     text_draw(s, FONT_UI_BOLD, mb_app_rect.x + 8, ty, focused_app_name(), t->menubar_text);
-    text_draw(s, FONT_UI, mb_apps_rect.x + 9, ty, "Apps", t->menubar_text);
+    text_draw(s, FONT_UI, mb_apps_rect.x + 9, ty, _("Apps"), t->menubar_text);
     if (session_active()) {
         paint_desks(s);
         notify_paint_bell(s, mb_bell_rect);
@@ -617,7 +618,7 @@ static void paint_menu(struct surface *s)
             fg = t->accent_text;
         }
         int32_t ty = r.y + (r.h - text_height(FONT_UI)) / 2;
-        text_draw(s, FONT_UI, r.x + 10, ty, it[i].label, fg);
+        text_draw(s, FONT_UI, r.x + 10, ty, _(it[i].label), fg); /* 2.4: translated when drawn */
         if (it[i].shortcut && it[i].shortcut[0])
             text_draw(s, FONT_UI, r.x + r.w - 10 - text_width(FONT_UI, it[i].shortcut), ty, it[i].shortcut,
                       i == menu_hover && enabled ? fg : t->text_dim);
@@ -820,6 +821,8 @@ static void start_session(const struct aurora_account *a, const char *method)
     str_copy(session.home, a->home[0] ? a->home : "/home", sizeof session.home);
     setenv("HOME", session.home, 1);
     setenv("USER", session.name, 1);
+    i18n_init("display"); /* 2.4: the user's language (~/.locale) for the menus */
+    layout_menubar();
     printf("display: session of %s (uid %u) started (%s)\n", session.name, session.uid, method);
     fflush(stdout);
     TEST_EVENT("SESSION user=%s uid=%u home=%s method=%s", session.name, session.uid, session.home, method);
@@ -837,6 +840,29 @@ static void start_session(const struct aurora_account *a, const char *method)
         }
         update_notice = false;
         TEST_EVENT("UPDATE_NOTICE shown=1");
+    }
+}
+
+/* 2.4: Settings > Language writes ~/.locale; the menus follow within a second. */
+static void locale_poll(void)
+{
+    static int64_t seen_mtime = -1;
+    static off_t seen_size = -1;
+    char path[96];
+    snprintf(path, sizeof path, "%s/.locale", session.home);
+    struct stat st;
+    int64_t mt = stat(path, &st) == 0 ? (int64_t)st.st_mtime : 0;
+    off_t sz = mt ? st.st_size : 0;
+    if (mt == seen_mtime && sz == seen_size)
+        return;
+    seen_mtime = mt;
+    seen_size = sz;
+    const char *before = i18n_name();
+    i18n_init("display");
+    if (strcmp(before, i18n_name())) {
+        layout_menubar();
+        compositor_damage_all();
+        TEST_EVENT("LOCALE name=%s", i18n_name());
     }
 }
 
@@ -869,6 +895,7 @@ static void end_session(void)
     osk_session(false, false);
     setenv("HOME", "/home", 1);
     setenv("USER", "root", 1);
+    i18n_set("en");
     show_login();
 }
 
@@ -2294,6 +2321,8 @@ int main(int argc, char **argv)
             prof_mode = mode;
 #endif
             bt_changed |= btstatus_poll(now, false);
+            if (session_active())
+                locale_poll(); /* 2.4 */
         }
         if (bt_changed) { /* the item's width changes: redraw the right side */
             struct rect old = mb_bt_rect;
