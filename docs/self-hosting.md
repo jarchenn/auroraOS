@@ -89,7 +89,19 @@ from an existing `aurora-llvm` build (read only) and writes a new package
     python tools/build.py build --variant release          # the merged sysroot
     python tools/selfhost/relink_toolchain.py <aurora-llvm> <old package> <old sysroot> build/toolchain/package
 
-The cause of the crash in the old binaries was not investigated.
+Cause (final integration, D-INT-12): the 1.1 package was built against
+roadmap-1.1's sysroot, which branched from 0.9.0 and predates the 1.0
+freeze. The freeze appended `spare` words to the system-call structures
+(docs/abi/changes-1.0.md); `struct aurora_stat` grew from 88 to 120 bytes.
+The old libc's `fstat()` reserves 88 bytes on its stack, the kernel writes
+120, and the 32 extra bytes zero the saved frame pointer and return
+address: `stdio`'s first `fstat` (in `__smakebuf_r`) returns to address
+0. Any program linked against that sysroot does it (a 1.1-linked `hello`
+too), programs built since the freeze do not, and the pinned 1.0 binaries
+still pass. This is the documented freeze rule ("no binary from before
+1.0 is expected to run unchanged"), not a kernel regression; the relinked
+package (or a toolchain package built against a sysroot from 1.0 or later)
+is the fix.
 
 ## Why the bytes are the same
 

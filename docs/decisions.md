@@ -2186,6 +2186,129 @@ D-0.9-N so the two sets never collide.
   start gate and setrlimit mask merged cleanly with 2.0b's handle-call
   drawing; host-test and fuzz target lists take both sides.
 
+## D-INT-10: the final merge (SSH, 2.4, 1.2 with 1.1) onto Integration 2.0
+
+`roadmap-ssh`, `roadmap-2.4` and `roadmap-1.2` were all built on
+`integration` 7ae194a and merged in that order onto Integration 2.0
+(ab8605f). What the merged tree needed beyond the textual conflicts:
+
+* **init's services:** 2.0c made `drvsup` the third service; `sshd`
+  (SSH) is the fourth (`SSHD` index 3). init still stops sshd by pid with
+  SIGTERM (`systemctl ssh restart|disable`); sshd resets SIGHUP, SIGINT
+  and SIGTERM itself, so the descriptor-to-handle change (2.0b) does not
+  touch it. The pty's slave side is installed by `proc_fd_install` like
+  any descriptor, so `sshpty.c`'s `ioctl(AURORA_TIOCOPENSLAVE)` returns a
+  slot number that is a valid handle (`make ssh` 15/15).
+* **IPv6-only listeners (D-SSH-9)** came in unchanged (`tcp_bind`).
+* **Signal actions of supervised processes:** 2.4's rule (ignored signals
+  survive exec, so a supervisor must give its children the default
+  actions) applied to 2.0c's `drvsup`: it now spawns the drivers with
+  `POSIX_SPAWN_SETSIGDEF` for SIGINT, SIGTERM, SIGHUP and SIGPIPE (they
+  inherited init's ignored SIGINT/SIGTERM/SIGHUP before).
+* **Display protocol:** 2.0b/2.0c added no display messages, so 2.4's
+  `PROTO_MINOR 2` stacks on D-INT-7's minor 1 unchanged; C_NOTIFY 40,
+  C_A11Y_WATCH 41 and S_A11Y_EVENT 100 do not collide (client messages
+  end at C_LOGIN 22 and C_SET_OSK 60, server messages at S_LOGIN_RESULT
+  82). `proto-1.0.h` 270/270 still holds. No mixer change.
+* **VFS change notifications:** 2.4's `note_node`/`note_path` sit in the
+  shared `vfs_*` functions; 1.1's `/work` is a backend under them, so its
+  mutations notify too. 2.0b/2.0c did not touch `kernel/fs`.
+* **Kernel heaps:** 1.1's second heap for blocks of 32 KiB and more
+  (D-1.1-13) holds exactly the large transient buffers 1.0's heap trim
+  (D-1.0-25) was written for, so `kheap_trim()` now trims both heaps
+  (`trim_one`). 1.8's heap statistics already sum both.
+* **K-28 closed:** 1.1's growable region list (`UVM_MAX_VMAS` 8,192,
+  `vma_reserve`) replaces 1.0's 64 fixed slots; posixtest's mmap check
+  maps 200 separate regions (alternating protections) and unmaps them.
+* **Line endings:** 18 files of `roadmap-1.2` had been committed with CRLF
+  (`tools/build.py`, `STATUS.md`, `build.mk`, `abt.c`, `ld.c`, Portfiles
+  ...). The merge ran with `-X ignore-cr-at-eol`; the conflicted files
+  were merged as LF copies of all three sides with `git merge-file`, and
+  every file is LF again.
+* **ESP budget (D-INT-3):** with 1.2's shared libc (and its deliberately
+  buggy copy for the libc-update test), 2.4's symbol files and apps and
+  the SSH server, the *test* kernel + initramfs reached 23.0 MB; three of
+  them no longer fit the installer's 64 MiB ESP and the build stopped.
+  The test, panic and fuzz kernels now have their `.debug_*` sections
+  zlib-compressed (`SHF_COMPRESSED`) by `compress_debug()` in
+  tools/build.py right after the link (the pinned host LLVM of 1.1,
+  build/host-llvm, has no zlib, so `--compress-debug-sections` fails;
+  LLDB reads the result, line tables included): the test kernel went from
+  6.49 to 4.85 MB, a generation to about 21.4 MB. The
+  release kernel is unchanged (18.7 MB a generation; selfhost compares
+  its bytes).
+* **ssh_test pty-session:** failed once on the merged tree: the command
+  had been echoed by the pty before the shell printed its prompt, so
+  `40 100` followed `$ ` on its line. The check accepts that now, as the
+  `/dev/tty` check above it already did.
+
+## D-INT-11: the self-hosted build reaches the merged release image
+
+1.2's author's rule: everything the other branches put into the release
+image must also be built by `tools/selfhost/build.mk`, or the selfhost
+comparison fails.
+
+* **Added to build.mk:** `dropbear` and `scp` (every Dropbear object with
+  `-DDROPBEAR_SERVER`, the server's `svr-*` objects, Aurora's `sshpty.c`
+  and `aurora_port.c`), `tty`/`stty`/`ps`/`sshd`/`indexd`/`lp`/`crash`
+  (wildcard over `user/bin`, plus `lp`'s `user/print/ipp.c`), the 2.0c
+  programs `drvsup`, `nvmed`, `vnetd`, `evildrv` (`-I user/drv`), the nine
+  2.4 apps (`notify search calculator monitor music code mail crashreport
+  reader`) and the 2.4 symbol files under `/system/symbols`.
+* **Symbol files:** 2.4 made them with `llvm-nm`, which Aurora does not
+  have. `abt syms` (tools/native/abt.c) now makes them in both builds:
+  the defined `.symtab` symbols in executable sections, sorted by address
+  then name, the first name per address, `hex-address name` per line.
+* **Music:** 2.4's three tunes are synthesized in Python
+  (`sounds.music_files`); they travel to the guest as pregenerated inputs
+  (`PREGEN`), like 1.6's `mix.wav`.
+* **Licence text:** `abt license-dropbear` writes SSH's new first line
+  (dropbear, dbclient, dropbearkey, scp, dbselftest).
+* **Not in build.mk:** 1.2's test-only content (`user/dyn`, `libc-bug.so`):
+  the selfhost comparison covers the release image only.
+
+## D-INT-12: 1.1's toolchain package and the merged kernel
+
+* **Finding:** clang, ld.lld and llvm-ar from the 1.1 toolchain package
+  die with `exec unmapped at 0` on the merged kernel (1.2 author). A
+  1.1-linked `hello` (user/bin/hello.c against the package's sysroot) does
+  the same; the same object linked against today's sysroot runs, and so do
+  the pinned 1.0 binaries. At the fault the stack held two zero words
+  above the saved `rbx` of `_fstat_r` and a return address into
+  `__smakebuf_r` after `call _fstat_r`: stdio's first `fstat`. The
+  package's `_fstat` keeps `struct aurora_stat` in 88 bytes
+  (`leaq -0x58(%rbp)`), today's in 120 (`-0x78`): the 1.0 freeze appended
+  `uint64_t spare[4]` (docs/abi/changes-1.0.md). The kernel writes 120
+  bytes, and the 32 extra bytes zero the caller's saved frame pointer and
+  return address.
+* **Why it is not a kernel regression:** `roadmap-1.1` branched from 0.9.0
+  (72dcf2e), before the freeze; its sysroot header has no
+  `AURORA_ABI_MAJOR` and none of the 43 `spare` fields. Its binaries use
+  the pre-1.0 interface, for which the freeze says "no binary from before
+  1.0 is expected to run unchanged". Every binary built against a 1.0 or
+  later sysroot keeps working (conformance `pinned-1.0`).
+* **Choice:** no kernel change (the kernel cannot tell an 88-byte buffer
+  from a 120-byte one); the package is relinked against the merged sysroot
+  (`tools/selfhost/relink_toolchain.py`, D-1.2-10), or rebuilt from a
+  sysroot of 1.0 or later. docs/self-hosting.md says so. No pinned-1.1
+  fixture: it would pin pre-freeze binaries that are expected to fail.
+
+## D-INT-13: Dropbear stays in the base system, not a 1.2 port
+
+* **Choice:** Dropbear (client since 1.5, server since SSH) is still built
+  by `tools/dropbear_port.py` / build.mk into `/system/bin`, not moved into
+  `ports/`.
+* **Why:** a 1.2 port is built outside the system build into a stage
+  directory, dynamically linked against `/system/lib/libc.so`, and is not
+  part of the system image (docs/ports.md: the tests carry ports on a disk
+  and reach them through `PATH`/`LD_LIBRARY_PATH`). The SSH server is a
+  system service (`/system/bin/sshd` -> `/system/bin/dropbear`, started by
+  init before anything is installed), the password check goes to the
+  kernel (D-SSH-3), and its pty code is Aurora's own; making it a port
+  would need ports inside the system image, which 1.2 does not do. Its
+  pinned source, SHA-256 and patch file already work the way a port
+  recipe does (tools/fetch_deps.py, tools/patches/).
+
 <!-- 1.7 decisions (storage expansion, branch roadmap-1.7) -->
 
 ## D-1.7-1: removable media in the VFS
@@ -4440,7 +4563,8 @@ Decisions for release 1.1 (D-1.1-N).
   clang/ld.lld/llvm-ar relinked against the merged sysroot
   (`tools/selfhost/relink_toolchain.py`, from the merge of 1.1); the
   package built by 1.1 crashes at its first instruction on the merged
-  kernel (cause not investigated). On Aurora 10 ports were built with it,
+  kernel (cause found in the final integration, D-INT-12: the package's
+  pre-freeze libc). On Aurora 10 ports were built with it,
   every result byte-identical to the host build of the same port.
 * **Why:** the roadmap asks for ports built on the OS itself using 1.1's
   toolchain; under TCG building all 27 (sqlite alone takes 15-19 s on the

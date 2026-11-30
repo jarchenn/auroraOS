@@ -764,7 +764,7 @@ boot-state record) and `test_espboot.c` (the rollback switch, upgrading from
 a rolled-back menu). `make fuzz` includes the `feed` target
 (`tools/fuzz/harness/fuzz_feed.c`).
 
-## 26. SSH server: `make ssh` (`tools/ssh_test.py`)
+## 27. SSH server: `make ssh` (`tools/ssh_test.py`)
 
 Two boots of the test build sharing one 32 MiB data disk (/home); QEMU's
 user networking forwards a free 127.0.0.1 port to the guest's port 22. The
@@ -792,7 +792,7 @@ results in `ssh-smpN.json`. Cases (details in the script's docstring):
 | root-login-configurable | `permit_root_login yes` + `systemctl restart ssh`: root logs in |
 | hostkey-files | the data disk read on the host: `/home/.system/ssh` 0700, keys 0600, owner root |
 
-## 26. Desktop and apps (2.4): `make desktop24` (`tools/desktop24_test.py`)
+## 28. Desktop and apps (2.4): `make desktop24` (`tools/desktop24_test.py`)
 
 One desktop guest (test build, 512 MiB, a fresh 32 MiB data disk so /home
 is PFS and snapshots work, user networking for the mail and print servers)
@@ -829,7 +829,7 @@ test` gains `apps24` (calculator evaluator incl. 20,000 random inputs,
 highlighter incl. random bytes, locale formatting and catalog parsing,
 mail helpers, IPP messages incl. every truncation of a response).
 
-## 26. Dynamic linking (1.2): `make dynlink` (`tools/dynlink_test.py`)
+## 29. Dynamic linking (1.2): `make dynlink` (`tools/dynlink_test.py`)
 
 The test image with an `autorun` script; dynamically linked programs from
 `user/dyn` (docs/dynamic-linking.md). `-smp` from `AURORA_TEST_SMP`.
@@ -846,7 +846,7 @@ The test image with an `autorun` script; dynamically linked programs from
 
 Results: `build/test-results/dynlink[-smpN].json`.
 
-## 27. Ports (1.2): `make ports` (host) and `make ports-guest` (`tools/ports_test.py`)
+## 30. Ports (1.2): `make ports` (host) and `make ports-guest` (`tools/ports_test.py`)
 
 `tools/ports.py test`: every port from an empty work tree (download if
 needed, SHA-256 verified by `port verify`, extract, patch, build), then

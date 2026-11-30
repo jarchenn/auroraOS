@@ -87,9 +87,11 @@ title into each release's notes. Evidence for each item is in `STATUS.md`.
   are not implemented.
 
 ### Found by measurement
-- **At most 64 memory mappings per process** (`UVM_MAX_VMAS`). Past that,
-  `mmap` and an `mprotect`/`munmap` that would split a mapping fail with
-  `ENOMEM`. Found by the syscall fuzzer (1.0 triage T-17).
+- **At most 8,192 memory mappings per process** (`UVM_MAX_VMAS`). Past
+  that, `mmap` and an `mprotect`/`munmap` that would split a mapping fail
+  with `ENOMEM`. Was 64 in 1.0 (K-28, found by the syscall fuzzer, 1.0
+  triage T-17); 1.1's region list grows on demand, and since the final
+  integration (D-INT-10) posixtest maps 200 separate regions.
 - The guest's `CLOCK_MONOTONIC` counts PIT interrupts and runs slow when
   interrupts are lost: under QEMU TCG it advanced at 0.27x the host clock.
   Timeouts and sleeps stretch accordingly; 1.0 keeps this clock (D-1.0-30).

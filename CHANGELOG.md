@@ -25,8 +25,21 @@ results come from QEMU, none from real hardware.
   dates; a crash reporter (`/dev/crashlog`, symbolized backtraces); a
   screen reader (text output, no speech synthesizer). Apps now start with
   default signal actions (SIGTERM could not end an app before).
+- SSH server: Dropbear 2026.94 as `/system/bin/dropbear` under the `sshd`
+  service (off by default; `systemctl enable|disable|restart ssh`),
+  password logins checked by the kernel, Ed25519/ECDSA host keys, `scp`,
+  `tty`, `stty`, `ps` (docs/ssh.md).
+- 1.1 self-hosting: Aurora builds its own kernel and release image
+  byte-identical to the host build (`make selfhost`), `/work` file system,
+  GNU make, tar, a git client, the `abt` build tool (docs/self-hosting.md).
+- 1.2 shared libraries and ports: a dynamic linker (`/system/lib/ld.so`),
+  a shared libc (`/system/lib/libc.so`) with lazy binding and ASLR, and a
+  ports tree of 27 packages (`tools/ports.py`, `port`; docs/ports.md).
 
 ### Fixed
+- A process can hold 8,192 memory mappings (was 64, 1.0 known issue K-28).
+- drvsup starts the user-space drivers with default signal actions.
+- Both kernel heaps give their free top back (the 1.0 trim covered one).
 - The syscall fuzzer no longer kills itself (all setup before any fuzz
   call, `setrlimit` masked), and its harness fails the run when the fuzzer
   exits or prints no progress for 180 s (1.0 triage T-17).

@@ -70,7 +70,7 @@ definition: nothing in 1.0 is claimed for real hardware.
 | K-24 | Without a data disk `/home` is in RAM and resets on restart | 0.3 |
 | K-25 | Two keyboard layouts; no 2x scaling; apps single-instance; dialogs are sheets | 0.7 |
 | K-26 | Not covered by tests: bitmap-font fallback, Alt+Tab, scroll view, key-repeat timing, USB keyboard LEDs, NVMe namespaces other than 1, AHCI ATAPI, interrupts to CPUs other than the boot CPU, the right mouse button | KNOWN-ISSUES |
-| K-28 | A process can hold at most 64 mappings (`UVM_MAX_VMAS`); further `mmap` (and splitting `mprotect`/`munmap`) fail with ENOMEM | 1.0 T-17 |
+| K-28 | A process can hold at most 64 mappings (`UVM_MAX_VMAS`); further `mmap` (and splitting `mprotect`/`munmap`) fail with ENOMEM. **Closed** in the final integration: 1.1's growable region list (8,192), checked by posixtest (200 mappings; D-INT-10) | 1.0 T-17 |
 | K-27 | The upgrade from a 0.8 layout is host-tested only (no QEMU run with a 0.8-built disk) | 1.0e |
 
 ## Post-1.0
