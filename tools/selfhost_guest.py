@@ -250,6 +250,8 @@ def compiler_mode(args, st):
                 continue
             data = tf.extractfile(m).read()
             ref = host / ("include/llvm/IR/IntrinsicEnums.inc" if name.startswith("aurora-out/") else name)
+            if os.name == "nt":  # some build-tree paths are longer than MAX_PATH
+                ref = Path("\\\\?\\" + str(ref.resolve()).replace("/", "\\"))
             a = hashlib.sha256(ref.read_bytes()).hexdigest() if ref.exists() else None
             b = hashlib.sha256(data).hexdigest()
             rows.append({"file": name, "host": a, "aurora": b, "identical": a == b})

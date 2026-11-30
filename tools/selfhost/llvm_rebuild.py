@@ -235,7 +235,11 @@ def main():
         if rsp is not None:
             body.append(f"\t$(file >{rsp_name},{rsp})")
         if "STATIC_LIBRARY_LINKER" in e["rule"]:
-            cmds = [f"rm -f {out}"] + cmds  # `ar qc` appends to an existing archive
+            # llvm-ar writes `<archive>.temp-archive-XXXXXXX.a` next to the archive; with a
+            # long library name that exceeds Aurora's 63-character file names, so the
+            # archive is made under a short name and renamed (same bytes)
+            tmp = f"aurora-rsp/{n}.a"
+            cmds = [f"rm -f {out} {tmp}"] + [c.replace(f" {out}", f" {tmp}") for c in cmds] + [f"mv {tmp} {out}"]
         if "EXECUTABLE_LINKER" in e["rule"]:
             # single-threaded lld, as in build.mk; the output is the same
             cmds = [c + " -Wl,--threads=1" if c.startswith(("$(CC)", G_TC)) else c for c in cmds]

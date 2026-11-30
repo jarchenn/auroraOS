@@ -763,18 +763,22 @@ Decisions for release 1.1 (D-1.1-N).
 * **Why:** the required operations fit a small client, and compatibility is
   testable: the host's real git fscks what Aurora writes (tools/vcs_test.py).
 
-## D-1.1-9: the compiler self-rebuild is a reduced, measured target
+## D-1.1-9: the compiler self-rebuild runs the host's build commands on Aurora
 
 * **Choice:** `tools/selfhost/llvm_rebuild.py` turns the host's Ninja build
-  into a makefile with the same commands; on Aurora the cross-built clang
-  compiles and links llvm-tblgen completely and a sample of clang's
-  translation units, compared with the host's objects; the rebuilt
-  llvm-tblgen regenerates IntrinsicEnums.inc. The full clang self-rebuild
-  procedure is the same makefile for `bin/clang`; its time is extrapolated
-  from the measured per-object time.
-* **Why:** under TCG the full rebuild of clang (thousands of C++ objects at
-  -O3) far exceeds the 12-hour budget; a complete program plus an even
-  sample across clang's libraries is an honest, byte-checked subset.
+  of the Aurora toolchain into a makefile with the same compile, archive
+  and link commands; on Aurora the cross-built clang builds llvm-tblgen
+  and all of `bin/clang` (`--sample 0`), and the result is compared with
+  the clang that built it. TableGen and CMake-configured headers are
+  shipped from the host; the rebuilt llvm-tblgen regenerates
+  IntrinsicEnums.inc as a check. Archives are made under a short name and
+  renamed (llvm-ar's temporary name would exceed 63 characters).
+  `--resume` continues a stopped run from its exported disk. `--sample N`
+  keeps the one-hour reduced check.
+* **Why:** CMake does not run on Aurora and porting it is outside 1.1; the
+  commands, not the generator, decide the bytes. Measured under TCG
+  (`-smp 4`): 6 h 40 min for all of clang, inside the 12-hour budget, so
+  the full rebuild was run instead of a reduced target.
 
 ## D-1.1-10: POSIX pieces in libaurora for the ports
 

@@ -95,9 +95,11 @@ also used by build.py), `/work` (page-backed RAM file system), GNU make,
 tar, a git client (`make vcs`), and the toolchain from
 `python tools/toolchain.py all` (host LLVM 23.1.5 from the pinned source
 into `build/host-llvm`, which `aurora_env` now prefers; clang/ld.lld/llvm-ar
-for Aurora into `build/toolchain/package`). The compiler self-rebuild is a
-reduced target (`make selfhost-compiler`, STATUS.md). Docs:
-`docs/self-hosting.md`, D-1.1-1..11. The toolchain build needs CMake/Ninja
+for Aurora into `build/toolchain/package`). `make selfhost-clang` rebuilds
+all of clang on Aurora (6 h 40 min under TCG); the result was
+byte-identical to the clang that built it (`make selfhost-compiler`: a
+one-hour sample). `free [-w N]` shows memory and kernel heap. Docs:
+`docs/self-hosting.md`, D-1.1-1..13. The toolchain build needs CMake/Ninja
 (pinned downloads on Windows, system packages elsewhere) and ~6 GB of disk;
 `make clean` keeps `build/host-llvm` and `build/toolchain`.
 
