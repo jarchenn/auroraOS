@@ -4,7 +4,13 @@
  * VT100-subset interpreter (CR, BS, TAB, CSI K/J/H/C/D/G/m) into the
  * scrollback, and while one runs in the foreground every key goes to the
  * pty, whose line discipline echoes and edits (Ctrl-C there is SIGINT for
- * the foreground process group). Text is UTF-8, one cell per code point. */
+ * the foreground process group). Text is UTF-8, one cell per code point.
+ *
+ * 2.4: tabs. Ctrl+T opens one (in the current folder), Ctrl+PgUp/PgDn
+ * switch, Ctrl+W or `exit` closes the current tab (the window with the
+ * last one). Each tab is a whole session (scrollback, history, folder,
+ * its own pty and programs); every function works on the current one
+ * through T, and the pty and child-exit callbacks switch to their tab. */
 #include "desktop/desktop.h"
 #include "gui/tk.h"
 #include "apps/cmdline.h"
@@ -41,7 +47,7 @@ struct term_line {
     uint8_t color;
 };
 
-static struct {
+struct tsession {
     uint32_t win_id;
     struct term_line lines[TERM_LINES];
     int head, count;
@@ -66,7 +72,16 @@ static struct {
     char pending[CMD_LINE_MAX * 2];
     size_t pend_n, pend_off;
     struct { int pid; char name[32]; } kids[MAX_CHILDREN];
-} T;
+};
+
+#define TABS 8
+#define TAB_H 26
+static struct tsession tabs[TABS];
+static int ntabs = 1, cur_tab;
+static struct tsession *tp = &tabs[0];
+#define T (*tp) /* the session being worked on (the current tab, or the one a callback is for) */
+
+static int32_t top_off(void) { return ntabs > 1 ? TAB_H : 0; }
 
 static int32_t cell_w(void) { return text_cell_width(FONT_MONO); }
 static int32_t line_h(void) { return text_height(FONT_MONO); }
@@ -81,7 +96,7 @@ static int cols(void)
 static int visible_rows(void)
 {
     struct window *w = wm_get(T.win_id);
-    return w ? MAX((w->content.h - 12) / line_h(), 1) : 24;
+    return w ? MAX((w->content.h - 12 - top_off()) / line_h(), 1) : 24;
 }
 
 static size_t cp_count(const char *s, size_t n)
@@ -643,9 +658,11 @@ static void drain_pty(void)
 
 static void pty_readable(void *ctx, int revents)
 {
-    (void)ctx;
     (void)revents;
+    struct tsession *save = tp;
+    tp = ctx; /* the tab whose pty it is */
     drain_pty();
+    tp = save;
 }
 
 static void set_winsize(void)
@@ -671,7 +688,7 @@ static bool ensure_pty(void)
     }
     fcntl(T.pts, F_SETFD, FD_CLOEXEC); /* children get it through the fd map */
     set_winsize();
-    ui_watch_fd(T.ptm, POLLIN, pty_readable, NULL);
+    ui_watch_fd(T.ptm, POLLIN, pty_readable, tp);
     return true;
 }
 
@@ -751,8 +768,15 @@ static void reap(void)
 {
     int st;
     pid_t pid;
-    while ((pid = waitpid(-1, &st, WNOHANG)) > 0)
+    while ((pid = waitpid(-1, &st, WNOHANG)) > 0) {
+        struct tsession *save = tp;
+        for (int t = 0; t < ntabs; t++) /* the tab that started it */
+            for (int i = 0; i < MAX_CHILDREN; i++)
+                if (tabs[t].kids[i].pid == (int)pid)
+                    tp = &tabs[t];
         proc_exited((int)pid, st);
+        tp = save;
+    }
 }
 
 static bool find_program(const char *name, char *path)
@@ -940,6 +964,8 @@ static void pfscheck(void)
 }
 #endif
 
+static bool close_tab(struct window *w);
+
 static void execute(const char *line)
 {
     if (needs_shell(line)) {
@@ -982,6 +1008,11 @@ static void execute(const char *line)
     else if (!strcmp(c, "write")) cmd_write(cl.argc, cl.argv);
     else if (!strcmp(c, "cd")) cmd_cd(cl.argc, cl.argv);
     else if (!strcmp(c, "pwd")) out_color(C_TEXT, T.cwd);
+    else if (!strcmp(c, "exit")) { /* 2.4: closes the tab (the window with the last one) */
+        struct window *w = wm_get(T.win_id);
+        if (w && !close_tab(w))
+            wm_request_close(w);
+    }
     else if (!strcmp(c, "open")) cmd_open(cl.argc, cl.argv);
     else if (!strcmp(c, "theme")) cmd_theme(cl.argc, cl.argv);
     else if (!strcmp(c, "display")) {
@@ -1170,7 +1201,24 @@ static void render(struct window *w, struct surface *s)
     const struct theme *t = g_theme;
     int32_t cw = cell_w(), lh = line_h();
     draw_fill(s, rect_make(0, 0, s->w, s->h), t->term_bg);
-    int rows = MAX((s->h - 12) / lh, 1);
+    int32_t top = top_off();
+    if (top) { /* 2.4: the tab strip */
+        draw_fill(s, rect_make(0, 0, s->w, TAB_H), t->title_inactive);
+        int32_t tw = MIN(160, s->w / ntabs);
+        for (int i = 0; i < ntabs; i++) {
+            struct rect r = rect_make(i * tw, 0, tw, TAB_H);
+            if (i == cur_tab)
+                draw_fill(s, r, t->term_bg);
+            draw_vline(s, r.x + r.w - 1, 4, TAB_H - 8, t->separator);
+            char label[48];
+            const char *base = strrchr(tabs[i].cwd, '/');
+            snprintf(label, sizeof label, "%d  %s%s", i + 1, base && base[1] ? base + 1 : tabs[i].cwd,
+                     tabs[i].fg_pid > 0 ? " *" : "");
+            text_draw_fit(s, FONT_UI, r.x + 10, (TAB_H - text_height(FONT_UI)) / 2, label, tw - 20,
+                          i == cur_tab ? t->term_text : t->text_dim);
+        }
+    }
+    int rows = MAX((s->h - 12 - top) / lh, 1);
     size_t c = (size_t)cols();
     /* Bottom: the prompt and input (or the foreground program's line). */
     uint32_t full[TERM_COLS * 4 + VFS_PATH_MAX + 16];
@@ -1206,7 +1254,7 @@ static void render(struct window *w, struct surface *s)
     int first = last - out_rows;
     if (first < 0)
         first = 0;
-    int32_t y = PAD_Y;
+    int32_t y = PAD_Y + top;
     for (int i = first; i < last; i++) {
         const struct term_line *ln = &T.lines[(T.head + i) % TERM_LINES];
         text_draw(s, FONT_MONO, PAD_X, y, ln->text, color_of(ln->color));
@@ -1214,7 +1262,7 @@ static void render(struct window *w, struct surface *s)
     }
     if (T.scroll > 0) {
         const char *m = "-- scrolled back --";
-        text_draw(s, FONT_MONO, s->w - PAD_X - text_width(FONT_MONO, m), PAD_Y, m, t->text_dim);
+        text_draw(s, FONT_MONO, s->w - PAD_X - text_width(FONT_MONO, m), PAD_Y + top, m, t->text_dim);
         return;
     }
     for (int r = 0; r < prompt_rows; r++) {
@@ -1375,9 +1423,76 @@ static void submit(void)
     execute(line);
 }
 
+static void switch_tab(struct window *w, int i)
+{
+    if (i < 0 || i >= ntabs)
+        return;
+    cur_tab = i;
+    tp = &tabs[i];
+    set_winsize();
+    TEST_EVENT("TERM_TAB n=%d cur=%d cwd=%s", ntabs, cur_tab + 1, T.cwd);
+    wm_invalidate(w);
+}
+
+static void new_tab(struct window *w)
+{
+    if (ntabs >= TABS)
+        return;
+    struct tsession *nt = &tabs[ntabs];
+    memset(nt, 0, sizeof *nt);
+    nt->win_id = T.win_id;
+    nt->ptm = nt->pts = -1;
+    nt->hist_pos = -1;
+    str_copy(nt->cwd, T.cwd, sizeof nt->cwd);
+    bool resize = ntabs == 1; /* the strip appears: fewer rows for every tab */
+    ntabs++;
+    switch_tab(w, ntabs - 1);
+    outf(C_ACCENT, "Aurora Terminal %s (tab %d)", AURORA_VERSION, ntabs);
+    if (resize)
+        for (int i = 0; i < ntabs; i++) {
+            struct tsession *save = tp;
+            tp = &tabs[i];
+            set_winsize();
+            tp = save;
+        }
+}
+
+/* Closes the current tab; false if it was the last one (the window closes). */
+static bool close_tab(struct window *w)
+{
+    if (ntabs <= 1)
+        return false;
+    if (T.ptm >= 0) {
+        ui_unwatch_fd(T.ptm);
+        close(T.ptm); /* hang-up: SIGHUP to its programs */
+        close(T.pts);
+    }
+    int gone = cur_tab;
+    for (int i = gone; i < ntabs - 1; i++) {
+        tabs[i] = tabs[i + 1];
+        if (tabs[i].ptm >= 0) { /* the callback context moved with it */
+            ui_unwatch_fd(tabs[i].ptm);
+            ui_watch_fd(tabs[i].ptm, POLLIN, pty_readable, &tabs[i]);
+        }
+    }
+    ntabs--;
+    switch_tab(w, MIN(gone, ntabs - 1));
+    if (ntabs == 1)
+        set_winsize();
+    return true;
+}
+
 static void key(struct window *w, const struct key_event *e)
 {
     T.caret = true;
+    if ((e->mods & MOD_CTRL) && e->key == KEY_CHAR && (e->ascii | 0x20) == 't') {
+        new_tab(w);
+        return;
+    }
+    if ((e->mods & MOD_CTRL) && (e->key == KEY_PGUP || e->key == KEY_PGDN)) {
+        switch_tab(w, (cur_tab + (e->key == KEY_PGDN ? 1 : ntabs - 1)) % ntabs);
+        return;
+    }
     if (fg_key(w, e))
         return;
     if ((e->mods & MOD_CTRL) && e->key == KEY_CHAR) {
@@ -1474,6 +1589,12 @@ static void idle(void)
         replay_pending(w);
 }
 
+/* 2.4: Ctrl+W closes the current tab while there are others. */
+static bool close_request(struct window *w)
+{
+    return !close_tab(w);
+}
+
 static void tick(struct window *w, uint64_t now)
 {
     bool on = (now / 500) % 2 == 0 && w->focused;
@@ -1486,14 +1607,20 @@ static void tick(struct window *w, uint64_t now)
 static void destroyed(struct window *w)
 {
     (void)w;
-    T.win_id = 0;
-    if (T.ptm >= 0) {
-        ui_unwatch_fd(T.ptm);
-        close(T.ptm); /* hang-up: SIGHUP to the programs on it */
-        close(T.pts);
-        T.ptm = T.pts = -1;
+    for (int i = 0; i < ntabs; i++) {
+        tp = &tabs[i];
+        T.win_id = 0;
+        if (T.ptm >= 0) {
+            ui_unwatch_fd(T.ptm);
+            close(T.ptm); /* hang-up: SIGHUP to the programs on it */
+            close(T.pts);
+            T.ptm = T.pts = -1;
+        }
+        T.fg_pid = 0;
     }
-    T.fg_pid = 0;
+    ntabs = 1;
+    cur_tab = 0;
+    tp = &tabs[0];
 }
 
 static void resized(struct window *w)
@@ -1514,7 +1641,7 @@ static int a11y(struct window *w, struct a11y_node *out, int max)
 
 static const struct window_ops ops = {
     .render = render, .key = key, .text = text, .mouse = mouse, .tick = tick, .destroyed = destroyed,
-    .resized = resized, .a11y = a11y,
+    .resized = resized, .a11y = a11y, .close_request = close_request,
 };
 
 static void on_sigchld(int s) { (void)s; } /* interrupts poll(); idle() reaps */
@@ -1545,7 +1672,8 @@ static struct window *terminal_open(const char *arg)
 
 int main(int argc, char **argv)
 {
-    T.ptm = T.pts = -1;
+    for (int i = 0; i < TABS; i++)
+        tabs[i].ptm = tabs[i].pts = -1;
     struct sigaction sa;
     memset(&sa, 0, sizeof sa);
     sa.sa_handler = on_sigchld;

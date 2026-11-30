@@ -774,3 +774,40 @@ results in `ssh-smpN.json`. Cases (details in the script's docstring):
 | hostkey-stable-reboot | boot 2: the server starts from the kept setting, no key generated, both fingerprints equal; OpenSSH with `StrictHostKeyChecking=yes` logs in |
 | root-login-configurable | `permit_root_login yes` + `systemctl restart ssh`: root logs in |
 | hostkey-files | the data disk read on the host: `/home/.system/ssh` 0700, keys 0600, owner root |
+
+## 26. Desktop and apps (2.4): `make desktop24` (`tools/desktop24_test.py`)
+
+One desktop guest (test build, 512 MiB, a fresh 32 MiB data disk so /home
+is PFS and snapshots work, user networking for the mail and print servers)
+runs 17 scenarios in order; every check is a guest marker or a byte
+comparison, goldens are compared like `make desktop` (tolerance 8, at most
+0.1 % or 64 pixels; `--update-goldens` rewrites them, inspect before
+committing). Each app scenario opens the app from the Apps menu with F10
+and arrows and drives it with keys only.
+
+| Scenario | What it checks |
+|---|---|
+| wm-desktops | Ctrl+Alt+2 shows an empty desktop (pixel at the Terminal's title bar), Notes opens there, Alt+Tab stays, Ctrl+Alt+Shift+3 moves a window, Ctrl+3 switches to Notes' desktop, the menu-bar square switches |
+| wm-snap-tile | snapped geometry equals the work area's halves, Ctrl+Alt+Down restores the exact frame, a title drag to x=0 previews and snaps, Ctrl+Alt+T tiles 3 windows inside the work area without overlap |
+| notifications | `notify` banner and centre goldens; Down, Delete, Shift+Delete, Escape; the bell |
+| search-index | `indexd stats`; `indexd probe` x3: creation-to-found under 2000 ms of guest time (CLOCK_MONOTONIC_RAW); rename and remove followed; the Search window (golden) opens a hit in Notes |
+| files-preview | Space previews an image and a text file (goldens of the panel, the date line masked) |
+| files-snapshots | `snapshot create`, file changed, Locations > Snapshots, Enter mounts, the preview shows the old 16 bytes |
+| app-calculator | 12*(3+4)-5/2 = 81.5 (golden), Ctrl+C, buttons by arrows+Space, continuing from a result, 1/0 refused |
+| app-monitor | sort keys, selecting the calculator process, Delete ends it (its window closes), pause; golden of the column header |
+| app-music | golden; Enter plays (the `play` child reports the file), Space pause/resume, N, a track plays to its end and the next starts, X |
+| app-code | a C program typed with Tab and auto-indent, saved with Ctrl+S: length and CRC of the expected text; golden with colours |
+| app-images | Ctrl+O dialog and Escape, open from the Terminal, 1, Right; golden |
+| app-mail | untrusted server refused before any credential; account form by keyboard; 2 messages listed; message body byte-identical; reply and a new message sent; the server's copy of the body byte-identical (dot-stuffing); goldens of inbox and message |
+| terminal-tabs | Ctrl+T in the current folder, Ctrl+PgUp/PgDn, a program finishing in a background tab, `exit` and Ctrl+W close tabs |
+| i18n | Region = Deutsch by keyboard; the menu bar follows; Calculator "Rechner" 1.234.500 and "Division durch null" (golden), the Apps menu in German (golden), Files' preview date `dd.mm.yyyy, hh:mm`; back to English |
+| print-ipp | three Print-Job requests (a text file, a 288 KB WAV, Ctrl+P in Notes) arrive byte-identical at `tools/ipp_test_server.py`; an unreachable printer is reported |
+| crash-report | `crash deep`: report with crash_level3 <- crash_level2 <- crash_level1 <- main, a notification, `cat` of the report; a GUI app killed with SIGABRT is symbolized |
+| screen-reader | Ctrl+Alt+S; 12 utterances in order (windows, buttons, menu items, a list row, a notification, desktops), the same order in ~/.speech.log; off again |
+
+Host servers: `tools/mail_test_server.py` (IMAPS + SMTPS, certificate for
+`mail.aurora.test` from the update test CA, never a real server) and
+`tools/ipp_test_server.py` (an independent IPP parser). Host side: `make
+test` gains `apps24` (calculator evaluator incl. 20,000 random inputs,
+highlighter incl. random bytes, locale formatting and catalog parsing,
+mail helpers, IPP messages incl. every truncation of a response).

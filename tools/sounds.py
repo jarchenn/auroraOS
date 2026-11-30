@@ -39,6 +39,30 @@ def test_wav():
     return wav_bytes(test_samples())
 
 
+# 2.4: three short generated tunes for the Music app (/system/share/music),
+# original note sequences (frequencies in Hz, 0 = rest), 0.25 s per note.
+TUNES = {
+    "Morning Bells": [523, 659, 784, 1047, 784, 659],
+    "Quiet Steps": [392, 0, 440, 0, 494, 523],
+    "Small Waltz": [349, 440, 523, 440, 349, 262],
+}
+
+
+def tune_wav(notes, note_s=0.25):
+    frames = []
+    per = int(RATE * note_s)
+    for f in notes:
+        for i in range(per):
+            env = min(1.0, i / 480, (per - 1 - i) / 2400)
+            v = int(8000 * env * math.sin(2 * math.pi * f * i / RATE)) if f else 0
+            frames.append((v, v))
+    return wav_bytes(frames)
+
+
+def music_files():
+    return {f"system/share/music/{name.replace(' ', '-')}.wav": tune_wav(n) for name, n in TUNES.items()}
+
+
 def read_wav(path):
     """Returns (rate, channels, bits, frames as list of tuples) of a PCM WAV."""
     data = open(path, "rb").read()

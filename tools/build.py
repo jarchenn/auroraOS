@@ -389,6 +389,7 @@ USER_SHARED = {
     "pfctl": ["kernel/net/pf.c", "kernel/net/proto.c", "kernel/net/proto6.c", "kernel/lib/format.c",
               "kernel/lib/string.c"],
     "bt": ["user/bt/btclient.c", "user/bt/bondstore.c", "user/bt/bond.c"],  # 2.1f
+    "lp": ["user/print/ipp.c"],  # 2.4: IPP printing
     # 2.3: the updater: feed verifier + the 1.0e upgrade path
     "update": ["user/update/feed.c", "user/update/ed25519.c", "kernel/fs/fat32.c", "kernel/fs/espboot.c",
                "kernel/lib/format.c", "kernel/lib/string.c"],
@@ -428,7 +429,8 @@ DRV_PROGRAMS = {"drvsup": ["user/drv/drvsup.c", "user/drv/policy.c", "user/drv/d
 GUI_SHARED = ["kernel/graphics/rect.c", "kernel/graphics/surface.c", "kernel/graphics/font_check.c",
               "kernel/lib/format.c", "kernel/fs/path.c",
               "kernel/lib/string.c"]
-GUI_APPS = ["terminal", "notes", "files", "settings", "welcome", "greeter", "viewer", "a11y", "login"]  # greeter: 1.0f developer-guide example; 1.6: viewer, a11y; 1.3: login
+GUI_APPS = ["terminal", "notes", "files", "settings", "welcome", "greeter", "viewer", "a11y", "login",  # greeter: 1.0f developer-guide example; 1.6: viewer, a11y; 1.3: login
+            "notify", "search", "calculator", "monitor", "music", "code", "mail", "crashreport", "reader"]  # 2.4
 
 
 def build_gui(variant: str, cc, base_flags, udir: Path, force: bool) -> dict:
@@ -524,12 +526,40 @@ def pinned_binaries() -> dict:
     return out
 
 
+def symbol_files(variant: str, programs: dict) -> dict:
+    """2.4: /system/symbols/<program>.sym for the crash reporter
+    (user/gui/apps/crashreport): the code symbols of each program, sorted by
+    address, one "hex-offset name" line each (the programs are static PIEs
+    linked at 0, so an address minus the load bias is the offset). Made
+    from the unstripped ELF files with llvm-nm, cached in build/."""
+    nm = env.llvm_tool("llvm-nm")
+    sdir = BUILD / variant / "symbols"
+    sdir.mkdir(parents=True, exist_ok=True)
+    out = {}
+    for name, path in programs.items():
+        dst = sdir / (name + ".sym")
+        if not dst.exists() or dst.stat().st_mtime < path.stat().st_mtime:
+            r = subprocess.run([nm, "-n", "--defined-only", str(path)], capture_output=True, text=True, check=True)
+            lines, seen = [], set()
+            for ln in r.stdout.splitlines():
+                parts = ln.split()
+                if len(parts) == 3 and parts[1] in "tTwW" and parts[0] not in seen:
+                    seen.add(parts[0])
+                    lines.append(f"{int(parts[0], 16):x} {parts[2]}")
+            dst.write_text("\n".join(lines) + "\n", newline="\n")
+        out[f"system/symbols/{name}.sym"] = dst.read_bytes()
+    return out
+
+
 def build_initramfs(variant: str, programs: dict) -> Path:
     out = BUILD / variant / "initramfs.img"
+    symbols = symbol_files(variant, programs)  # 2.4: before stripping
     programs = stripped(variant, programs)
     extra = {f"system/bin/{name}": path.read_bytes() for name, path in programs.items()}
+    extra.update(symbols)
     extra.update(userland.port_data(with_tests=(variant == "test")))
     extra["system/share/sounds/test.wav"] = sounds.test_wav()  # 0.8h
+    extra.update(sounds.music_files())  # 2.4: the Music app's sample tunes
     extra.update(update_files(variant))  # 2.3
     extra.update(media16.initramfs_files(variant))  # 1.6: CJK font, licences, sample media
     if variant == "test":  # 2.2: a 4-second sound for the Bluetooth audio suite (media keys, link drops)
@@ -639,6 +669,10 @@ def host_test_extra(stem):
     kernel-API stubs of the AML fuzzer."""
     if stem == "test_update":  # 2.3: the feed verifier lives with the updater
         return ["-I" + str(ROOT / "user/update"), str(ROOT / "user/update/feed.c"), str(ROOT / "user/update/ed25519.c")]
+    if stem == "test_apps24":  # 2.4: the portable parts of the new apps
+        return [str(ROOT / s) for s in ("user/gui/apps/calculator/calc_eval.c", "user/gui/apps/code/syntax.c",
+                                        "user/gui/apps/mail/mailproto.c", "user/gui/common/i18n.c",
+                                        "user/print/ipp.c")]
     if stem != "test_acpi_power":
         return []
     u = fetch_deps.source_dir("uacpi")

@@ -38,6 +38,20 @@ title into each release's notes. Evidence for each item is in `STATUS.md`.
 - A download cut by a power loss starts that file again (only a broken
   connection resumes); `update check` must be run again after a restart.
 
+### Desktop and apps (2.4)
+- The screen reader has no voice: it writes what it would say to
+  `~/.speech.log` (D-2.4-11).
+- Mail: implicit TLS only (no STARTTLS), INBOX only, plain-text bodies (no
+  MIME decoding of attachments or encoded headers), the password is in
+  `~/.mailrc` (mode 0600); the window waits while the server answers.
+- Printing sends files unchanged (the printer renders them); no ipps://,
+  no printer discovery, no job status.
+- Search matches file names only; Code and Notes hold at most 16 KiB.
+- Only the new apps, the menu bar, the notification centre and Files are
+  translated (German); dates are UTC.
+- Browsing a snapshot needs root to mount it (as in 1.7).
+- Music plays 16-bit 48 kHz WAV only; pause is the mixer's (all sounds).
+
 ### Found by the 1.0g baseline
 - The guest's `CLOCK_MONOTONIC` counts PIT interrupts and runs slow when
   interrupts are lost: under QEMU TCG it advanced at 0.27x the host clock

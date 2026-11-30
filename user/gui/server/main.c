@@ -8,6 +8,8 @@
 #include "perf.h"
 #include "ime.h"
 #include "osk.h"
+#include "notify.h"
+#include "gui/i18n.h"
 #include "lib.h"
 #include <aurora.h>
 #include <errno.h>
@@ -58,12 +60,15 @@ static char *clip_data;
 static uint32_t clip_len;
 
 /* Menus */
-enum { MENU_NONE = 0, MENU_AURORA, MENU_APP };
+enum { MENU_NONE = 0, MENU_AURORA, MENU_APP, MENU_APPS /* 2.4 */ };
 static int menu_open;
 static int menu_hover = -1;
 static struct rect menu_rect;
 static struct rect mb_aurora_rect, mb_app_rect, mb_clock_rect, mb_power_rect, mb_bt_rect;
 static struct rect mb_osk_rect; /* OSK: the on-screen keyboard button */
+static struct rect mb_apps_rect, mb_bell_rect, mb_desk_rect; /* 2.4: Apps menu, notifications, desktops */
+static int drag_snap;            /* 2.4: SNAP_* (3 = maximize) a title drag would end in */
+static struct rect snap_ghost;
 /* 1.4: power status shown in the menu bar (only on machines with a battery
  * or an AC adapter), refreshed on /dev/power events. */
 static int power_fd = -1;
@@ -76,7 +81,9 @@ struct menu_item {
     int action;
 };
 enum { ACT_NONE = 0, ACT_ABOUT, ACT_SETTINGS, ACT_THEME, ACT_REBOOT, ACT_MINIMIZE, ACT_CLOSE, ACT_CYCLE, ACT_WELCOME,
-       ACT_POWEROFF, ACT_SLEEP, ACT_LOGOUT, ACT_OSK };
+       ACT_POWEROFF, ACT_SLEEP, ACT_LOGOUT, ACT_OSK,
+       /* 2.4 */
+       ACT_SNAP_LEFT, ACT_SNAP_RIGHT, ACT_TILE, ACT_NEXT_DESK, ACT_MOVE_NEXT_DESK, ACT_NOTIFY, ACT_APP0 = 100 };
 
 static struct menu_item aurora_items[] = {
     { "About Aurora", "", ACT_ABOUT },
@@ -97,7 +104,25 @@ static struct menu_item app_items[] = {
     { "Close Window", "Ctrl+W", ACT_CLOSE },
     { NULL, NULL, ACT_NONE },
     { "Next Window", "Alt+Tab", ACT_CYCLE },
+    /* 2.4 */
+    { NULL, NULL, ACT_NONE },
+    { "Snap Left", "Ctrl+Alt+Left", ACT_SNAP_LEFT },
+    { "Snap Right", "Ctrl+Alt+Right", ACT_SNAP_RIGHT },
+    { "Tile Windows", "Ctrl+Alt+T", ACT_TILE },
+    { "Next Desktop", "Ctrl+Alt+1..4", ACT_NEXT_DESK },
+    { "Move to Next Desktop", "", ACT_MOVE_NEXT_DESK },
+    { "Notifications", "Ctrl+Alt+N", ACT_NOTIFY },
 };
+
+/* 2.4: the Apps menu. Apps past Images are APP_OTHER clients; the server
+ * keeps them single-instance by the name they say hello with. */
+static const struct { const char *label, *program, *client; } app_list[] = {
+    { "Terminal", "terminal", NULL }, { "Files", "files", NULL }, { "Notes", "notes", NULL },
+    { "Settings", "settings", NULL }, { "Images", "viewer", NULL },
+    { "Calculator", "calculator", "Calculator" }, { "Code Editor", "code", "Code" }, { "Mail", "mail", "Mail" },
+    { "Music", "music", "Music" }, { "Search", "search", "Search" }, { "System Monitor", "monitor", "Monitor" },
+};
+static struct menu_item apps_items[ARRAY_LEN(app_list)];
 
 #define MENU_ITEM_H 24
 #define MENU_W 220
@@ -215,10 +240,26 @@ static void ime_caret_for(struct window *w)
         ime_set_caret(rect_make(c.x + 16, c.y + 16, 2, 18));
 }
 
+/* 2.4: events for screen readers (C_A11Y_WATCH clients). */
+void a11y_announce(int kind, const struct window *w, const char *text)
+{
+    struct m_a11y_event e;
+    memset(&e, 0, sizeof e);
+    e.kind = (uint32_t)kind;
+    e.window = w ? w->id : 0;
+    if (w)
+        str_copy(e.app, wm_app_name(w), sizeof e.app);
+    str_copy(e.text, text ? text : "", sizeof e.text);
+    for (int i = 0; i < MAX_CLIENTS; i++)
+        if (clients[i].alive && clients[i].a11y_watch)
+            send_to(&clients[i], S_A11Y_EVENT, 0, &e, sizeof e);
+}
+
 void send_focus_change(struct window *old, struct window *now)
 {
     if (old == now)
         return;
+    a11y_announce(A11Y_EV_FOCUS, now, now ? now->title : "");
     ime_focus_changed(); /* 1.6: a composition goes to the window it was typed in */
     ime_caret_for(now);
     struct m_focus f0 = { 0 }, f1 = { 1 };
@@ -353,7 +394,7 @@ static void broadcast_settings(void)
 static const char *focused_app_name(void)
 {
     struct window *f = wm_focused();
-    return f ? app_names[f->app] : "Desktop";
+    return f ? wm_app_name(f) : "Desktop";
 }
 
 static void layout_menubar(void)
@@ -361,6 +402,7 @@ static void layout_menubar(void)
     mb_aurora_rect = rect_make(6, 2, 26 + text_width(FONT_UI_BOLD, "Aurora") + 10, MENUBAR_H - 4);
     mb_app_rect = rect_make(mb_aurora_rect.x + mb_aurora_rect.w + 4, 2,
                             text_width(FONT_UI_BOLD, focused_app_name()) + 18, MENUBAR_H - 4);
+    mb_apps_rect = rect_make(mb_app_rect.x + mb_app_rect.w + 4, 2, text_width(FONT_UI, _("Apps")) + 18, MENUBAR_H - 4);
     int32_t cw = text_width(FONT_UI, "Uptime 00:00:00") + 16;
     mb_clock_rect = rect_make(desktop_primary().w - cw - 4, 0, cw + 4, MENUBAR_H);
     int32_t pw = (pstat_valid && (pstat.have_battery || pstat.have_ac)) ? text_width(FONT_UI, "AC 100%") + 34 : 0;
@@ -372,6 +414,21 @@ static void layout_menubar(void)
     /* OSK: its button sits left of the input-method badge */
     int32_t bw = MAX(text_width(FONT_UI_BOLD, ime_badge()) + 10, 22);
     mb_osk_rect = rect_make(mb_bt_rect.x - bw - 6 - 36, 3, 30, MENUBAR_H - 6); /* left of 2.1's Bluetooth item too */
+    mb_bell_rect = rect_make(mb_osk_rect.x - 30, 3, 26, MENUBAR_H - 6); /* 2.4 */
+    mb_desk_rect = rect_make(mb_bell_rect.x - 4 - DESKS * 14, 3, DESKS * 14, MENUBAR_H - 6);
+}
+
+/* 2.4: one square per virtual desktop, the current one filled. */
+static void paint_desks(struct surface *s)
+{
+    const struct theme *t = g_theme;
+    for (int i = 0; i < DESKS; i++) {
+        struct rect r = rect_make(mb_desk_rect.x + i * 14 + 2, MENUBAR_H / 2 - 5, 10, 10);
+        if (i == wm_desk())
+            draw_round_rect(s, r, 2, t->menubar_text, 255, 0xF);
+        else
+            draw_round_frame(s, r, 2, t->menubar_text, 200);
+    }
 }
 
 /* OSK: a small keyboard drawn in the menu bar; highlighted while shown. */
@@ -401,10 +458,17 @@ static void paint_menubar(struct surface *s)
         draw_round_rect(s, mb_aurora_rect, 5, t->accent, 60, 0xF);
     if (menu_open == MENU_APP)
         draw_round_rect(s, mb_app_rect, 5, t->accent, 60, 0xF);
+    if (menu_open == MENU_APPS)
+        draw_round_rect(s, mb_apps_rect, 5, t->accent, 60, 0xF);
     int32_t ty = (MENUBAR_H - text_height(FONT_UI_BOLD)) / 2;
     logo_draw(s, mb_aurora_rect.x + 12, MENUBAR_H / 2);
     text_draw(s, FONT_UI_BOLD, mb_aurora_rect.x + 26, ty, "Aurora", t->menubar_text);
     text_draw(s, FONT_UI_BOLD, mb_app_rect.x + 8, ty, focused_app_name(), t->menubar_text);
+    text_draw(s, FONT_UI, mb_apps_rect.x + 9, ty, _("Apps"), t->menubar_text);
+    if (session_active()) {
+        paint_desks(s);
+        notify_paint_bell(s, mb_bell_rect);
+    }
     char up[32];
     uint64_t sec = gui_now_ms() / 1000;
     snprintf(up, sizeof up, "Uptime %u:%02u:%02u", (unsigned)(sec / 3600), (unsigned)(sec / 60 % 60),
@@ -511,6 +575,16 @@ static struct menu_item *menu_items(int *count)
         *count = (int)ARRAY_LEN(aurora_items);
         return aurora_items;
     }
+    if (menu_open == MENU_APPS) {
+        for (size_t i = 0; i < ARRAY_LEN(app_list); i++) {
+            static const char *const keys[] = { "Ctrl+1", "Ctrl+2", "Ctrl+3", "Ctrl+4", "Ctrl+5" };
+            apps_items[i].label = app_list[i].label;
+            apps_items[i].shortcut = i < 5 ? keys[i] : (i == 9 ? "Ctrl+Alt+Space" : "");
+            apps_items[i].action = ACT_APP0 + (int)i;
+        }
+        *count = (int)ARRAY_LEN(apps_items);
+        return apps_items;
+    }
     *count = (int)ARRAY_LEN(app_items);
     return app_items;
 }
@@ -532,7 +606,7 @@ static void layout_menu(void)
     int32_t h = 12;
     for (int i = 0; i < count; i++)
         h += it[i].label ? MENU_ITEM_H : 9;
-    int32_t x = menu_open == MENU_AURORA ? mb_aurora_rect.x : mb_app_rect.x;
+    int32_t x = menu_open == MENU_AURORA ? mb_aurora_rect.x : menu_open == MENU_APPS ? mb_apps_rect.x : mb_app_rect.x;
     menu_rect = rect_make(x, MENUBAR_H + 2, MENU_W, h);
 }
 
@@ -553,14 +627,14 @@ static void paint_menu(struct surface *s)
             widget_separator(s, r.x + 4, r.y + 4, r.w - 8);
             continue;
         }
-        bool enabled = menu_open == MENU_AURORA || have_window;
+        bool enabled = menu_open != MENU_APP || have_window;
         uint32_t fg = enabled ? t->text : t->text_dim;
         if (i == menu_hover && enabled) {
             draw_round_rect(s, r, 5, t->accent, 255, 0xF);
             fg = t->accent_text;
         }
         int32_t ty = r.y + (r.h - text_height(FONT_UI)) / 2;
-        text_draw(s, FONT_UI, r.x + 10, ty, it[i].label, fg);
+        text_draw(s, FONT_UI, r.x + 10, ty, _(it[i].label), fg); /* 2.4: translated when drawn */
         if (it[i].shortcut && it[i].shortcut[0])
             text_draw(s, FONT_UI, r.x + r.w - 10 - text_width(FONT_UI, it[i].shortcut), ty, it[i].shortcut,
                       i == menu_hover && enabled ? fg : t->text_dim);
@@ -601,7 +675,7 @@ static void compose(struct surface *s, struct rect clip)
     struct window *focused = wm_focused();
     for (int i = 0; i < wm_count(); i++) {
         struct window *w = wm_at_z(i);
-        if (w->state == WIN_MINIMIZED || !w->mapped)
+        if (!wm_visible(w)) /* 2.4: windows on other desktops are hidden */
             continue;
         if (!rect_overlaps(wm_damage_rect(w), clip))
             continue;
@@ -611,6 +685,11 @@ static void compose(struct surface *s, struct rect clip)
     if (session_active())
         paint_dock(s); /* 1.3: no dock on the login screen */
     osk_paint(s);      /* OSK: above the windows, below menus */
+    notify_paint(s); /* 2.4 */
+    if (drag_snap) {
+        draw_blend(s, snap_ghost, g_theme->accent, 40);
+        draw_frame(s, snap_ghost, g_theme->accent);
+    }
     if (resize_id) {
         draw_blend(s, resize_ghost, g_theme->accent, 28);
         draw_frame(s, resize_ghost, g_theme->accent);
@@ -647,17 +726,36 @@ static void launch_app(int app, const char *arg);
 
 static int spawn_as(uint32_t uid, uint32_t gid, const char *home, const char *program, const char *arg, pid_t *pid)
 {
+    /* 2.4: apps get the default signal actions back: init ignores SIGINT,
+     * SIGTERM and SIGHUP and this server SIGCHLD and SIGPIPE, and ignored
+     * signals survive exec (SIGTERM could not end an app, and with SIGCHLD
+     * ignored an app's children were reaped before it could wait for them). */
+    posix_spawnattr_t at;
+    sigset_t def;
+    posix_spawnattr_init(&at);
+    sigemptyset(&def);
+    sigaddset(&def, SIGINT);
+    sigaddset(&def, SIGTERM);
+    sigaddset(&def, SIGHUP);
+    sigaddset(&def, SIGCHLD);
+    sigaddset(&def, SIGPIPE);
+    posix_spawnattr_setsigdefault(&at, &def);
+    posix_spawnattr_setflags(&at, POSIX_SPAWN_SETSIGDEF);
+    int r;
     if (uid == 0) {
         char path[64];
         snprintf(path, sizeof path, "/system/bin/%s", program);
         char *argv[3] = { (char *)program, arg && arg[0] ? (char *)arg : NULL, NULL };
-        return posix_spawn(pid, path, NULL, NULL, argv, environ);
+        r = posix_spawn(pid, path, NULL, &at, argv, environ);
+    } else {
+        char u[16], g[16];
+        snprintf(u, sizeof u, "%u", uid);
+        snprintf(g, sizeof g, "%u", gid);
+        char *argv[7] = { "runas", u, g, (char *)home, (char *)program, arg && arg[0] ? (char *)arg : NULL, NULL };
+        r = posix_spawn(pid, "/system/bin/runas", NULL, &at, argv, environ);
     }
-    char u[16], g[16];
-    snprintf(u, sizeof u, "%u", uid);
-    snprintf(g, sizeof g, "%u", gid);
-    char *argv[7] = { "runas", u, g, (char *)home, (char *)program, arg && arg[0] ? (char *)arg : NULL, NULL };
-    return posix_spawn(pid, "/system/bin/runas", NULL, NULL, argv, environ);
+    posix_spawnattr_destroy(&at);
+    return r;
 }
 
 static bool session_active(void) { return session.active; }
@@ -677,11 +775,17 @@ static int launch(const char *program, const char *arg)
         TEST_EVENT("LAUNCH program=%s arg=%s result=refused pid=-1 reason=no-session", program, arg ? arg : "");
         return -1;
     }
-    /* Apps are single-instance: a running one gets the request instead. */
+    /* Apps are single-instance: a running one gets the request instead.
+     * 2.4: the Apps menu's APP_OTHER apps are matched by client name. */
     int app = app_from_name(program);
-    if (app != APP_OTHER) {
+    const char *cname = NULL;
+    for (size_t i = 0; i < ARRAY_LEN(app_list); i++)
+        if (app_list[i].client && !strcmp(app_list[i].program, program))
+            cname = app_list[i].client;
+    if (app != APP_OTHER || cname) {
         for (int i = 0; i < MAX_CLIENTS; i++)
-            if (clients[i].alive && clients[i].app == app) {
+            if (clients[i].alive && (cname ? clients[i].app == APP_OTHER && !strcmp(clients[i].name, cname)
+                                           : clients[i].app == app)) {
                 struct m_launch m;
                 memset(&m, 0, sizeof m);
                 str_copy(m.program, program, sizeof m.program);
@@ -691,9 +795,10 @@ static int launch(const char *program, const char *arg)
                 TEST_EVENT("LAUNCH program=%s arg=%s result=running pid=%d", program, arg ? arg : "", clients[i].pid);
                 return clients[i].pid;
             }
-        if (launching[app] && gui_now_ms() - launching[app] < 3000)
+        if (!cname && launching[app] && gui_now_ms() - launching[app] < 3000)
             return 0; /* already starting */
-        launching[app] = gui_now_ms();
+        if (!cname)
+            launching[app] = gui_now_ms();
     }
     pid_t pid;
     int r = spawn_as(session.uid, session.gid, session.home, program, arg, &pid);
@@ -732,11 +837,15 @@ static void start_session(const struct aurora_account *a, const char *method)
     str_copy(session.home, a->home[0] ? a->home : "/home", sizeof session.home);
     setenv("HOME", session.home, 1);
     setenv("USER", session.name, 1);
+    i18n_init("display"); /* 2.4: the user's language (~/.locale) for the menus */
+    layout_menubar();
     printf("display: session of %s (uid %u) started (%s)\n", session.name, session.uid, method);
     fflush(stdout);
     TEST_EVENT("SESSION user=%s uid=%u home=%s method=%s", session.name, session.uid, session.home, method);
     compositor_damage_all(); /* the dock appears */
     osk_session(true, !strcmp(method, "autologin")); /* OSK: above the dock now */
+    launch("indexd", NULL); /* 2.4: the search index of this session (user/bin/indexd.c) */
+    launch("crashreport", NULL); /* 2.4: crash reports (apps/crashreport) */
     launch_app(APP_WELCOME, NULL);
     if (update_notice) { /* 2.3: tell the user about the automatic rollback, once */
         launch_app(APP_SETTINGS, "update");
@@ -748,6 +857,29 @@ static void start_session(const struct aurora_account *a, const char *method)
         }
         update_notice = false;
         TEST_EVENT("UPDATE_NOTICE shown=1");
+    }
+}
+
+/* 2.4: Settings > Language writes ~/.locale; the menus follow within a second. */
+static void locale_poll(void)
+{
+    static int64_t seen_mtime = -1;
+    static off_t seen_size = -1;
+    char path[96];
+    snprintf(path, sizeof path, "%s/.locale", session.home);
+    struct stat st;
+    int64_t mt = stat(path, &st) == 0 ? (int64_t)st.st_mtime : 0;
+    off_t sz = mt ? st.st_size : 0;
+    if (mt == seen_mtime && sz == seen_size)
+        return;
+    seen_mtime = mt;
+    seen_size = sz;
+    const char *before = i18n_name();
+    i18n_init("display");
+    if (strcmp(before, i18n_name())) {
+        layout_menubar();
+        compositor_damage_all();
+        TEST_EVENT("LOCALE name=%s", i18n_name());
     }
 }
 
@@ -780,6 +912,7 @@ static void end_session(void)
     osk_session(false, false);
     setenv("HOME", "/home", 1);
     setenv("USER", "root", 1);
+    i18n_set("en");
     show_login();
 }
 
@@ -864,7 +997,16 @@ static void run_action(int act)
     case ACT_MINIMIZE: if (f) wm_minimize(f); break;
     case ACT_CLOSE: if (f) wm_request_close(f); break;
     case ACT_CYCLE: wm_cycle(); break;
-    default: break;
+    case ACT_SNAP_LEFT: if (f) wm_snap(f, SNAP_LEFT); break;
+    case ACT_SNAP_RIGHT: if (f) wm_snap(f, SNAP_RIGHT); break;
+    case ACT_TILE: wm_tile(); break;
+    case ACT_NEXT_DESK: wm_switch_desk((wm_desk() + 1) % DESKS); break;
+    case ACT_MOVE_NEXT_DESK: if (f) wm_move_to_desk(f, (wm_desk() + 1) % DESKS); break;
+    case ACT_NOTIFY: notify_toggle(); break;
+    default:
+        if (act >= ACT_APP0 && act < ACT_APP0 + (int)ARRAY_LEN(app_list))
+            launch(app_list[act - ACT_APP0].program, NULL);
+        break;
     }
 }
 
@@ -886,7 +1028,8 @@ static void open_menu(int which)
     layout_menu();
     compositor_damage(rect_inset(menu_rect, -14));
     compositor_damage(rect_make(0, 0, scr_w, MENUBAR_H));
-    TEST_EVENT("MENU open=%s x=%d y=%d w=%d h=%d", which == MENU_AURORA ? "aurora" : "app", menu_rect.x,
+    TEST_EVENT("MENU open=%s x=%d y=%d w=%d h=%d", which == MENU_AURORA ? "aurora" : which == MENU_APPS ? "apps" : "app",
+               menu_rect.x,
                menu_rect.y, menu_rect.w, menu_rect.h);
 }
 
@@ -904,6 +1047,8 @@ static void publish_screen(void)
     }
     TEST_EVENT("MENUBAR aurora_x=%d app_x=%d", mb_aurora_rect.x + mb_aurora_rect.w / 2, mb_app_rect.x + 10);
     TEST_EVENT("MENUBAR_OSK x=%d y=%d", mb_osk_rect.x + mb_osk_rect.w / 2, mb_osk_rect.y + mb_osk_rect.h / 2);
+    TEST_EVENT("MENUBAR_24 bell_x=%d desk_x=%d desk_step=14 apps_x=%d y=%d", mb_bell_rect.x + mb_bell_rect.w / 2,
+               mb_desk_rect.x + 7, mb_apps_rect.x + mb_apps_rect.w / 2, MENUBAR_H / 2);
 }
 
 static bool set_mode(int32_t w, int32_t h)
@@ -966,10 +1111,13 @@ static void send_mouse(struct window *w, uint8_t kind, uint8_t clicks, int8_t wh
 static void handle_press(void)
 {
     TEST_EVENT("CLICK x=%d y=%d", cur_x, cur_y);
+    if (notify_press(cur_x, cur_y)) /* 2.4: the open notification centre */
+        return;
     if (menu_open) {
         if (rect_contains(menu_rect, cur_x, cur_y))
             return;
-        bool on_title = rect_contains(mb_aurora_rect, cur_x, cur_y) || rect_contains(mb_app_rect, cur_x, cur_y);
+        bool on_title = rect_contains(mb_aurora_rect, cur_x, cur_y) || rect_contains(mb_app_rect, cur_x, cur_y) ||
+                        rect_contains(mb_apps_rect, cur_x, cur_y);
         close_menu();
         if (!on_title)
             return;
@@ -979,8 +1127,14 @@ static void handle_press(void)
             open_menu(MENU_AURORA);
         else if (rect_contains(mb_app_rect, cur_x, cur_y))
             open_menu(MENU_APP);
+        else if (rect_contains(mb_apps_rect, cur_x, cur_y))
+            open_menu(MENU_APPS);
         else if (rect_contains(mb_osk_rect, cur_x, cur_y))
             osk_toggle();
+        else if (session_active() && rect_contains(mb_bell_rect, cur_x, cur_y))
+            notify_toggle();
+        else if (session_active() && rect_contains(mb_desk_rect, cur_x, cur_y))
+            wm_switch_desk((cur_x - mb_desk_rect.x) / 14);
         return;
     }
     if (osk_press(cur_x, cur_y)) /* OSK: never focuses or raises anything */
@@ -1129,7 +1283,7 @@ static void handle_release(void)
         for (int i = 0; i < count; i++) {
             if (it[i].label && rect_contains(menu_item_rect(i), cur_x, cur_y)) {
                 int act = it[i].action;
-                bool enabled = menu_open == MENU_AURORA || wm_focused();
+                bool enabled = menu_open != MENU_APP || wm_focused();
                 close_menu();
                 if (enabled)
                     run_action(act);
@@ -1177,7 +1331,16 @@ static void handle_release(void)
     if (drag_id) {
         struct window *w = wm_get(drag_id);
         drag_id = 0;
-        if (w)
+        int how = drag_snap;
+        if (drag_snap) {
+            compositor_damage(rect_inset(snap_ghost, -2));
+            drag_snap = 0;
+        }
+        if (w && how == 3)
+            wm_toggle_maximize(w);
+        else if (w && how)
+            wm_snap(w, how);
+        else if (w)
             wm_report(w);
         return;
     }
@@ -1219,6 +1382,22 @@ static void handle_motion(void)
             wm_move(w, cur_x - drag_off_x, cur_y - drag_off_y);
         else
             drag_id = 0;
+        /* 2.4: the pointer at the left or right edge snaps to that half, at
+         * the top maximizes; a ghost shows where the window will go. */
+        int how = !w ? 0 : cur_x <= 0 ? SNAP_LEFT : cur_x >= scr_w - 1 ? SNAP_RIGHT : cur_y <= 2 ? 3 : 0;
+        if (how && !(w->flags & WINF_RESIZABLE))
+            how = 0;
+        if (how != drag_snap) {
+            if (drag_snap)
+                compositor_damage(rect_inset(snap_ghost, -2));
+            drag_snap = how;
+            if (how) {
+                struct rect wa = wm_work_area();
+                snap_ghost = how == 3 ? rect_make(wa.x + 6, wa.y + 4, wa.w - 12, wa.h - 4) : wm_snap_target(how);
+                compositor_damage(rect_inset(snap_ghost, -2));
+                TEST_EVENT("SNAP_PREVIEW how=%d", how);
+            }
+        }
         return;
     }
     if (capture_id) {
@@ -1307,6 +1486,8 @@ static void menu_key_hover(int dir)
     menu_hover = h;
     compositor_damage(menu_rect);
     TEST_EVENT("MENU_HOVER item=%s", it[h].label ? it[h].label : "");
+    if (it[h].label)
+        a11y_announce(A11Y_EV_MENU, NULL, _(it[h].label));
 }
 
 /* 1.6: the menu bar from the keyboard: F10 opens the Aurora menu,
@@ -1325,15 +1506,15 @@ static bool menu_keys(const struct key_event *e)
     case KEY_ESC: case KEY_F10: close_menu(); return true;
     case KEY_DOWN: menu_key_hover(1); return true;
     case KEY_UP: menu_key_hover(-1); return true;
-    case KEY_LEFT: case KEY_RIGHT:
-        open_menu(menu_open == MENU_AURORA ? MENU_APP : MENU_AURORA);
+    case KEY_LEFT: case KEY_RIGHT: /* 2.4: three menus, in menu-bar order */
+        open_menu((menu_open - 1 + (e->key == KEY_RIGHT ? 1 : 2)) % 3 + 1);
         menu_hover = -1;
         menu_key_hover(1);
         return true;
     case KEY_ENTER: {
         int count;
         struct menu_item *it = menu_items(&count);
-        bool enabled = menu_open == MENU_AURORA || wm_focused();
+        bool enabled = menu_open != MENU_APP || wm_focused();
         int act = menu_hover >= 0 && menu_hover < count && it[menu_hover].label ? it[menu_hover].action : ACT_NONE;
         close_menu();
         if (enabled)
@@ -1350,9 +1531,53 @@ static bool ctrl_alt_keys(const struct key_event *e)
     /* 1.6: Ctrl+Alt+Up maximizes / restores the focused window. */
     if ((e->mods & (MOD_CTRL | MOD_ALT)) != (MOD_CTRL | MOD_ALT))
         return false;
+    if (keymap_altgr_down())
+        return false; /* AltGr characters, not shortcuts */
     struct window *f = wm_focused();
     if (e->key == KEY_UP && f) {
         wm_toggle_maximize(f);
+        return true;
+    }
+    /* 2.4: virtual desktops, snapping, tiling, notifications, search */
+    if (e->key == KEY_CHAR && e->ascii >= '1' && e->ascii < '1' + DESKS) {
+        if (e->mods & MOD_SHIFT)
+            wm_move_to_desk(f, e->ascii - '1');
+        else
+            wm_switch_desk(e->ascii - '1');
+        return true;
+    }
+    if (e->key == KEY_CHAR && (e->ascii | 0x20) == 't') {
+        wm_tile();
+        return true;
+    }
+    if (e->key == KEY_CHAR && (e->ascii | 0x20) == 'n') {
+        notify_toggle();
+        return true;
+    }
+    if (e->key == KEY_CHAR && e->ascii == ' ') {
+        launch("search", NULL);
+        return true;
+    }
+    if (e->key == KEY_CHAR && (e->ascii | 0x20) == 's') { /* 2.4: the screen reader on or off */
+        bool running = false;
+        for (int i = 0; i < MAX_CLIENTS; i++)
+            running |= clients[i].alive && clients[i].a11y_watch;
+        if (running)
+            a11y_announce(A11Y_EV_QUIT, NULL, NULL);
+        else
+            launch("reader", NULL);
+        TEST_EVENT("SCREEN_READER toggle running=%d", running);
+        return true;
+    }
+    if (e->key == KEY_DOWN && f) {
+        if (f->snap)
+            wm_unsnap(f);
+        else if (f->state == WIN_MAXIMIZED)
+            wm_toggle_maximize(f);
+        return true;
+    }
+    if ((e->key == KEY_LEFT || e->key == KEY_RIGHT) && f && noutputs <= 1) {
+        wm_snap(f, e->key == KEY_LEFT ? SNAP_LEFT : SNAP_RIGHT);
         return true;
     }
     /* Ctrl+Alt+Left/Right: the focused window to the previous/next output. */
@@ -1377,6 +1602,8 @@ static bool handle_shortcut(const struct key_event *e)
     if (ctrl_alt_keys(e))
         return true;
     if (menu_keys(e))
+        return true;
+    if (notify_key(e)) /* 2.4 */
         return true;
     /* Alt+Tab cycles windows (Alt+Shift+Tab too, in the same order). */
     if (e->key == KEY_TAB && (e->mods & MOD_ALT) && !(e->mods & MOD_CTRL)) {
@@ -1455,6 +1682,8 @@ static void deliver_key(const struct key_out *o, bool repeat)
         return;
     struct m_key k = { e->key, 0, e->ascii, e->mods, e->pressed, repeat };
     send_to(f->c, S_KEY, f->cid, &k, sizeof k);
+    if (e->pressed && !keymap_is_modifier(e->key))
+        a11y_announce(A11Y_EV_KEY, f, NULL); /* 2.4: the reader looks at the window's focus again */
     if (o->text[0] && e->pressed) {
         struct m_text t;
         memset(&t, 0, sizeof t);
@@ -1856,6 +2085,25 @@ static void handle_message(struct client *c, uint8_t *buf, long n, int *fds, uns
         }
         break;
     }
+    case C_A11Y_WATCH: { /* 2.4 */
+        NEED(struct m_op);
+        struct m_op m;
+        memcpy(&m, p, sizeof m);
+        c->a11y_watch = m.op != 0;
+        TEST_EVENT("A11Y_WATCH app=%s on=%d", c->name, c->a11y_watch);
+        break;
+    }
+    case C_NOTIFY: { /* 2.4 */
+        NEED(struct m_notify);
+        struct m_notify m;
+        memcpy(&m, p, sizeof m);
+        m.app[sizeof m.app - 1] = 0;
+        m.title[sizeof m.title - 1] = 0;
+        m.body[sizeof m.body - 1] = 0;
+        if (session_active())
+            notify_post(m.app[0] ? m.app : c->name, m.title, m.body);
+        break;
+    }
     case C_POWER: {
         NEED(struct m_op);
         struct m_op m;
@@ -2100,6 +2348,7 @@ int main(int argc, char **argv)
                 drop_client(&clients[i]);
         now = gui_now_ms();
         key_repeat(now);
+        notify_tick(now);
         if (a11yq.req && now > a11yq.deadline)
             a11y_done(); /* an app did not answer in time */
         if (now / 1000 != last_second) {
@@ -2112,6 +2361,8 @@ int main(int argc, char **argv)
             prof_mode = mode;
 #endif
             bt_changed |= btstatus_poll(now, false);
+            if (session_active())
+                locale_poll(); /* 2.4 */
         }
         if (bt_changed) { /* the item's width changes: redraw the right side */
             struct rect old = mb_bt_rect;

@@ -16,6 +16,15 @@ results come from QEMU, none from real hardware.
   NVMe is served by the `nvmed` process by default; virtio-net stays in the
   kernel unless the boot option `netdrv=user` (D-INT-9); `drivers=kernel`
   keeps every driver in the kernel.
+- 2.4 desktop and apps: four virtual desktops, window snapping and tiling,
+  a notification centre; file-change notifications (`/dev/fsevents`) and
+  systemwide file search (Search window, `indexd`); previews and snapshot
+  browsing in Files; new apps Calculator, System Monitor, Music, Code
+  (syntax colours) and Mail (IMAP/SMTP over TLS); Terminal tabs; printing
+  over IPP (`lp`, Ctrl+P); German translation and locale-aware numbers and
+  dates; a crash reporter (`/dev/crashlog`, symbolized backtraces); a
+  screen reader (text output, no speech synthesizer). Apps now start with
+  default signal actions (SIGTERM could not end an app before).
 
 ### Fixed
 - The syscall fuzzer no longer kills itself (all setup before any fuzz

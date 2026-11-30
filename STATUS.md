@@ -1,4 +1,4 @@
-# Status — Aurora OS 1.0.0-rc2 (+ 2.0a IOMMU, + 2.0b capability handles, + 2.0c user-space drivers, + 2.0d async I/O rings, + 2.1 Bluetooth, + 2.2 Bluetooth audio, + 2.3 signed updates)
+# Status — Aurora OS 1.0.0-rc2 (+ 2.0a IOMMU, + 2.0b capability handles, + 2.0c user-space drivers, + 2.0d async I/O rings, + 2.1 Bluetooth, + 2.2 Bluetooth audio, + 2.3 signed updates, + 2.4 desktop and apps, + SSH server)
 
 > **0.9.0** = the 0.8 drivers (real-hardware work, tested on QEMU device
 > models) merged with the 0.9 hardening. The summary of the final merged run
@@ -373,6 +373,85 @@ Not covered: real hardware; IPv6 clients (the listener binds `[::]:22`,
 only IPv4 through the port forward was tested); SFTP (not provided);
 other client implementations than OpenSSH 10.6p1, paramiko 3.5.1 and
 dbclient.
+
+> **2.4 (desktop and apps)** was built on `roadmap-2.4` from `integration`
+> (7ae194a); its section comes first.
+
+## 2.4: Desktop and apps (branch `roadmap-2.4`)
+
+Virtual desktops, snapping and tiling, a notification centre, file search
+kept current by file-change notifications, previews and snapshot browsing
+in Files, six apps (one of them 1.6's Images), Terminal tabs, IPP printing,
+translatable strings with locale-aware numbers and dates, a crash reporter
+and a screen reader (design: docs/desktop.md "2.4"; decisions
+D-2.4-1..15; branch `roadmap-2.4` from `integration` at 7ae194a). **No new
+system call**: `/dev/fsevents` and `/dev/crashlog` are registered device
+nodes. Protocol additions: `C_NOTIFY = 40`, `C_A11Y_WATCH = 41`,
+`S_A11Y_EVENT = 100` (`PROTO_MINOR` 2). Results: the `test` build in QEMU
+(TCG, OVMF, user networking) on a shared Windows host, 2026-11-30. QEMU
+TCG on this host runs about 3.9x slower than real time.
+
+| Item | Status | Evidence (`make desktop24` unless named) |
+|---|---|---|
+| Virtual desktops | implemented+tested | wm-desktops: screen pixels, focus, Alt+Tab, moving windows, menu-bar squares |
+| Window snapping and tiling | implemented+tested | wm-snap-tile: exact half geometry, restore, edge drag, 3 windows tiled without overlap |
+| Notification centre | implemented+tested | notifications: banner and centre goldens, keyboard dismissal, the bell |
+| File search, index kept current by notifications | implemented+tested | search-index: `indexd probe` found new files after 19/18/13 ms (-smp 1) and 15/10/17 ms (-smp 4) of guest time (CLOCK_MONOTONIC_RAW); rename and remove followed; Search window golden |
+| Previews in Files | implemented+tested | files-preview: image and text goldens |
+| Browsing snapshots in Files | implemented+tested (mount needs root, D-2.4-6) | files-snapshots: the old content of a changed file |
+| Image viewer | 1.6's Images; golden + keys | app-images |
+| Music player | implemented+tested (WAV only) | app-music: golden; play, pause, next, end of track, stop |
+| Code editor with syntax highlighting | implemented+tested | app-code: golden, saved text CRC; host `apps24` syntax checks |
+| Mail client (IMAP, SMTP over TLS) | implemented+tested against a host test server | app-mail: untrusted server refused, inbox and message goldens, bodies byte-identical both ways |
+| Calculator | implemented+tested | app-calculator: golden, values, errors; host `apps24` (20,000 random inputs) |
+| System monitor | implemented+tested | app-monitor: header golden, sort, ending a process |
+| Terminal tabs | implemented+tested | terminal-tabs |
+| Printing over IPP | implemented+tested (no ipps, D-2.4-12) | print-ipp: 3 jobs byte-identical at `tools/ipp_test_server.py`; host `apps24` IPP checks |
+| Translatable UI strings, locale-aware dates and numbers | implemented+tested (German; partial coverage, D-2.4-8) | i18n: German Calculator and Apps menu goldens, `1.234.500`, `30.11.2026, 17:03`; host `apps24` |
+| Crash reporter on crash records | implemented+tested | crash-report: crash_level3 <- crash_level2 <- crash_level1 <- main; a GUI app's SIGABRT |
+| Screen reader on the 1.6 accessibility hooks | implemented+tested (text output, no synthesizer, D-2.4-11) | screen-reader: 12 utterances in order, the same in ~/.speech.log |
+
+### 2.4 acceptance tests
+
+| Acceptance test | -smp 1 | -smp 4 |
+|---|---|---|
+| Golden screenshots for each new app (Calculator, Monitor header, Music, Code, Mail inbox + message, Images, Search; also notifications, Files, tabs, German UI) | pass | pass |
+| Search finds a file within 2 s of its creation (guest time; worst of 3) | pass, 19 ms | pass, 17 ms |
+| An IPP print job reaches a test print server byte-identical | pass | pass |
+| A crashing app produces a report with a symbolized backtrace | pass | pass |
+| Every new app usable with the keyboard alone (scripted per app: F10/Apps menu, then keys only) | pass | pass |
+
+The search figure is guest time from `open(O_CREAT)` to a query that
+returns the path; at the measured 3.9x TCG slowdown it is the real-time
+estimate, and well inside 2 s even if the guest clock ran at host speed.
+
+### 2.4 suite matrix
+
+`roadmap-2.4` (code at 7359726), test, release and panic builds,
+`tools/run_suites.py` at -smp 1 and -smp 4 side by side (separate
+`AURORA_TEST_RESULTS`), 2026-11-30:
+
+| Suite | -smp 1 | -smp 4 |
+|---|---|---|
+| `make desktop24` (2.4) | 17/17 (242 s) | 17/17 (243 s) |
+| `make desktop` | 10/10 | 10/10 |
+| `make integration` | 23/23 | 23/23 |
+| `make osk` | 6/6 | 6/6 |
+| `make smoke` | 5/5 | 5/5 |
+| `make storage` | 5/5 | 5/5 |
+| `make media` | 14/14 | 14/14 |
+| `guide_test.py` | 2/2 | 2/2 |
+| `make users` | 4/4 | 4/4 |
+| `make power` | 7/7 | 7/7 |
+| `make test` (host) | 45/45 suites (new `apps24`: 25,218 checks; frozen 1.0 ABI and protocol tables hold, 165 additions) | n/a |
+| `make check` (release) | 29/29 | n/a |
+
+No lock-validator report and no panic in these runs. 0 compiler warnings
+in the test, release and panic builds. Not re-run: posix, network, smp,
+hardware, observability, aio, bt, btaudio, update, crashcheck. Not run:
+real hardware, a real printer, a real mail server (by design), speech.
+The 128 MiB boot cases remain out of scope (D-INT-3).
+
 
 ## 2.2: Bluetooth audio (A2DP source, AVRCP)
 

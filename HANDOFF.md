@@ -221,6 +221,68 @@ is read (D-SSH-8).
   (SYS_AUTH refuses sandboxed callers); sessions are not sandboxed, like a
   desktop login (D-SSH-5).
 
+## 2.4 (desktop and apps) — branch `roadmap-2.4`, built on `integration` at 7ae194a
+
+The desktop gains four virtual desktops, snapping and tiling and a
+notification centre (server-side, `C_NOTIFY`); file-change notifications
+(`/dev/fsevents`, a device node, D-2.4-4) feed a per-session search index
+(`indexd`) and a Search window; Files previews files (Space) and browses
+PFS snapshots; new apps Calculator, System Monitor, Music, Code (Notes
+with syntax colours) and Mail (IMAPS/SMTPS with BearSSL); Terminal tabs;
+printing over IPP (`lp`, Ctrl+P); a German catalog and locale-aware
+numbers and dates (`gui/i18n.h`, Settings > Language > Region); a crash
+reporter (`/dev/crashlog` + `/system/symbols/*.sym`); a screen reader on
+the 1.6 trees that writes text (no synthesizer). Design: docs/desktop.md
+"2.4"; decisions D-2.4-1..15; evidence and the suite matrix: STATUS.md
+"2.4". `make desktop24` runs `tools/desktop24_test.py` (17 scenarios, one
+guest, host-side IMAPS/SMTPS and IPP test servers); `make test` gains host
+suite `apps24`. **No new system call** (400-419 stay free): both kernel
+interfaces are registered device nodes with text lines.
+
+**Merge notes for the integration branch (integration-2.0: 2.0b/2.0c
+handles, user-space drivers, ABI freeze checks; roadmap-1.2: dynamic linker
+and ports):**
+
+- **Protocol** (`user/gui/include/gui/proto.h`, `PROTO_MINOR` 2):
+  `C_NOTIFY = 40`, `C_A11Y_WATCH = 41`, `S_A11Y_EVENT = 100` have fixed
+  values (as `C_SET_OSK = 60`); messages appended by other branches after
+  `C_LOGIN`/`S_LOGIN_RESULT` do not collide unless they reach 40/41 or 100.
+  New structs `m_notify`, `m_a11y_event` have spare words and no holes
+  (`abi_freeze.py --holes`). They are additions for the freeze check; the
+  next frozen table (if any) should include them. If integration-2.0 also
+  raised `PROTO_MINOR`, take the larger and list both sets of additions.
+- **Kernel**: `kernel/fs/vfs.c` reports every mutation through
+  `vfs_set_notify` (`note_path`/`note_node` calls next to each
+  `generation++`); a VFS rework must keep a call at each change (create,
+  mkdir, write, truncate, remove, rename, mount/eject `vfs_changed`).
+  `kernel/core/signal.c` calls `crashlog_record()` in
+  `signal_return_to_user` just before `kill_by_signal` for core signals;
+  keep it where the user frame is still available. `fsevents_init()` and
+  `crashlog_init()` follow `kdebug_init()` in `main.c`. If 2.0b turns
+  device nodes into handles, `/dev/fsevents` and `/dev/crashlog` are two
+  more dev8 nodes with per-open state (`f->dev8_priv`).
+- **2.0c supervisor**: the display server now starts `indexd` and
+  `crashreport` at login (as the session user) next to Welcome; they
+  are per-session, not system services. `spawn_as()` resets SIGINT/
+  SIGTERM/SIGHUP/SIGCHLD/SIGPIPE to SIG_DFL for apps (D-2.4-13); init
+  still ignores SIGTERM for services. A supervisor that starts apps must
+  do the same.
+- **1.2 dynamic linker / ports**: crash records hold the main program's
+  load bias only; frames in shared libraries will need the loaded-object
+  list to symbolize (the reporter prints "?" for them today).
+  `tools/build.py symbol_files()` makes one `.sym` per program in the
+  initramfs (1.7 MB for 115 programs uncompressed); ports add more. The
+  Terminal's `kill` builtin still sends SIGKILL; `/system/bin/kill` takes
+  signal names.
+- **Apps menu** (`app_list[]` in `user/gui/server/main.c`): new apps of
+  other branches go there (program, client name); APP_OTHER apps are kept
+  single-instance by client name.
+- **Settings**: Language gained a Region menu (tab order: after the
+  "Try it" field, so 1.6's keyboard test is unchanged); Files has a fifth
+  place (Snapshots) at the end.
+- **Test markers**: `@@WIN` and `@@FOCUS` append `name= desk= snap=`;
+  existing regexes still match.
+
 ## 2.2 (Bluetooth audio) — branch `roadmap-2.2`, built on `roadmap-2.1`
 
 Aurora is an A2DP source: it pairs headphones/speakers (SSP Just Works,
@@ -566,6 +628,8 @@ make aio                 # 2.0d asynchronous I/O rings (9 scenarios incl. benchm
 make bt                  # 2.1 Bluetooth against the simulated adapter (14 scenarios)
 make btaudio             # 2.2 Bluetooth audio against the simulated A2DP sink (9 scenarios)
 make btaudio-long        # 2.2 + the 30-minute playback (SECONDS=1800)
+make desktop24           # 2.4 desktops, snapping, notifications, search, Files, the new apps, tabs,
+                         #   i18n, IPP printing, crash reports, screen reader (17 scenarios)
 AURORA_TEST_NIC=e1000e make network   # any suite on the e1000e NIC model
 python tools/desktop_test.py --update-goldens   # regenerate tests/golden (inspect them!)
 python tools/aurora_cc.py prog.c -o prog   # cross-compile a program

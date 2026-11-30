@@ -51,7 +51,20 @@ static void start(struct driver *dv)
     snprintf(hbuf, sizeof hbuf, "%d", dv->slot); /* a spawned child gets new tags: the slot is the name */
     char *argv[] = { (char *)dv->argv0, hbuf, NULL };
     pid_t pid;
-    int r = posix_spawn(&pid, dv->path, NULL, NULL, argv, environ);
+    /* 2.4 merge: drivers get the default actions for the signals init
+     * ignores (ignored signals survive exec, so SIGTERM could not end one). */
+    posix_spawnattr_t at;
+    posix_spawnattr_init(&at);
+    sigset_t def;
+    sigemptyset(&def);
+    sigaddset(&def, SIGINT);
+    sigaddset(&def, SIGTERM);
+    sigaddset(&def, SIGHUP);
+    sigaddset(&def, SIGPIPE);
+    posix_spawnattr_setsigdefault(&at, &def);
+    posix_spawnattr_setflags(&at, POSIX_SPAWN_SETSIGDEF);
+    int r = posix_spawn(&pid, dv->path, NULL, &at, argv, environ);
+    posix_spawnattr_destroy(&at);
     dv->restart_at = 0;
     if (r) {
         printf("drvsup: cannot start %s: %s\n", dv->path, strerror(r));

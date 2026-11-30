@@ -32,6 +32,49 @@ static int64_t now_s(void) { return clock_fn ? clock_fn() : 0; }
 
 uint32_t vfs_generation(void) { return generation; }
 
+/* 2.4: change notifications (core/fsevents.c listens). */
+static vfs_notify_fn notify_fn;
+void vfs_set_notify(vfs_notify_fn fn) { notify_fn = fn; }
+
+/* The absolute path of a node (walks the parents). */
+static void node_path(const struct vfs_node *n, char *out, size_t cap)
+{
+    const struct vfs_node *chain[VFS_PATH_MAX / 2 + 1];
+    int k = 0;
+    for (; n && n->parent && k < (int)ARRAY_LEN(chain); n = n->parent)
+        chain[k++] = n;
+    size_t len = 0;
+    out[0] = 0;
+    while (k-- > 0) {
+        size_t l = strlen(chain[k]->name);
+        if (len + l + 2 > cap)
+            break;
+        out[len++] = '/';
+        memcpy(out + len, chain[k]->name, l);
+        len += l;
+        out[len] = 0;
+    }
+    if (!len && cap > 1) {
+        out[0] = '/';
+        out[1] = 0;
+    }
+}
+
+static void note_node(int op, const struct vfs_node *n)
+{
+    if (!notify_fn)
+        return;
+    char p[VFS_PATH_MAX + 1];
+    node_path(n, p, sizeof p);
+    notify_fn(op, p, "");
+}
+
+static void note_path(int op, const char *path, const char *path2)
+{
+    if (notify_fn)
+        notify_fn(op, path, path2);
+}
+
 /* ---- persistent /home ----------------------------------------------------- */
 
 static int commit_home(void);
@@ -390,6 +433,7 @@ static int create_node_as(const char *path, uint8_t type, struct vfs_node **out,
         (*out)->mtime = now_s();
         dir->mtime = (*out)->mtime;
         generation++;
+        note_path(type == VFS_DIR ? VFS_EV_MKDIR : VFS_EV_CREATE, norm, "");
     }
     return r;
 }
@@ -524,6 +568,8 @@ int vfs_open_as(const char *path, unsigned flags, const struct vfs_cred *c)
         if (r)
             return r;
         generation++;
+        if (!created)
+            note_node(VFS_EV_WRITE, n);
     }
     files[slot] = (struct open_file){ .node = n, .offset = 0, .flags = flags, .used = true,
                                       .wrote = created || (flags & VFS_O_TRUNC) };
@@ -606,6 +652,7 @@ int vfs_write(int fd, const void *buf, size_t n)
     f->wrote = true;
     f->offset += (uint32_t)n;
     generation++;
+    note_node(VFS_EV_WRITE, f->node);
     return (int)n;
 }
 
@@ -639,6 +686,7 @@ int vfs_pwrite(int fd, const void *buf, size_t n, uint32_t offset)
         return r;
     f->wrote = true;
     generation++;
+    note_node(VFS_EV_WRITE, f->node);
     return (int)n;
 }
 
@@ -676,6 +724,7 @@ int vfs_ftruncate(int fd, uint32_t size)
         f->node->mtime = now_s();
         f->wrote = true;
         generation++;
+        note_node(VFS_EV_WRITE, f->node);
     }
     return r;
 }
@@ -691,6 +740,7 @@ int vfs_truncate(const char *path, uint32_t size)
     r = n->fs->truncate(n, size);
     if (r == VFS_OK) {
         generation++;
+        note_node(VFS_EV_WRITE, n);
         r = persist(n);
     }
     return r;
@@ -742,6 +792,7 @@ int vfs_remove(const char *path)
     r = n->fs->remove ? n->fs->remove(n) : VFS_EROFS;
     if (r)
         return r;
+    note_node(VFS_EV_REMOVE, n);
     struct vfs_node *parent = n->parent;
     detach(n);
     if (n->capacity && n->data)
@@ -815,6 +866,9 @@ int vfs_rename(const char *from, const char *to)
         if (r)
             return r;
     }
+    char from_path[VFS_PATH_MAX + 1];
+    node_path(n, from_path, sizeof from_path);
+    note_path(VFS_EV_RENAME, from_path, nto);
     detach(n);
     str_copy(n->name, name, sizeof n->name);
     vfs_node_attach(dir, n);
@@ -863,6 +917,7 @@ int vfs_write_file(const char *path, const void *data, size_t len)
             return r;
         r = n->fs->replace(n, data, (uint32_t)len);
         generation++;
+        note_node(VFS_EV_WRITE, n);
         return r ? r : persist(n);
     }
     if (r)
@@ -872,6 +927,7 @@ int vfs_write_file(const char *path, const void *data, size_t len)
     r = n->fs->replace(n, data, (uint32_t)len);
     if (r == VFS_OK) {
         generation++;
+        note_node(VFS_EV_WRITE, n);
         r = persist(n);
     }
     return r;
@@ -1033,6 +1089,7 @@ int vfs_attach_persistent(struct pfs_blockdev *dev, bool *formatted_out)
     if (formatted_out)
         *formatted_out = formatted;
     generation++;
+    note_path(VFS_EV_RESCAN, "/home", "");
     return r;
 }
 
@@ -1064,9 +1121,12 @@ bool vfs_subtree_open(const struct vfs_node *n)
 
 void vfs_detach_node(struct vfs_node *n)
 {
+    char p[VFS_PATH_MAX + 1];
+    node_path(n, p, sizeof p);
     if (n->parent)
         detach(n);
     generation++;
+    note_path(VFS_EV_REMOVE, p, "");
 }
 
 void vfs_free_subtree(struct vfs_node *n)
@@ -1078,7 +1138,11 @@ void vfs_free_subtree(struct vfs_node *n)
     kfree(n);
 }
 
-void vfs_changed(void) { generation++; }
+void vfs_changed(void)
+{
+    generation++;
+    note_path(VFS_EV_RESCAN, "/", ""); /* 1.7 mounts and ejects (fs/media.c) */
+}
 int64_t vfs_now(void) { return now_s(); }
 
 /* ---- 1.7: quotas ------------------------------------------------------------------ */
@@ -1281,6 +1345,7 @@ int vfs_snapshot_restore(const char *name, const char *relpath)
         n->gid = f->e.gid;
         n->mtime = f->e.mtime;
         generation++;
+        note_node(VFS_EV_WRITE, n);
         r = persist(n);
     }
     kfree(f);
