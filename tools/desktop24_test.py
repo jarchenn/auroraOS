@@ -660,6 +660,41 @@ def s_app_images(d):
     return f"Ctrl+O and Escape on the open dialog; opened from the Terminal; 1 = actual size, Right = next image; {r}"
 
 
+def s_terminal_tabs(d):
+    term(d, "cd /system")
+    since = d.g.mark()
+    d.g.key("ctrl", "t")
+    d.g.wait_for(r"@@TERM_TAB n=2 cur=2 cwd=/system", timeout=10, since=since)
+    d.terminal("pwd", r"@@TERM /system\s*$")
+    d.terminal("cd /home")
+    since = d.g.mark()
+    d.g.key("ctrl", "pgup")
+    d.g.wait_for(r"@@TERM_TAB n=2 cur=1 cwd=/system", timeout=10, since=since)
+    # a program keeps running in tab 1 while tab 2 is used
+    d.terminal("sleep 2")
+    since = d.g.mark()
+    d.g.key("ctrl", "pgdn")
+    d.g.wait_for(r"@@TERM_TAB n=2 cur=2 cwd=/home", timeout=10, since=since)
+    d.terminal("echo in-tab-two", r"@@TERM in-tab-two\s*$")
+    d.g.wait_for(r"@@TERM \[sleep \(pid \d+\) exited with status 0\]", timeout=30, since=since)
+    w = window(d, "Terminal")
+    r = golden(d, "terminal-tabs", (w["x"], w["y"] + TITLE_H, 330, 26))
+    since = d.g.mark()
+    d.terminal("exit")
+    d.g.wait_for(r"@@TERM_TAB n=1 cur=1 cwd=/system", timeout=10, since=since)
+    since = d.g.mark()
+    d.g.key("ctrl", "t")
+    d.g.wait_for(r"@@TERM_TAB n=2 cur=2", timeout=10, since=since)
+    since = d.g.mark()
+    d.g.key("ctrl", "w")  # closes the tab, not the window
+    d.g.wait_for(r"@@TERM_TAB n=1 cur=1", timeout=10, since=since)
+    check(window(d, "Terminal"), "the window closed with a tab")
+    close_all(d)
+    return ("Ctrl+T opened a tab in the current folder, Ctrl+PgUp/PgDn switched, each tab kept its folder; "
+            "`sleep 2` in tab 1 finished while tab 2 ran a command (its exit line arrived); `exit` and Ctrl+W "
+            f"closed tabs, not the window; {r}")
+
+
 def mail_fill_account(d, imap_port, smtp_port):
     import mail_test_server as ms
     since = d.g.mark()
@@ -759,6 +794,7 @@ DESKTOP = [
     ("app-code", s_app_code),
     ("app-images", s_app_images),
     ("app-mail", s_app_mail),
+    ("terminal-tabs", s_terminal_tabs),
 ]
 
 
