@@ -58,6 +58,9 @@ bool dma_remapping(void);
 struct dma_domain *dma_domain_of(const struct pci_dev *d);
 /* A new, empty, unattached domain (2.0c: one per user-space driver). */
 struct dma_domain *dma_domain_create(const char *name);
+/* 2.0c: the same for device d's next driver (keeps d's passthrough rule:
+ * QEMU's legacy virtio devices bypass the vIOMMU). */
+struct dma_domain *dma_domain_create_for(const struct pci_dev *d, const char *name);
 /* Moves the device into dom (its previous domain keeps its mappings).
  * DMA_ENODEV if no remapping unit covers the device. */
 int dma_domain_attach(struct dma_domain *dom, const struct pci_dev *d);

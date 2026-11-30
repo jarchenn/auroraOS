@@ -1,5 +1,147 @@
 # Handoff
 
+## 2.0c (user-space drivers) — branch `roadmap-2.0c`, built on `roadmap-2.0b`
+
+NVMe and virtio-net run as processes by default (`nvmed`, `vnetd` in
+`user/drv/`), started and restarted by the supervisor `drvsup`, which init
+starts. The kernel side is `kernel/core/udrv.c` (devices, claim/revoke,
+the block and network clients of the ring, fallback, `/dev/drivers`),
+`kernel/core/drv_ring.c` (the portable request ring with replay), the BKL
+gate in `kernel/core/spinlock.c` + the scheduler filter, real MMIO handles
+(`shm_obj.devmem`, uncached, `PTE_DEV`), forwarded MSI-X vectors, a DMA
+domain per driver process. Calls 311-315 (ABI 1.3). Design:
+`docs/drivers.md`; decisions D-2.0c-1..12; 2.0e list:
+`docs/abi/deprecations.md`; evidence, suite matrix and performance:
+STATUS.md 2.0c. `make drivers` (8 scenarios at -smp 1 plus the perf
+comparison; 8 at -smp 4); `make test` gains host suites `drvring`,
+`drvpolicy`; `make fuzz` gains target `drvring`. Default `drivers=user`;
+`drivers=kernel` keeps everything in the kernel. btd stays on
+`/dev/usbraw` (D-2.0c-10).
+
+**For 2.0e (compatibility):** nothing removed or changed for 1.x programs
+(deprecations.md "From 2.0c"). The pinned 1.0 binaries were not re-run
+here (`make conformance` not in this slice's list).
+
+**Merge notes:**
+
+- **sys_poll** now registers its wait object before checking (a wake-up
+  on another CPU was lost before; IRQ handles made it visible).
+- **BKL users.** `bkl_lock()` now increments the depth *after* taking the
+  lock and may sleep at the gate when the depth was 0; `bkl_reacquire` too.
+  Code that takes the BKL with interrupts off or holding a spinlock at depth
+  0 (none today) would now be able to sleep there. `can_run_here()` calls
+  `bkl_may_run()`; a merge touching the scheduler's pick must keep it.
+- **Any new block request path** that waits for something a process does
+  must go through `ub_io` (the gate); a new client of a user-driven device
+  that can wait under the BKL needs the gate too.
+- **A new in-kernel driver offered to user space** calls
+  `udrv_register_blk/net` after its probe with a `rebind` (its S3 resume
+  path) and, for block devices, optionally `panic_takeover`.
+- `struct hdev` lost `dom` (now `bind->dom`) and gained `claim`, `priv`,
+  `bind`; `struct hirq` gained `unmask/ctx/index`; `struct file` gained
+  `bound`; `struct shm_obj` gained `devmem`; `struct task` gained
+  `bkl_parked`; `struct process` gained `drv_gate`; `struct udrv_kops` is
+  new. `net_set_device()` (stack.c) swaps the stack's NIC.
+- **1.x syscall table merges:** rows for SYS_DEVICE_RING/PIO/CTL in
+  `sys_table` (`kernel/core/handle.c`) and in `syscall_rights_table`.
+  `AURORA_ABI_MINOR` is 3 here.
+- **Suites that use NVMe or virtio-net** now run through the user-space
+  drivers; a test that needs the in-kernel path passes `drivers=kernel`
+  on the command line (`hwimage.build(cmdline=...)`).
+- init gained a third service (`drvsup`); the 2.1 merge note about moving
+  btd under the supervisor is answered by D-2.0c-10 (not moved).
+
+**Known cost:** vnetd's TCP receive throughput is a twentieth of the
+in-kernel driver's in the same boot (STATUS.md 2.0c table), so
+`network2`'s `tcp-throughput` gate fails with the default `drivers=user`;
+NVMe raw throughput halves. An interrupt-driven receive path (modern
+virtio with MSI-X) is the next step; until then a release could default
+the NIC to the kernel driver.
+
+**What 2.0e / later needs:** a device handle for USB interfaces once xHCI
+is in user space; MSI-X table pages kept out of the driver's BAR mapping
+(D-2.0c-11); confining virtio-net DMA needs a modern (non-legacy) virtio
+driver that negotiates ACCESS_PLATFORM; e1000e, AHCI, virtio-blk and HDA are
+still in the kernel; the gate pauses the system while a disk driver
+restarts (a VFS/PFS lock of their own would remove that).
+
+## 2.0b (capability handles) — branch `roadmap-2.0b`, built on `integration-1.6-1.8`
+
+Every descriptor-table entry is now a capability handle: object + rights
+bits (READ, WRITE, MAP, CONTROL, DUP, TRANSFER) + a random 22-bit tag.
+Entries are named by their slot (POSIX descriptor) or a tagged handle value,
+accepted by every call that takes a descriptor; forged, foreign and stale
+values fail with EBADF. Rights only shrink (dup, reduce, IPC passing with
+masks, spawn inheritance, derived device handles) and are checked from one
+table (`kernel/core/handle.c`) by the dispatcher and by the 2.0d ring's
+`prepare()`. New calls 300-310 (ABI 1.2), device/MMIO/IRQ/DMA handles on
+the test-only `capstub` device, and the 1.3 sandbox rebuilt on handles
+(`SYS_HANDLE_SANDBOX`; the `sandbox` tool now leaves the program only 0-2
+and `--keep FD`). Design: `docs/capabilities.md`; decisions D-2.0b-1..11;
+deprecations for 2.0e: `docs/abi/deprecations.md`; evidence and the suite
+matrix: STATUS.md 2.0b. `make caps` (7 scenarios, -smp 1 and 4); `make
+test` gains host suite `handle`; `make fuzz` gains target `handle`.
+
+**For 2.0c (user-space drivers):**
+
+- A driver process gets a device handle (`SYS_DEVICE_OPEN`, root, unsandboxed
+  — or handed one by a supervisor over a local socket) and derives MMIO
+  (`SYS_DEVICE_MMIO` -> memory-region handle, mmap MAP_SHARED), IRQ
+  (`SYS_DEVICE_IRQ`: read = wait + count, write = acknowledge, poll and ring
+  READ work) and DMA buffers (`SYS_DEVICE_DMA`: contiguous, mapped in the
+  device's own `dma_domain_create` domain; `SYS_HANDLE_INFO.dma_addr` is the
+  device address; unmapped with IOTLB invalidation when the last handle and
+  mapping go). Calls 311-319 are reserved for what 2.0c adds (e.g. revoke,
+  map a user buffer for DMA, set a fault handler).
+- To offer a real PCI device: add a `struct hdev` to `find_device()` in
+  `kernel/core/hdev.c` with (1) MMIO regions as memory-region objects over
+  the BAR's physical pages — today `struct shm_obj` owns RAM pages and
+  `shm_put` frees them; device memory needs a flag so the pages are not
+  freed and the user mapping is uncached (`mm_map_shared` maps write-back);
+  (2) `hirq_raise()` called from the device's interrupt handler — it is
+  task-context only today (it wakes sleepers and `file_poll_wake`), so add
+  an IRQ-safe path (count + deferred wake) and line masking until the
+  write that acknowledges; (3) `dma_domain_attach(dev->dom, pci_dev)` after
+  unbinding the kernel driver; (4) the supervisor revoking a crashed
+  driver's handles: closing the driver's table (process exit) already drops
+  MMIO/IRQ/DMA references and unmaps DMA grants.
+- capstub stays test-only (`#ifdef AURORA_TEST`); its "DMA" models a device
+  through `dma_lookup`, which is also what the 2.0c malicious-driver test
+  can use to show a fault.
+
+**For 2.0e (compatibility):** 2.0b removed nothing and every 1.x way of
+creating a descriptor gives full default rights, so 1.x binaries cannot
+observe a difference (`make conformance` runs the pinned 1.0 binaries:
+see STATUS). What 2.0b supersedes (`AURORA_SB_APPLY` path grants that keep
+every descriptor; `aurora_msg` passing) is in `docs/abi/deprecations.md`
+with what 2.0e must keep doing.
+
+**Merge notes for the integration branch:**
+
+- **Never write `p->fds[i].f` directly.** Entries need rights and a tag:
+  use `proc_fd_install` (default rights of the object), `proc_fd_install_r`
+  (explicit rights; received/duplicated handles) or `proc_fd_place`
+  (dup3-style into a given slot). Code that looks a descriptor up keeps
+  using `proc_fd_get` (it decodes handle values); code that needs a right
+  uses `proc_handle_get(p, fd, rights, &err)`. Index the table only with
+  the slot `proc_fd_slot()` returns, never with the user's value (it may be
+  a handle value).
+- **A new descriptor-taking system call** gets a row in `sys_table`
+  (`kernel/core/handle.c`) and in the host test `syscall_rights_table`; a
+  new ring opcode a case in `handle_aio_rights`. 1.1's calls 280-299 (not
+  in this base) need rows if they take descriptors.
+- `local_send`/`local_recv` gained parameters (masks; rights out, handle
+  values); `struct vma` gained `deny`; `struct shm_obj` gained `hflags`,
+  `dma_addr`, `release`, `priv`; `struct file` gained `hdev`, `hirq`; file
+  kinds `FK_DEVICE`, `FK_IRQ`.
+- `AURORA_ABI_MINOR` is 2 here; if another branch also raised it, take the
+  larger and keep both comments. The 1.1 table (`tests/abi/abi-1.1.h`) was
+  never written on this base; `abi_freeze.py --check` lists the additions.
+- `sys_sandbox` was split (`sandbox_enter`); a merge touching 1.3's
+  `sys_users.c` will conflict textually there only.
+- The display server is unchanged; it attaches its back buffer with a
+  handle that must have MAP and READ (always true today).
+
 ## 2.2 (Bluetooth audio) — branch `roadmap-2.2`, built on `roadmap-2.1`
 
 Aurora is an A2DP source: it pairs headphones/speakers (SSP Just Works,

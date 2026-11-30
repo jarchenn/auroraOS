@@ -11,6 +11,7 @@
  * the audit log (core/audit.c). */
 #include "core/process.h"
 #include "core/users.h"
+#include "core/file.h"
 #include "core/log.h"
 #include "core/time.h"
 #include "core/boot.h"
@@ -768,6 +769,8 @@ bool users_may_signal(const struct process *p, const struct process *t)
     return !p->sb || sb_contains(p->sb, t->sb);
 }
 
+static long sandbox_enter(struct process *p, struct sandbox *s);
+
 long sys_sandbox(struct process *p, uint64_t op, uint64_t uarg)
 {
     if (op == AURORA_SB_GET) {
@@ -792,6 +795,12 @@ long sys_sandbox(struct process *p, uint64_t op, uint64_t uarg)
         kfree(s);
         return r;
     }
+    return sandbox_enter(p, s);
+}
+
+/* Narrow-only check, then p is in s (which it owns from now on). */
+static long sandbox_enter(struct process *p, struct sandbox *s)
+{
     if (p->sb && !sb_subset(s, p->sb)) {
         deny(p, "sandbox-widen", "grants outside the current sandbox");
         kfree(s);
@@ -811,5 +820,74 @@ long sys_sandbox(struct process *p, uint64_t op, uint64_t uarg)
                 s->id, s->parent ? s->parent->id : 0, p->uid, p->pid, p->name, (s->flags & AURORA_SB_NET) ? 1 : 0,
                 (s->flags & AURORA_SB_DISPLAY) ? 1 : 0, (s->flags & AURORA_SB_IPC) ? 1 : 0, s->ndevs,
                 dirs[0] ? dirs : "-");
+    return 0;
+}
+
+/* 2.0b: the sandbox rebuilt on handles (D-2.0b-5). Directory grants are
+ * directory handles the caller holds, bounded by their rights; afterwards
+ * the process holds only the handles it kept. Everything is checked before
+ * anything changes. */
+long sys_handle_sandbox(struct process *p, uint64_t usb, uint64_t ugrants, uint64_t n)
+{
+    if (n > AURORA_HG_MAX)
+        return AE_INVAL;
+    struct aurora_handle_grant g[AURORA_HG_MAX];
+    if (n && copy_from_user(p, g, ugrants, n * sizeof g[0]))
+        return AE_FAULT;
+    struct aurora_sandbox *in = kmalloc(sizeof *in);
+    struct sandbox *s = kmalloc(sizeof *s);
+    long r = in && s ? 0 : AE_NOMEM;
+    if (!r)
+        r = copy_from_user(p, in, usb, sizeof *in);
+    if (!r && in->ndirs)
+        r = AE_INVAL; /* directories come from handles only */
+    if (!r)
+        r = sb_from_abi(in, s);
+    kfree(in);
+    uint32_t keep[PROC_MAX_FDS] = { 0 };
+    bool kept[PROC_MAX_FDS] = { false };
+    for (uint64_t i = 0; i < n && !r; i++) {
+        int slot = proc_fd_slot(p, g[i].handle);
+        if (g[i].reserved || !g[i].flags || (g[i].flags & ~(AURORA_HG_KEEP | AURORA_HG_DIR))) {
+            r = AE_INVAL;
+        } else if (slot < 0) {
+            r = AE_BADF;
+        } else if (g[i].flags & AURORA_HG_DIR) {
+            const struct fdesc *e = &p->fds[slot];
+            uint32_t want = g[i].rights & (AURORA_RIGHT_READ | AURORA_RIGHT_WRITE);
+            if (e->f->kind != FK_DIR) {
+                r = VFS_ENOTDIR;
+            } else if (!want || s->ndirs >= AURORA_SB_DIRS) {
+                r = AE_INVAL;
+            } else if ((want & ~e->rights) || !(e->rights & AURORA_RIGHT_TRANSFER)) {
+                if (p->sb)
+                    deny(p, "sandbox-widen", "a grant beyond the handle's rights");
+                r = AE_PERM;
+            } else {
+                str_copy(s->dirs[s->ndirs].path, e->f->path, sizeof s->dirs[0].path);
+                s->dirs[s->ndirs++].access = ((want & AURORA_RIGHT_READ) ? AURORA_SB_READ : 0) |
+                                             ((want & AURORA_RIGHT_WRITE) ? AURORA_SB_WRITE : 0);
+            }
+        }
+        if (!r && (g[i].flags & AURORA_HG_KEEP)) {
+            keep[slot] |= g[i].rights;
+            kept[slot] = true;
+        }
+    }
+    if (r) {
+        kfree(s);
+        return r;
+    }
+    r = sandbox_enter(p, s);
+    if (r)
+        return r;
+    for (int i = 0; i < PROC_MAX_FDS; i++) {
+        if (!p->fds[i].f)
+            continue;
+        if (kept[i])
+            p->fds[i].rights &= keep[i];
+        else
+            proc_fd_close(p, i);
+    }
     return 0;
 }

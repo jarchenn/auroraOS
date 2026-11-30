@@ -3,6 +3,7 @@
  * tree and futexes. Signals live in core/signal.c. Everything runs under
  * the BKL. */
 #include "core/process.h"
+#include "core/udrv.h"
 #include "core/users.h"
 #include "core/file.h"
 #include "core/pty.h"
@@ -162,34 +163,72 @@ static bool copy_to_mm(struct mm *m, uint64_t va, const void *src, size_t len)
 
 /* ---- descriptors ------------------------------------------------------------ */
 
-int proc_fd_install(struct process *p, struct file *f, int min, bool cloexec)
+static int fd_top(const struct process *p)
 {
     /* 0.9h: RLIMIT_NOFILE (0 means a slot that never had limits set) */
     uint64_t lim = p->rlim[AURORA_RLIMIT_NOFILE].cur;
-    int top = lim && lim < PROC_MAX_FDS ? (int)lim : PROC_MAX_FDS;
-    for (int i = min < 0 ? 0 : min; i < top; i++) {
-        if (!p->fds[i].f) {
-            p->fds[i].f = f;
-            p->fds[i].cloexec = cloexec;
-            return i;
-        }
-    }
-    return AE_MFILE;
+    return lim && lim < PROC_MAX_FDS ? (int)lim : PROC_MAX_FDS;
+}
+
+int proc_fd_install_r(struct process *p, struct file *f, int min, bool cloexec, uint32_t rights)
+{
+    return ht_install(p->fds, fd_top(p), f, min, cloexec, rights, (uint32_t)file_random64());
+}
+
+int proc_fd_install(struct process *p, struct file *f, int min, bool cloexec)
+{
+    return proc_fd_install_r(p, f, min, cloexec, file_default_rights(f));
+}
+
+void proc_fd_place(struct process *p, int i, struct file *f, bool cloexec, uint32_t rights)
+{
+    uint32_t old = p->fds[i].tag;
+    p->fds[i].f = f;
+    p->fds[i].cloexec = cloexec;
+    p->fds[i].rights = rights & AURORA_RIGHTS_ALL;
+    do
+        p->fds[i].tag = (uint32_t)file_random64() & HANDLE_TAG_MASK;
+    while (!p->fds[i].tag || p->fds[i].tag == old);
+}
+
+/* Fills slot i of a new process (spawn, kernel start). */
+static void fd_place(struct process *p, int i, struct file *f, uint32_t rights)
+{
+    proc_fd_place(p, i, f, false, rights);
+}
+
+int proc_fd_slot(struct process *p, int fd)
+{
+    return ht_slot(p->fds, PROC_MAX_FDS, fd);
 }
 
 struct file *proc_fd_get(struct process *p, int fd)
 {
-    return (fd >= 0 && fd < PROC_MAX_FDS) ? p->fds[fd].f : NULL;
+    int s = proc_fd_slot(p, fd);
+    return s < 0 ? NULL : p->fds[s].f;
+}
+
+struct file *proc_handle_get(struct process *p, int fd, uint32_t need, int *err)
+{
+    int s;
+    int r = ht_check(p->fds, PROC_MAX_FDS, fd, need, &s);
+    if (r == AE_ACCES) {
+        uint32_t acc = p->fds[proc_fd_slot(p, fd)].f->flags & AURORA_O_ACCMODE;
+        uint32_t missing = need & ~p->fds[proc_fd_slot(p, fd)].rights;
+        if (((missing & AURORA_RIGHT_READ) && acc == AURORA_O_WRONLY) ||
+            ((missing & AURORA_RIGHT_WRITE) && acc == AURORA_O_RDONLY))
+            r = AE_BADF;
+    }
+    *err = r;
+    return r ? NULL : p->fds[s].f;
 }
 
 int proc_fd_close(struct process *p, int fd)
 {
-    struct file *f = proc_fd_get(p, fd);
-    if (!f)
+    int s = proc_fd_slot(p, fd);
+    if (s < 0)
         return AE_BADF;
-    p->fds[fd].f = NULL;
-    p->fds[fd].cloexec = false;
-    file_put(f);
+    file_put(ht_take(p->fds, s));
     return 0;
 }
 
@@ -656,6 +695,7 @@ static int create_process(const char *path, const struct argblock *a, struct pro
     p->uid = uid;
     p->gid = gid;
     p->umask = parent ? parent->umask : 022;
+    p->drv_gate = parent && parent->drv_gate; /* 2.0c: the supervisor's drivers */
     p->start_ms = time_ms();
     if (parent) {
         p->parent = parent->pid;
@@ -669,10 +709,13 @@ static int create_process(const char *path, const struct argblock *a, struct pro
         /* Descriptors: the fd map, or inherit everything not close-on-exec. */
         if (sa) {
             for (uint32_t i = 0; i < sa->nfds && i < AURORA_SPAWN_FDS; i++) {
-                struct file *f = proc_fd_get(parent, sa->fd_map[i]);
-                if (f && file_inheritable(f)) { /* 2.0d: rings stay behind */
-                    file_ref(f);
-                    p->fds[i].f = f;
+                /* 2.0b: only handles with the transfer right go along,
+                 * with the rights they have. */
+                int s = proc_fd_slot(parent, sa->fd_map[i]);
+                struct file *f = s < 0 ? NULL : parent->fds[s].f;
+                if (f && file_inheritable(f) && (parent->fds[s].rights & AURORA_RIGHT_TRANSFER)) {
+                    file_ref(f); /* 2.0d: rings stay behind */
+                    fd_place(p, (int)i, f, parent->fds[s].rights);
                 }
             }
             if (sa->flags & AURORA_SPAWN_SETPGROUP)
@@ -695,9 +738,10 @@ static int create_process(const char *path, const struct argblock *a, struct pro
                         p->sig[i].handler = AURORA_SIG_DFL;
         } else {
             for (int i = 0; i < PROC_MAX_FDS; i++)
-                if (parent->fds[i].f && !parent->fds[i].cloexec && file_inheritable(parent->fds[i].f)) {
+                if (parent->fds[i].f && !parent->fds[i].cloexec && file_inheritable(parent->fds[i].f) &&
+                    (parent->fds[i].rights & AURORA_RIGHT_TRANSFER)) {
                     file_ref(parent->fds[i].f);
-                    p->fds[i].f = parent->fds[i].f;
+                    fd_place(p, i, parent->fds[i].f, parent->fds[i].rights);
                 }
         }
     } else {
@@ -715,13 +759,16 @@ static int create_process(const char *path, const struct argblock *a, struct pro
                 if (f) {
                     f->pty = ks->tty;
                     pty_ref(ks->tty);
-                    p->fds[i].f = f;
+                    fd_place(p, i, f, file_default_rights(f));
                 }
             }
         } else {
             int err;
-            for (int i = 0; i < 3; i++)
-                p->fds[i].f = file_open_device(p, "/dev/null", AURORA_O_RDWR, &err);
+            for (int i = 0; i < 3; i++) {
+                struct file *f = file_open_device(p, "/dev/null", AURORA_O_RDWR, &err);
+                if (f)
+                    fd_place(p, i, f, file_default_rights(f));
+            }
         }
     }
     struct interrupt_frame *fr = new_frame(ld.entry, ld.sp);
@@ -813,6 +860,7 @@ long proc_fork(struct process *p, const struct interrupt_frame *f)
     c->uid = p->uid;
     c->gid = p->gid;
     c->umask = p->umask;
+    c->drv_gate = p->drv_gate;
     memcpy(c->sig, p->sig, sizeof c->sig);
     set_tty(c, p->tty);
     c->start_ms = time_ms();
@@ -957,6 +1005,7 @@ static bool sigchld_ignored(const struct process *parent)
 static void teardown(struct process *p)
 {
     struct task *t = sched_current();
+    udrv_process_exit(p); /* 2.0c: a driver's device is revoked before its handles go */
     close_all(p);
     users_release(p);
     write_cr3(vmm_kernel_space());

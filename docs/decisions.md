@@ -3394,3 +3394,369 @@ Design and procedures: `docs/updates.md`. Evidence: STATUS.md "2.3".
   TLS hides what a machine downloads and stops trivial tampering on the way.
   Python's `ssl` module and slirp's host address are what the 0.9g TLS
   tests already use.
+
+## D-2.0b-1: the descriptor table is the handle table
+
+* **Choice:** a handle is an entry of the 0.6 descriptor table extended with
+  rights bits and a tag (`struct fdesc` in `core/handle.h`). The entry has
+  two names: its slot (the POSIX descriptor) and a handle value. Every call
+  that takes a descriptor accepts either; no second table, no second
+  namespace, no new object model.
+* **Why:** the roadmap's incremental path ("an fd table entry = object +
+  rights"). Every 1.x program and every 1.x call keeps working unchanged
+  (they never see a right they lack: every 1.x way of creating an entry
+  gives the full default rights), descriptor passing, spawn inheritance and
+  the 2.0d ring already move entries around, and `struct file` already is
+  the reference-counted kernel object every kind (file, socket, memory
+  region, ring) hangs from. A separate handle table would have needed a
+  translation at every call site and a second lifetime rule.
+
+## D-2.0b-2: handle values carry a random 22-bit tag
+
+* **Choice:** value = `AURORA_HANDLE_TAG (bit 30) | tag << 8 | slot`; the
+  tag is random (`file_random64`), nonzero, drawn whenever a slot is
+  filled, and never equal to the slot's previous tag. A value resolves only
+  if the slot is live and has exactly that tag.
+* **Why:** values must fit the `int32` descriptor fields frozen in 1.0
+  (`pollfd.fd`, `sqe.fd`, the `aurora_msg` arrays, `aurora_display_attach.fd`),
+  so a 64-bit sparse name or a pointer was not possible without breaking
+  those structures. A per-fill random tag makes a forged or guessed value
+  fail (1 in 4 million per try), a value from another process fail (tables
+  are per process and tags are independent), and a closed value stay dead
+  after its slot is reused, which a plain slot number cannot do. A
+  generation counter would have been guessable by counting.
+* **Limit:** descriptor numbers stay valid names (POSIX requires
+  lowest-free-slot reuse); they carry no tag. A "handles only" process mode
+  is a candidate for 2.x (deprecation list).
+
+## D-2.0b-3: six rights, one table, checked before the call
+
+* **Choice:** READ, WRITE, MAP, CONTROL, DUP, TRANSFER. Which call needs
+  which right on which argument is one array in `core/handle.c`
+  (`handle_sys_rights`, special cases for `fcntl` and `mmap`), checked once
+  in `syscall_dispatch` under the BKL before the call runs; the call then
+  finds the same entry. Missing right: `EACCES`, except READ/WRITE that the
+  open file's access mode lacks too, which stays POSIX's `EBADF`. A handle
+  that does not resolve is left to the call (its usual EBADF/ENOTSOCK).
+  Other checks sit where the object is used: `TRANSFER` in `local_send`
+  (both send paths) and spawn, `MAP|READ` in the display attach, and
+  `vma.deny` so `mprotect` cannot add a write the mapping's handle lacked.
+* **Why:** one auditable place instead of ~40 call sites, and the host
+  tests check the table itself. Few, coarse rights match what 2.0c needs
+  (map device memory, wait for IRQs, control the device) and what a
+  sandbox needs; per-operation bits (seek, stat, chmod...) would add ABI
+  without a user.
+
+## D-2.0b-4: rights only shrink
+
+* **Choice:** dup/dup3/F_DUPFD copy the rights; `SYS_HANDLE_DUP` and
+  `SYS_HANDLE_SEND` apply a mask; `SYS_HANDLE_REDUCE` clears bits in place;
+  1.x `SYS_SENDMSG` passes the sender's rights; spawn passes only entries
+  with TRANSFER, with their rights; derived device handles get
+  `intrinsic & parent`. No call sets a bit. fork copies the table.
+* **Why:** the acceptance criterion. The host tests check dup/reduce
+  exhaustively over every rights/mask pair, a randomized two-table model
+  (300,000 steps) and the fuzz target check that no entry ever has a bit
+  its object was minted without; `captest rights/ipc/ring/device` check it
+  in the kernel.
+
+## D-2.0b-5: the 1.3 sandbox rebuilt on handles
+
+* **Choice:** `SYS_HANDLE_SANDBOX(sb, grants, n)`: directory grants are
+  directory handles the caller holds (`AURORA_HG_DIR`, access bounded by
+  the handle's READ/WRITE rights, the handle needs TRANSFER, `sb->ndirs`
+  must be 0); afterwards every handle not named with `AURORA_HG_KEEP` is
+  closed and kept ones are reduced by their mask. Validation happens before
+  anything changes; narrowing is still checked against the current sandbox
+  (`sb_subset`, `sandbox-widen` audit). The kernel keeps the grants as
+  path + access in `struct sandbox` (the path a directory handle was opened
+  with), so all 1.3 checks (open, stat, create, exec, ...) are unchanged.
+  The `sandbox` tool uses the new call and keeps 0-2 (+ `--keep FD`).
+* **Why:** "a sandboxed app holds only the handles it was granted at
+  launch": in 1.3 it kept every inherited descriptor. Building grants from
+  handles means a grant can never exceed what the launcher itself holds
+  (inside a read-only sandbox, a directory handle is minted without WRITE,
+  so `sandbox --ro X sandbox --rw X` fails at the handle, not only at
+  `sb_subset`). `AURORA_SB_APPLY` keeps its 1.x meaning for 1.x binaries
+  (deprecation list).
+* **Not done:** device grants (`--dev`) and the service grants
+  (`--net`, `--display`, `--ipc`) are still path/flag policy checked when
+  a handle is minted; turning them into handles (a pre-connected display
+  socket, a network capability) is listed for 2.x.
+
+## D-2.0b-6: uid and mode bits decide the starting rights only
+
+* **Choice:** the existing 0.6/1.3 checks (mode bits, uid, sandbox paths)
+  run when a handle is minted and decide its rights; afterwards only the
+  rights are checked. New: a directory handle gets WRITE when the minter
+  could write there; a device handle can be minted only by root outside a
+  sandbox, but whoever is handed one may use it.
+* **Why:** the roadmap's "uid and mode bits become a policy layer on top".
+  The per-description access-mode checks inside the file code stay (they
+  agree with the rights by construction) so POSIX error codes are kept.
+
+## D-2.0b-7: device, MMIO, IRQ and DMA handles, tested with a stub
+
+* **Choice:** `core/hdev.c`: a device (`struct hdev`) has MMIO regions
+  (memory-region handles, `FK_SHM` with `AURORA_HINFO_MMIO`), IRQ lines
+  (`FK_IRQ`: read waits and returns the count, write acknowledges, poll and
+  ring reads work) and its own DMA domain (`dma_domain_create`); a DMA
+  buffer is physically contiguous memory mapped into that domain, unmapped
+  through `shm_obj.release` before its pages are freed. The only device in
+  2.0b is `capstub` (test builds), a software device whose "DMA" goes
+  through `dma_lookup` on its domain (and, without an IOMMU, its own grant
+  list).
+* **Why:** the roadmap gives 2.0b the handles and 2.0c the driver
+  framework. The stub tests the handle semantics (rights, derivation,
+  passing, revocation of a DMA grant on release) on every QEMU machine,
+  with and without VT-d (`AURORA_TEST_IOMMU=1` gives an IOVA, not a
+  physical address). Real MMIO needs uncached, non-RAM pages in a
+  memory-region object and the IRQ path needs `hirq_raise` from interrupt
+  context; both are 2.0c work (HANDOFF).
+
+## D-2.0b-8: the ring needs no handle flag
+
+* **Choice:** `sqe.fd` takes a descriptor or a handle value as is;
+  `prepare()` resolves it with `proc_handle_get` and the rights of
+  `handle_aio_rights(opcode)` (the same module as the system calls).
+* **Why:** the 2.0d handoff suggested an SQE flag; handle values are
+  disjoint from descriptor numbers (bit 30), so a flag would only add a
+  way to get it wrong. The host test checks that each ring operation needs
+  exactly the rights of the matching system call.
+
+## D-2.0b-9: ABI 1.2, additive; deprecations recorded for 2.0e
+
+* **Choice:** calls 300-310 (311-319 reserved for 2.0c), the rights and
+  `AURORA_HK_*` constants, `struct aurora_handle_info`, `aurora_hmsg`,
+  `aurora_handle_grant`, the capstub ioctls; `AURORA_ABI_MINOR` 2. Nothing
+  frozen in 1.0 changes (`abi_freeze.py --check` holds), the pinned 1.0
+  binaries run (`make conformance`), and abitest issues every new call.
+  What 2.0b supersedes is listed in `docs/abi/deprecations.md`.
+* **Why:** 2.0 may break the ABI only through 2.0e's compatibility layer;
+  2.0b did not need to break anything, so it does not, and leaves the
+  removal decisions to 2.0e with a list.
+
+## D-2.0b-10: how it is tested
+
+* **Choice:** `make caps` (`tools/caps_test.py`, `captest`) at -smp 1 and
+  4: forged/foreign/stale values, rights through dup/reduce/IPC/ring/spawn/
+  mmap, device handles, the sandbox; plus `caps-garbage`, an in-guest
+  model check of 200,000 random handle calls (forged and stale values
+  included). Host suite `handle` (exhaustive and randomized table checks)
+  and the libFuzzer/deterministic target `handle` over the table and
+  handle passing between two tables.
+* **Why:** the acceptance criteria are negative ("cannot use", "cannot
+  raise"); each needs both a directed test in the real kernel and a
+  randomized one against a model.
+
+## D-2.0b-11: windows are reached through handles, not kernel window objects
+
+* **Choice:** no kernel "window" object. A window is the display server's
+  object; a client reaches it through its connection (a `LOCAL` handle) and
+  its surfaces through `MEMORY` handles it passes over that connection, so
+  passing rights and reducing them work for windows as for anything else.
+  The display server attaches its back buffer only with MAP and READ.
+* **Why:** windows have lived in the user-space display server since 0.7;
+  a kernel window object would move compositing policy into the kernel.
+
+## D-2.0c-1: the driver ring is the 2.0d ring with the roles swapped, in the device's DMA domain
+
+* **Choice:** a driver serves the kernel through one physically contiguous
+  region per binding: a header page (requests at 1024, completions at
+  3072) and `entries` data slots. The kernel produces 32-byte requests and
+  consumes completions in the 2.0d CQE layout (`struct aurora_aio_cqe`:
+  `user_data` = request id, `res`, `flags` = received length). The region
+  is mapped into the binding's DMA domain, so the driver points the device
+  at a request's data directly (`data_dma + off`). The kernel keeps its own
+  indexes and a copy of every request, accepts a completion only for a
+  request posted in this binding (`id = seq << 8 | slot`), ignores and
+  counts anything else, and revokes a driver whose `cpl_tail` is more than
+  `entries` ahead. The portable half (`kernel/core/drv_ring.c`) is shared
+  with the host tests and the fuzzer.
+* **Alternatives:** reuse `aio_core` itself (it is built around the
+  program producing and the kernel consuming, with parking and a backlog
+  the driver direction does not need); copy data through a separate
+  buffer the driver owns (one more copy per block, two per frame); a
+  system call per request (no ring).
+* **Why:** the 2.0d trust model (never trust a program-written index or
+  entry, copy before use, completions cannot be lost) is exactly what a
+  driver ring needs, only mirrored; reusing the CQE keeps one completion
+  format in the ABI. Mapping the data area for the device makes NVMe PRPs
+  and virtio descriptors point straight into it: one kernel copy per block
+  (to/from the caller's buffer, as the in-kernel driver's bounce buffer),
+  none per frame in the driver.
+
+## D-2.0c-2: a block request waiting for a driver closes the BKL gate
+
+* **Choice:** while a block request waits for its user-space driver, the
+  waiting task closes a gate on the big kernel lock (`bkl_gate_begin` /
+  `bkl_gate_end`, `kernel/core/spinlock.c`) and sleeps as usual (the ticket
+  is released). Until it opens the gate only that task and processes
+  marked `drv_gate` (set by `SYS_DRV_SUPERVISE`, inherited by what such a
+  process spawns or forks, and set on a process when it binds a device)
+  may hold the BKL. A task taking the BKL fresh sleeps at the gate; a task
+  that slept inside the kernel holding it is not scheduled
+  (`bkl_may_run`, the scheduler's filter) and, if it was scheduled just
+  before the gate closed, gives the ticket back and yields (`bkl_parked`).
+* **Alternatives:** keep spinning under the BKL as the in-kernel drivers
+  do (the driver's system calls and page faults need the BKL: deadlock, and
+  at -smp 1 the driver never runs); drop the BKL while waiting (D-0.8-4:
+  PFS and the VFS would be re-entered in the middle of a commit); a lock of
+  their own for PFS and the VFS (the BKL's job until it is split up, much
+  larger than 2.0c); make the driver's request path free of system calls
+  (it still faults, and a dead driver must be restarted by a process).
+* **Why:** it keeps D-0.8-4's guarantee (nothing else runs inside PFS while
+  a request is in flight) and still lets the driver, and the supervisor
+  restarting a dead driver, make system calls. The cost is the one the
+  in-kernel drivers already had: the rest of the system waits for the disk
+  (`gate_waits` in `/dev/drivers` counts the waits). Rule that follows: the
+  supervisor and drivers must never touch files on a disk a user-space
+  driver serves. The network path does not wait (the stack polls the ring)
+  and never closes the gate.
+
+## D-2.0c-3: a DMA domain per driver process
+
+* **Choice:** binding a device creates a new domain for that process
+  (`dma_domain_create_for`, which keeps 2.0a's passthrough rule for QEMU's
+  legacy virtio devices) and attaches the device to it; DMA buffers and the
+  ring are mapped there and hold references to the binding; on revoke the
+  device is detached and the domain is destroyed when the last buffer is
+  released. The in-kernel driver's domain is kept for a fallback.
+* **Alternatives:** one domain per device for its whole life (2.0b's
+  capstub): a restarted driver would inherit the dead one's grants.
+* **Why:** a dead or revoked driver's grants disappear with it, and
+  `/dev/iommu` names the domain after the process ("nvme0 pid 8").
+
+## D-2.0c-4: replay what can be repeated, drop what cannot
+
+* **Choice:** requests are kept by the kernel, not in the ring. When a
+  driver goes, READ, WRITE, FLUSH and RECV requests it had are kept and
+  re-posted to the next driver in their original order with new ids (a
+  write's data is copied again from the caller's buffer, which is still
+  waiting); a READ that had completed but was not copied out yet is read
+  again; a SEND is completed with an error (dropped). A request that never
+  completes within 30 s revokes the driver.
+* **Alternatives:** fail in-flight requests with EIO (PFS would see an I/O
+  error mid-commit, the acceptance test's failure case); replay sends too
+  (a frame could go out twice; TCP retransmits anyway).
+* **Why:** block requests are synchronous, so a kept request is the last
+  one its caller issued and nothing depends on its effect yet; reading or
+  writing the same sectors again is idempotent. Transmitting is at most once.
+
+## D-2.0c-5: supervisor policy
+
+* **Choice:** `drvsup` restarts a driver that exits after 50 ms, doubling
+  to 2 s, reset after 10 s of running; after 5 crashes within 60 s it
+  gives up and asks the kernel to give the device back to its in-kernel
+  driver (`AURORA_DCTL_FALLBACK`). An exit after which the kernel already
+  holds the device (S3, the 15 s timeout) is not counted; the driver is
+  started again after 3 s, so that the work right after a resume (DHCP
+  renewal) is not cut by the hand-over (a handful of frames are lost
+  while the device changes hands). The policy is a portable module (`user/drv/policy.c`) with host
+  tests.
+* **Alternatives:** init's 1.x service restart (5 a minute, then stop: the
+  device would stay without a driver); restart forever.
+* **Why:** a transient crash costs a short pause, a driver that cannot run
+  costs at most five restarts before the system falls back to the code that
+  served it before.
+
+## D-2.0c-6: default `drivers=user`; the in-kernel drivers stay as the fallback
+
+* **Choice:** NVMe and virtio-net are offered to user space by default; the
+  boot option `drivers=kernel` offers nothing (the supervisor starts no
+  driver). Whatever the option, the in-kernel drivers probe at boot and
+  serve until a process takes the device, and take it back when no driver
+  comes within 15 s, when the supervisor gives up, and over S3.
+* **Alternatives:** default `kernel` (the user-space path would only run in
+  its own suite); a build-time choice (two images to test).
+* **Why:** the acceptance criteria are about the default system, so every
+  suite that uses NVMe or the network now exercises the drivers; the
+  fallback means a broken driver costs a pause, not a boot.
+
+## D-2.0c-7: hand-over at run time, by the first derived handle
+
+* **Choice:** the kernel boots with its drivers (`/home` on NVMe is mounted
+  before any process exists) and a device changes hands when its driver
+  process derives the first MMIO, IRQ, DMA, ring or port-I/O handle
+  (claim): the kernel's client (the blkdev operations of `nvme0`; the
+  stack's `struct netdev`) switches to the ring. Nothing is in flight at
+  that moment for block I/O (synchronous); a frame or two may be lost on
+  the network.
+* **Alternatives:** do not probe devices meant for user space (no `/home`
+  until init has started the driver; no fallback code path exercised at
+  every boot).
+* **Why:** keeps boot, `/home`, the installer and recovery independent of
+  user space, and makes "unbind the in-kernel driver" a switch of one
+  operations table, reversible.
+
+## D-2.0c-8: S3 gives devices back to the kernel
+
+* **Choice:** before tasks freeze, every user-driven device is revoked (its
+  driver killed) and re-initialised by its in-kernel driver, which then
+  suspends and resumes it as in 1.4; after resume the supervisor starts the
+  drivers again.
+* **Alternatives:** suspend/resume callbacks into the driver process (a
+  frozen process cannot answer; thawing drivers first needs an ordering
+  protocol between the freezer and the supervisor).
+* **Why:** reuses the crash path (revoke, restart, replay) and the tested
+  1.4 device code. Cost: a driver restart per sleep.
+
+## D-2.0c-9: crash dumps take the NVMe controller back, polled
+
+* **Choice:** the panic path's `panic_write` on a user-driven NVMe disk
+  resets the controller and recreates the admin queue and I/O queue pair 1
+  in the kernel's memory, polled, then writes the dump with the in-kernel
+  driver's polled writer (`nvme_panic_takeover`); with the IOMMU on it first
+  re-attaches the kernel's DMA domain.
+* **Alternatives:** no crash dumps while a driver process owns the disk.
+* **Why:** 1.8's crash dumps keep working with the default; the driver
+  process never runs again after a panic, so taking the device is safe.
+  Best effort, like the dump itself (a lock held by a stopped CPU in the
+  IOMMU code would stop it).
+
+## D-2.0c-10: Bluetooth stays on /dev/usbraw for now
+
+* **Choice:** btd keeps the 2.1 interim interface (`/dev/usbraw<N>`, the
+  claimed USB interface of the adapter, root only) and stays supervised by
+  init.
+* **Alternatives:** a device handle for the claimed interface derived like
+  the PCI devices above.
+* **Why:** a USB interface is not a PCI function: its "registers" are the
+  xHCI controller's, shared with the keyboard, mouse and storage, so it can
+  be offered only as transfers the in-kernel xHCI driver performs, which is
+  what the usbraw node already is. Opening it mints a 2.0b handle with
+  rights, so btd already holds exactly one capability for exactly one
+  interface. Moving the transport to a device handle (and btd under drvsup)
+  is a rename until the xHCI driver itself moves to user space, which is
+  not 2.0c. Listed in `docs/abi/deprecations.md` as a candidate.
+
+## D-2.0c-11: what a driver can and cannot touch
+
+* **Choice:** MMIO regions are the device's memory BARs (at most two,
+  16 MiB each), mapped uncached (`shm_obj.devmem`, PTE_PCD|PTE_PWT and a
+  software bit so the pages are never treated as RAM). Port I/O goes
+  through a system call checked against the device's I/O BAR
+  (`SYS_DEVICE_PIO`; no I/O permission bitmap). Interrupts: the kernel's
+  MSI-X/MSI vectors are forwarded and masked until acknowledged; INTx is
+  not forwarded (the driver polls). Revocation removes the driver's
+  mappings at once (it does not wait for the process to die) and turns bus
+  mastering off.
+* **Alternatives:** an I/O bitmap in the TSS per process (fast, but every
+  context switch would have to load it); masking an INTx line at the
+  IOAPIC (shared lines).
+* **Limits:** the NVMe MSI-X table is inside the BAR the driver maps: with
+  interrupt remapping (VT-d) a rewritten entry is blocked, without it a
+  malicious driver could send arbitrary MSI writes. An IOMMU fault revokes
+  the driver; faults logged before the current binding started are not
+  held against it.
+
+## D-2.0c-12: the network driver is virtio-net (legacy), polled like the kernel's
+
+* **Choice:** `vnetd` drives virtio-net (what `make network` and most suites
+  use); e1000e stays in the kernel. Like the in-kernel driver it polls (it
+  wakes on the ring doorbell or every 4 ms); its virtqueues are in its DMA
+  buffer and the frames in the ring.
+* **Why:** the roadmap asks for the NIC the network tests use. Under QEMU
+  the legacy virtio device bypasses the vIOMMU (D-2.0a), so this driver is
+  isolated as a process but its DMA is not confined; the malicious-driver
+  test uses the edu device instead.

@@ -244,9 +244,13 @@ static long prepare(struct aio_ring *r, struct process *p, struct aio_op *op)
 {
     const struct aurora_aio_sqe *s = &op->sqe;
     if (needs_fd(s->opcode)) {
-        struct file *f = proc_fd_get(p, s->fd);
+        /* 2.0b: fd is a descriptor or a handle value; the entry must hold
+         * the rights the operation needs (the same table as the system
+         * calls, core/handle.c), so a ring never does more than a call. */
+        int err;
+        struct file *f = proc_handle_get(p, s->fd, handle_aio_rights(s->opcode), &err);
         if (!f)
-            return AE_BADF;
+            return err;
         if (f->kind == FK_AIO)
             return AE_INVAL; /* no operations on rings: no reference cycles */
         op->f = f;

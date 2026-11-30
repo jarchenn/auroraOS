@@ -63,6 +63,10 @@ TARGETS = {
     "feed": ("fuzz_feed.c", ["user/update/feed.c", "user/update/ed25519.c", "kernel/fs/bootstate.c",
                              "kernel/lib/string.c", "kernel/lib/format.c", "kernel/lib/crc32.c"],
              ["-I", str(ROOT / "user/update")]),
+    # 2.0b: handle tables, rights tables and handle passing between two tables.
+    "handle": ("fuzz_handle.c", ["kernel/core/handle.c"], []),
+    # 2.0c: the driver request ring (kernel half) against a hostile driver.
+    "drvring": ("fuzz_drvring.c", ["kernel/core/drv_ring.c"], []),
     # 2.1: the Bluetooth host stack's parsers of radio and controller data
     # (one harness, tools/fuzz/harness/fuzz_bt.c, six entry points).
     "bthci": ("fuzz_bt.c", "BT", ["-DBT_TARGET=1"]),

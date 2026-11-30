@@ -42,7 +42,7 @@ def parse_enum(text):
         if not e:
             raise SystemExit(f"gen_syscall_ref: cannot parse enum line: {s!r}")
         name, num, comment = e.group(1), int(e.group(2)), e.group(3) or ""
-        if name.startswith("SYS_COUNT") or name in ("SYS_AIO_FIRST", "SYS_AIO_LAST"):  # range markers, not calls
+        if name.startswith("SYS_COUNT") or name in ("SYS_AIO_FIRST", "SYS_AIO_LAST", "SYS_HANDLE_FIRST", "SYS_HANDLE_LAST"):  # range markers, not calls
             continue
         calls.append({"name": name, "num": num, "comment": comment, "group": group})
     return calls

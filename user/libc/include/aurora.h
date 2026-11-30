@@ -57,6 +57,26 @@ int aurora_account_policy(void);                                    /* AURORA_PO
 int aurora_account_find(const char *name, uint32_t uid, struct aurora_account *out);
 int aurora_sandbox_apply(const struct aurora_sandbox *sb);
 int aurora_sandbox_get(struct aurora_sandbox *sb);
+
+/* 2.0b capability handles (aurora_abi.h, docs/capabilities.md). A handle
+ * is accepted wherever a descriptor is; these return handle values. */
+int aurora_handle_dup(int h, uint32_t rights, int flags);
+int aurora_handle_reduce(int h, uint32_t rights);
+int aurora_handle_info(int h, struct aurora_handle_info *out);
+int aurora_handle_close(int h);
+int aurora_handle_send(int sock, struct aurora_hmsg *m);
+int aurora_handle_recv(int sock, struct aurora_hmsg *m);
+int aurora_handle_sandbox(const struct aurora_sandbox *sb, const struct aurora_handle_grant *g, unsigned n);
+int aurora_device_open(const char *name, int flags);
+int aurora_device_mmio(int dev, unsigned index, int flags);
+int aurora_device_irq(int dev, unsigned index, int flags);
+int aurora_device_dma(int dev, uint64_t bytes, int flags);
+/* 2.0c: user-space drivers (docs/drivers.md) */
+int aurora_device_info(int dev, struct aurora_device_info *out);
+int aurora_device_ring(int dev, int flags);
+long aurora_device_pio(int dev, struct aurora_pio *io);
+int aurora_device_ctl(int dev, unsigned op, uint64_t arg);
+int aurora_drv_supervise(void);
 int aurora_audit(const char *text);
 int aurora_audit_stats(struct aurora_audit_stats *out);
 /* Reads a password: from the controlling terminal with echo off, or from

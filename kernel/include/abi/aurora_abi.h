@@ -25,7 +25,7 @@
  * (AURORA_AT_ABI_VERSION). 1.x raises the minor number when it adds;
  * the major number changes only with 2.0's compat layer. */
 #define AURORA_ABI_MAJOR 1
-#define AURORA_ABI_MINOR 1 /* 1.1: 2.0d rings (320-322), 2.1 usbraw/inject, OSK keys-seen */
+#define AURORA_ABI_MINOR 3 /* 1.1: 2.0d rings (320-322), 2.1 usbraw/inject, OSK keys-seen; 1.2: 2.0b handles (300-310); 1.3: 2.0c drivers (311-315) */
 #define AURORA_ABI_VERSION ((AURORA_ABI_MAJOR << 16) | AURORA_ABI_MINOR)
 
 enum aurora_syscall {
@@ -171,12 +171,33 @@ enum aurora_syscall {
     SYS_SANDBOX = 262,      /* (op AURORA_SB_*, struct aurora_sandbox *): narrow-only grants, inherited */
     SYS_AUDIT = 263,        /* (op AURORA_AUDIT_*, const char *text or buf, uint64 len) */
 
+    /* 2.0b: capability handles (numbers 300-319; see the 2.0b section and docs/capabilities.md) */
+    SYS_HANDLE_DUP = 300,     /* (h, uint32 rights mask, flags O_CLOEXEC) -> new handle with rights & mask */
+    SYS_HANDLE_REDUCE = 301,  /* (h, uint32 rights mask): rights &= mask, in place */
+    SYS_HANDLE_INFO = 302,    /* (h, struct aurora_handle_info *) */
+    SYS_HANDLE_CLOSE = 303,   /* (h) */
+    SYS_HANDLE_SEND = 304,    /* (local socket, const struct aurora_hmsg *) -> bytes */
+    SYS_HANDLE_RECV = 305,    /* (local socket, struct aurora_hmsg *) -> bytes (0 = peer closed) */
+    SYS_HANDLE_SANDBOX = 306, /* (const struct aurora_sandbox *, const struct aurora_handle_grant *, n) */
+    SYS_DEVICE_OPEN = 307,    /* (const char *name, flags O_CLOEXEC) -> device handle; root, not sandboxed */
+    SYS_DEVICE_MMIO = 308,    /* (device h, index, flags) -> memory-region handle (mmap it MAP_SHARED) */
+    SYS_DEVICE_IRQ = 309,     /* (device h, index, flags) -> IRQ handle (read waits, write acknowledges) */
+    SYS_DEVICE_DMA = 310,     /* (device h, uint64 bytes, flags) -> DMA buffer handle (memory region + device address) */
+    /* 2.0c: user-space drivers (see the 2.0c section and docs/drivers.md) */
+    SYS_DEVICE_INFO = 311,    /* (device h, struct aurora_device_info *) */
+    SYS_DEVICE_RING = 312,    /* (device h, flags O_CLOEXEC) -> memory-region handle of the request ring; binds the driver */
+    SYS_DEVICE_PIO = 313,     /* (device h, struct aurora_pio *) -> value read (port I/O inside the device's I/O BAR) */
+    SYS_DEVICE_CTL = 314,     /* (device h, AURORA_DCTL_* op, arg) */
+    SYS_DRV_SUPERVISE = 315,  /* (flags 0): the caller and what it spawns from now on are the driver supervisor */
+    SYS_HANDLE_FIRST = 300,
+    SYS_HANDLE_LAST = 319,    /* 316-319 reserved */
+
     /* 2.0d: asynchronous I/O rings (numbers 320-329; see the 2.0d section) */
     SYS_AIO_SETUP = 320,    /* (struct aurora_aio_params *) -> ring descriptor */
     SYS_AIO_ENTER = 321,    /* (ring, to_submit, min_complete, flags, int64 timeout_ns) -> SQEs consumed */
     SYS_AIO_STATS = 322,    /* (ring, struct aurora_aio_stats *) */
     SYS_AIO_FIRST = 320,
-    SYS_AIO_LAST = 329,     /* 323-329 reserved for 2.0b/2.0c (handles, registered buffers) */
+    SYS_AIO_LAST = 329,     /* 323-329 reserved for 2.0c (registered buffers) */
 };
 
 /* errno values (negated in system call results). Identical to newlib. */
@@ -1238,8 +1259,8 @@ struct aurora_audit_stats {
  * cq_head that makes the CQ look over-full as a full CQ.
  *
  * Every SQE produces exactly one CQE carrying its user_data. Objects are
- * named by descriptor (fd), resolved when the SQE is consumed (2.0b will
- * accept capability handles in the same field). Operations that would wait
+ * named by descriptor (fd), resolved when the SQE is consumed (2.0b: or by
+ * handle value, with the rights the operation needs). Operations that would wait
  * (data not there yet, a timer) are parked in the kernel and make progress
  * whenever a thread of the owning process is inside SYS_AIO_ENTER; there is
  * no kernel worker thread. CONNECT and FSYNC run to completion inside
@@ -1343,6 +1364,205 @@ struct aurora_aio_stats {
     uint32_t parked_now, backlog_now, sq_entries, cq_entries;
     uint32_t rings_open;       /* rings open in the whole system */
     uint32_t ops_parked;       /* operations parked in the whole system */
+};
+
+/* ---- 2.0b: capability handles ---------------------------------------------
+ * Every kernel object a process reaches (file, directory, pipe, socket,
+ * shared-memory or device-memory region, DMA buffer, IRQ, device, ring) is
+ * named by an entry of its handle table: the object plus rights bits. The
+ * entry has two names: its descriptor number (0..63, POSIX, what 1.x
+ * programs use) and a handle value (AURORA_HANDLE_TAG set, a random 22-bit
+ * tag that changes every time the slot is reused, then the slot), which
+ * every call taking a descriptor accepts. A guessed value, one from another
+ * process or one whose slot was closed and reused fails with EBADF.
+ *
+ * Rights only ever shrink: dup and send take `rights & mask`, reduce clears
+ * bits in place, derived handles (device -> MMIO/IRQ/DMA) never get a bit
+ * the parent lacks. A call that needs a right the entry lacks fails with
+ * EACCES (EBADF where POSIX says so: reading a handle that was opened
+ * write-only). uid and mode bits are the policy that decides which rights a
+ * new handle starts with (open, accept, device open); after that only
+ * rights are checked. */
+#define AURORA_HANDLE_TAG 0x40000000
+#define AURORA_RIGHT_READ 0x01u      /* read, recv, accept, getdents, IRQ wait */
+#define AURORA_RIGHT_WRITE 0x02u     /* write, send, ftruncate, fsync, IRQ acknowledge; PROT_WRITE mappings */
+#define AURORA_RIGHT_MAP 0x04u       /* mmap (files, shared memory, device memory, DMA buffers) */
+#define AURORA_RIGHT_CONTROL 0x08u   /* ioctl, fcntl(F_SETFL), fchmod, socket options/bind/listen/connect/shutdown, device MMIO/IRQ/DMA */
+#define AURORA_RIGHT_DUP 0x10u       /* dup, dup3, fcntl(F_DUPFD), SYS_HANDLE_DUP */
+#define AURORA_RIGHT_TRANSFER 0x20u  /* sending over a local socket, inheritance by a spawned child, sandbox grants */
+#define AURORA_RIGHTS_ALL 0x3fu
+
+/* SYS_HANDLE_INFO */
+#define AURORA_HK_FILE 1
+#define AURORA_HK_DIR 2
+#define AURORA_HK_PIPE 3
+#define AURORA_HK_SOCKET 4     /* TCP/UDP */
+#define AURORA_HK_LOCAL 5      /* local message socket (connected or listening) */
+#define AURORA_HK_MEMORY 6     /* shared memory, device memory or DMA buffer */
+#define AURORA_HK_DEVICE 7
+#define AURORA_HK_IRQ 8
+#define AURORA_HK_TERMINAL 9   /* pty either side, console */
+#define AURORA_HK_DEVNODE 10   /* other /dev nodes */
+#define AURORA_HK_RING 11      /* 2.0d I/O ring */
+#define AURORA_HINFO_DMA 1u    /* the memory region is a DMA buffer: dma_addr is valid */
+#define AURORA_HINFO_MMIO 2u   /* the memory region is device memory */
+struct aurora_handle_info {
+    int32_t handle;       /* the entry's handle value (canonical name) */
+    int32_t fd;           /* its descriptor number */
+    uint32_t kind;        /* AURORA_HK_* */
+    uint32_t rights;      /* AURORA_RIGHT_* */
+    uint32_t flags;       /* AURORA_HINFO_* */
+    uint32_t spare0;
+    uint64_t size;        /* memory regions: bytes; IRQ: interrupts counted so far */
+    uint64_t dma_addr;    /* DMA buffers: the device address */
+    uint64_t object;      /* an identifier of the object, equal for every handle to it (system-wide, not an address) */
+    uint64_t spare[2];
+};
+
+/* SYS_HANDLE_SEND/RECV over a connected local socket (the display-server
+ * protocol rides on these). Each sent handle needs AURORA_RIGHT_TRANSFER
+ * and travels with rights & rights[i] (no array: unchanged). Received
+ * handles are installed close-on-exec with exactly those rights; handles[]
+ * gets their handle values and rights[] (if given) their rights. */
+#define AURORA_HMSG_MAX 8
+struct aurora_hmsg {
+    uint64_t buf, len;     /* bytes */
+    uint64_t handles;      /* int32 array */
+    uint64_t rights;       /* uint32 array or 0 */
+    uint32_t nhandles;     /* in: sent / room; out: received */
+    uint32_t flags;        /* send: O_NONBLOCK; recv: O_NONBLOCK */
+    uint64_t spare[2];     /* must be zero */
+};
+
+/* SYS_HANDLE_SANDBOX: applies a sandbox built from handles and leaves the
+ * process holding only the granted ones. `sb` gives the flags and device
+ * paths (ndirs must be 0); every directory grant is a directory handle
+ * (AURORA_HG_DIR) whose rights bound the access (AURORA_RIGHT_READ ->
+ * read, AURORA_RIGHT_WRITE -> write). Every other handle is closed unless
+ * AURORA_HG_KEEP names it (it keeps its slot, with rights & mask). Narrow
+ * only, like AURORA_SB_APPLY (EPERM, audited). */
+#define AURORA_HG_KEEP 1u
+#define AURORA_HG_DIR 2u
+#define AURORA_HG_MAX 32
+struct aurora_handle_grant {
+    int32_t handle;
+    uint32_t rights;       /* mask */
+    uint32_t flags;        /* AURORA_HG_* */
+    uint32_t reserved;     /* must be zero */
+};
+
+/* Device handles (2.0b, for 2.0c user-space drivers). SYS_DEVICE_OPEN
+ * names a device the kernel offers for user-space driving ("capstub" is a
+ * software test device). Its handle's ioctls (AURORA_RIGHT_CONTROL) are
+ * device specific; for capstub: */
+#define AURORA_CAPSTUB_FIRE 0x4301      /* raise IRQ 0 `arg` times */
+#define AURORA_CAPSTUB_DMA_WRITE 0x4302 /* arg = struct aurora_capstub_dma *: the "device" writes `value` at dma_addr through its DMA domain */
+#define AURORA_CAPSTUB_MMIO_READ 0x4303 /* -> the 32-bit register 0 of MMIO region 0 as the device sees it */
+struct aurora_capstub_dma {
+    uint64_t dma_addr;
+    uint32_t value;
+    uint32_t spare;
+};
+
+/* ---- 2.0c: user-space drivers --------------------------------------------
+ * A driver process holds a device handle (SYS_DEVICE_OPEN by root, or
+ * passed by the supervisor) and derives MMIO (uncached device memory), IRQ
+ * and DMA-buffer handles from it. Deriving any of them, the request ring or
+ * port I/O *binds* the device to the calling process: the in-kernel driver
+ * stops using it, the device gets a new DMA domain of its own (with the
+ * IOMMU on it reaches only that process's DMA buffers and ring), and when
+ * the process dies the device is quiesced (bus mastering off), the domain
+ * goes and requests in flight wait for the next driver, which they are
+ * replayed to where that is safe (block I/O, receive buffers; never a
+ * transmitted frame). Devices: "nvme0" (block), "vnet0" (virtio-net), and
+ * in test builds "edu0" (QEMU's edu device: raw, no kernel client).
+ *
+ * IRQ handles: indexes 0..nirq-1 are the device's MSI-X/MSI vectors (an
+ * MSI-X vector is masked when it fires until the handle is written: the
+ * acknowledge); index nirq is the ring doorbell, raised by the kernel when
+ * it posts requests. */
+#define AURORA_DRV_RAW 0        /* no kernel client (test devices) */
+#define AURORA_DRV_BLK 1        /* block device: READ, WRITE, FLUSH */
+#define AURORA_DRV_NET 2        /* network card: SEND, RECV */
+#define AURORA_DSTATE_KERNEL 1  /* the in-kernel driver runs it */
+#define AURORA_DSTATE_USER 2    /* bound to a driver process */
+#define AURORA_DSTATE_WAITING 3 /* its driver died; requests wait for the next one */
+#define AURORA_DSTATE_IDLE 4    /* no driver (raw device not bound) */
+struct aurora_device_info {
+    char name[16];
+    uint16_t vendor, device;
+    uint8_t bus, dev, fn, class_code;
+    uint32_t kind;          /* AURORA_DRV_* */
+    uint32_t state;         /* AURORA_DSTATE_* */
+    int32_t owner_pid;      /* bound driver, or 0 */
+    uint32_t nmmio, nirq;   /* MMIO regions; hardware IRQ vectors (index nirq = doorbell) */
+    uint32_t pio_size;      /* bytes of the I/O BAR (0: none) */
+    uint32_t irq_mode;      /* 1 MSI-X, 2 MSI, 3 INTx (not forwarded: nirq = 0), 0 none */
+    uint32_t remapping;     /* 1: the IOMMU confines this device's DMA */
+    uint32_t spare0;
+    uint64_t mmio_size[2];
+    uint64_t binds, crashes, replayed, dropped, fallbacks, faults, irqs, requests;
+    uint64_t spare[4];
+};
+struct aurora_pio {
+    uint32_t offset;        /* inside the I/O BAR */
+    uint32_t width;         /* 1, 2 or 4 */
+    uint32_t write;         /* 1: write value */
+    uint32_t value;
+};
+#define AURORA_DCTL_KICK 1        /* completions are posted: the kernel reaps them */
+#define AURORA_DCTL_FALLBACK 2    /* (no driver bound) give the device back to the in-kernel driver */
+#define AURORA_DCTL_TEST_CRASH 3  /* test builds: arg = n; the ring header asks the driver to crash on its n-th request */
+#define AURORA_DCTL_TEST_VICTIM 4 /* test builds, edu0: arg = struct aurora_drv_victim *: a page never granted */
+
+/* The request ring (SYS_DEVICE_RING): one physically contiguous region,
+ * mapped into the device's DMA domain, so a driver points the device at a
+ * request's data directly (data_dma + off). The kernel produces requests
+ * and consumes completions; the driver the other way round (the 2.0d ring
+ * design with the roles swapped; completions are struct aurora_aio_cqe:
+ * user_data = the request's id, res = 0 / -errno, flags = bytes received).
+ * The kernel trusts nothing in the region: it keeps its own indexes and
+ * request copies, checks every completion's id and length, and a cpl_tail
+ * more than `entries` ahead revokes the driver. */
+#define AURORA_DRV_RING_MAGIC 0x31525644u /* "DVR1" */
+#define AURORA_DRV_OP_READ 1    /* device -> data[off, off + len): count sectors at lba */
+#define AURORA_DRV_OP_WRITE 2   /* data -> device */
+#define AURORA_DRV_OP_FLUSH 3
+#define AURORA_DRV_OP_SEND 4    /* transmit the frame data[off, off + len) */
+#define AURORA_DRV_OP_RECV 5    /* receive buffer data[off, off + len); the completion's flags = frame length */
+struct aurora_drv_req {
+    uint64_t id;
+    uint16_t op;
+    uint16_t flags;         /* 0 */
+    uint32_t len;
+    uint32_t off;           /* in the data area */
+    uint32_t count;         /* sectors (512 bytes) */
+    uint64_t lba;
+};
+struct aurora_drv_ring {
+    uint32_t magic, version, kind, entries; /* entries: requests = completions = data slots (power of two) */
+    uint32_t req_off, cpl_off, data_off, slot_size;
+    uint64_t data_dma;      /* device address of byte data_off */
+    uint64_t size;          /* bytes of the region */
+    uint32_t req_tail;      /* kernel: requests published */
+    uint32_t req_head;      /* driver: requests taken (informational) */
+    uint32_t cpl_tail;      /* driver: completions published */
+    uint32_t cpl_head;      /* kernel: completions consumed */
+    uint64_t sectors;       /* blk */
+    uint32_t max_sectors;   /* blk: per request */
+    uint32_t mtu;           /* net */
+    uint8_t mac[6];         /* net */
+    uint8_t pad[2];
+    uint32_t test_crash;    /* test builds: crash on this request number (1-based), 0 = never */
+    uint64_t generation;    /* bindings of this device so far */
+    uint64_t spare[8];
+};
+struct aurora_drv_victim {
+    uint64_t phys;          /* out: its physical address */
+    uint32_t fill;          /* in: byte it is filled with */
+    uint32_t check;         /* in 1: only report the first byte in `value` (phys in) */
+    uint32_t value;         /* out */
+    uint32_t spare;
 };
 
 #endif

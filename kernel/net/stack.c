@@ -23,6 +23,8 @@ struct net_config g_net;
 static struct task *net_task_ptr;
 static uint8_t txbuf[ETH_FRAME_MAX];
 static struct netdev ndev; /* 0.8g: the NIC in use */
+
+void net_set_device(const struct netdev *d) { ndev = *d; }
 static const uint8_t bcast_mac[6] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
 struct reasm_table g_reasm;
 static struct pf g_pf;

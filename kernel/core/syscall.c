@@ -46,6 +46,8 @@
 #include "drivers/hpet.h" /* 2.2: time_ns_fine for CLOCK_MONOTONIC_RAW */
 /* 2.0d */
 #include "core/sysio.h"
+#include "core/hdev.h"
+#include "core/udrv.h"
 #include "core/aio.h"
 
 #ifndef AURORA_VERSION
@@ -247,7 +249,13 @@ static long sys_open(struct process *p, uint64_t upath, uint32_t flags, uint32_t
                 return AE_NOMEM;
             str_copy(f->path, path, sizeof f->path);
             f->ino = st.ino;
-            int fd = proc_fd_install(p, f, 0, cloexec);
+            /* 2.0b: policy at minting: a directory handle carries the write
+             * right when mode bits, uid and the sandbox allow writing there
+             * (it bounds what a sandbox built from it may grant). */
+            uint32_t rights = file_default_rights(f);
+            if (may(p, &st, AURORA_W_OK) && (!p->sb || sb_allows(p->sb, path, AURORA_SB_WRITE)))
+                rights |= AURORA_RIGHT_WRITE;
+            int fd = proc_fd_install_r(p, f, 0, cloexec, rights);
             if (fd < 0)
                 file_put(f);
             return fd;
@@ -471,41 +479,44 @@ static long sys_getcwd(struct process *p, uint64_t ubuf, uint64_t size)
     return r ? r : (long)n;
 }
 
+/* 2.0b: a duplicate keeps the rights of the original (never more). */
 static long sys_dup3(struct process *p, int oldfd, int newfd, uint32_t flags)
 {
-    struct file *f = proc_fd_get(p, oldfd);
-    if (!f || newfd < 0 || newfd >= PROC_MAX_FDS)
+    int s = proc_fd_slot(p, oldfd);
+    if (s < 0 || newfd < 0 || newfd >= PROC_MAX_FDS)
         return AE_BADF;
     if (flags & ~(uint32_t)AURORA_O_CLOEXEC)
         return AE_INVAL; /* 1.0b: unknown flags are refused, so 1.x can define them */
-    if (oldfd == newfd)
+    if (s == newfd)
         return flags ? AE_INVAL : newfd;
+    struct file *f = p->fds[s].f;
+    uint32_t rights = p->fds[s].rights;
     file_ref(f);
     if (p->fds[newfd].f)
         proc_fd_close(p, newfd);
-    p->fds[newfd].f = f;
-    p->fds[newfd].cloexec = (flags & AURORA_O_CLOEXEC) != 0;
+    proc_fd_place(p, newfd, f, (flags & AURORA_O_CLOEXEC) != 0, rights);
     return newfd;
 }
 
 static long sys_fcntl(struct process *p, int fd, int cmd, uint64_t arg)
 {
-    struct file *f = proc_fd_get(p, fd);
-    if (!f)
+    int s = proc_fd_slot(p, fd);
+    if (s < 0)
         return AE_BADF;
+    struct file *f = p->fds[s].f;
     switch (cmd) {
     case AURORA_F_DUPFD:
     case AURORA_F_DUPFD_CLOEXEC: {
         if (arg >= PROC_MAX_FDS)
             return AE_INVAL;
         file_ref(f);
-        int n = proc_fd_install(p, f, (int)arg, cmd == AURORA_F_DUPFD_CLOEXEC);
+        int n = proc_fd_install_r(p, f, (int)arg, cmd == AURORA_F_DUPFD_CLOEXEC, p->fds[s].rights);
         if (n < 0)
             file_put(f);
         return n;
     }
-    case AURORA_F_GETFD: return p->fds[fd].cloexec ? AURORA_FD_CLOEXEC : 0;
-    case AURORA_F_SETFD: p->fds[fd].cloexec = (arg & AURORA_FD_CLOEXEC) != 0; return 0;
+    case AURORA_F_GETFD: return p->fds[s].cloexec ? AURORA_FD_CLOEXEC : 0;
+    case AURORA_F_SETFD: p->fds[s].cloexec = (arg & AURORA_FD_CLOEXEC) != 0; return 0;
     case AURORA_F_GETFL: return f->flags;
     case AURORA_F_SETFL:
         f->flags = (f->flags & ~(uint32_t)(AURORA_O_APPEND | AURORA_O_NONBLOCK)) |
@@ -561,6 +572,10 @@ static long sys_poll(struct process *p, uint64_t ufds, uint64_t n, int64_t timeo
     for (;;) {
         int ready = 0;
         bool sockets = false;
+        /* 2.0c: registered before the checks, so a wake-up on another CPU
+         * between a check and the block below is not lost (IRQ handles of
+         * user-space drivers are raised from interrupt context). */
+        sched_set_wait(&g_poll_wq);
         for (uint64_t i = 0; i < n; i++) {
             fds[i].revents = 0;
             if (fds[i].fd < 0)
@@ -576,18 +591,21 @@ static long sys_poll(struct process *p, uint64_t ufds, uint64_t n, int64_t timeo
         }
         uint64_t now = time_ms();
         if (ready || timeout_ms == 0 || (timeout_ms > 0 && now >= deadline)) {
+            sched_set_wait(NULL);
             if (n && copy_to_user(p, ufds, fds, n * sizeof fds[0]))
                 return AE_FAULT;
             return ready;
         }
-        if (task_interrupted(sched_current()))
+        if (task_interrupted(sched_current())) {
+            sched_set_wait(NULL);
             return AE_INTR;
+        }
         /* Sockets have no poll wakeup: re-check them every 10 ms. */
         uint64_t wait = timeout_ms < 0 ? 0 : deadline - now;
         if (sockets && (wait == 0 || wait > 10))
             wait = 10;
         uint64_t fl = irq_save();
-        sched_wait_on(&g_poll_wq, wait);
+        sched_block(wait);
         irq_restore(fl);
     }
 }
@@ -622,6 +640,7 @@ static long sys_mmap_shared(struct process *p, uint64_t addr, uint64_t len, uint
 {
     struct shm_obj *o;
     bool fresh = false;
+    uint8_t deny = 0;
     if (flags & AURORA_MAP_ANONYMOUS) {
         o = shm_create(len);
         if (!o)
@@ -635,6 +654,10 @@ static long sys_mmap_shared(struct process *p, uint64_t addr, uint64_t len, uint
         if (f->kind != FK_SHM)
             return AE_NOTSUP;
         o = f->shm;
+        /* 2.0b: a handle without the write right maps read-only for good
+         * (the dispatcher refused PROT_WRITE; mprotect may not add it). */
+        if (!(p->fds[proc_fd_slot(p, fd)].rights & AURORA_RIGHT_WRITE))
+            deny = VMA_W;
         if (off < 0 || (off & (PAGE_SIZE - 1)) || (uint64_t)off / PAGE_SIZE > o->npages ||
             len / PAGE_SIZE > o->npages - (uint64_t)off / PAGE_SIZE)
             return AE_INVAL;
@@ -643,6 +666,8 @@ static long sys_mmap_shared(struct process *p, uint64_t addr, uint64_t len, uint
     long r = place(p, addr, len, flags, &at);
     if (!r && mm_map_shared(&p->mm, at, len, prot_of(prot), o, (uint64_t)off / PAGE_SIZE))
         r = AE_NOMEM;
+    if (!r && deny)
+        mm_deny_prot(&p->mm, at, deny);
     if (fresh)
         shm_put(o); /* the region holds the object now (or nothing does) */
     return r ? r : (long)at;
@@ -1333,7 +1358,7 @@ int sysio_poll(struct file *f, int events) { return file_poll(f, events); }
 long sysio_send(struct process *p, struct file *f, uint64_t ubuf, uint64_t len)
 {
     if (f->kind == FK_LOCAL)
-        return local_send(p, f, ubuf, len, NULL, 0, false); /* file_nonblock() covers the ring */
+        return local_send(p, f, ubuf, len, NULL, NULL, 0, false); /* file_nonblock() covers the ring */
     if (f->kind != FK_SOCKET)
         return AE_NOTSOCK;
     if (sched_current()->aio_nowait && !(sock_poll(f->handle) & 6))
@@ -1344,7 +1369,7 @@ long sysio_send(struct process *p, struct file *f, uint64_t ubuf, uint64_t len)
 long sysio_recv(struct process *p, struct file *f, uint64_t ubuf, uint64_t len, uint64_t timeout_ms)
 {
     if (f->kind == FK_LOCAL)
-        return local_recv(p, f, ubuf, len, 0, NULL, NULL, false); /* no timeout on local sockets */
+        return local_recv(p, f, ubuf, len, 0, 0, false, NULL, NULL, false); /* no timeout on local sockets */
     if (f->kind != FK_SOCKET)
         return AE_NOTSOCK;
     if (sched_current()->aio_nowait && !(sock_poll(f->handle) & 5))
@@ -1487,7 +1512,7 @@ static long sys_sendmsg(struct process *p, int fd, uint64_t umsg)
     if (m.nfds && copy_from_user(p, fds, m.fds, m.nfds * sizeof fds[0]))
         return AE_FAULT;
     file_ref(f); /* 0.9: survive a concurrent close during a block (see SYS_READ) */
-    long r = local_send(p, f, m.buf, m.len, fds, m.nfds, (m.flags & AURORA_MSG_DONTWAIT) != 0);
+    long r = local_send(p, f, m.buf, m.len, fds, NULL, m.nfds, (m.flags & AURORA_MSG_DONTWAIT) != 0);
     file_put(f);
     return r;
 }
@@ -1504,7 +1529,7 @@ static long sys_recvmsg(struct process *p, int fd, uint64_t umsg)
         return AE_INVAL; /* 1.0b */
     uint32_t nfds = MIN(m.nfds, AURORA_MSG_FDS), flags = 0;
     file_ref(f); /* 0.9: survive a concurrent close during a block (see SYS_READ) */
-    long r = local_recv(p, f, m.buf, m.len, m.fds, &nfds, &flags, (m.flags & AURORA_MSG_DONTWAIT) != 0);
+    long r = local_recv(p, f, m.buf, m.len, m.fds, 0, false, &nfds, &flags, (m.flags & AURORA_MSG_DONTWAIT) != 0);
     file_put(f);
     if (r < 0)
         return r;
@@ -1749,6 +1774,16 @@ void syscall_dispatch(struct interrupt_frame *f)
     struct task *t = sched_current();
     uint64_t a = f->rdi, b = f->rsi, c = f->rdx, d = f->r10, e = f->r8, g = f->r9;
     long r;
+    /* 2.0b: the rights the call needs on its handle argument, checked in one
+     * place (core/handle.c has the table). A handle that is not live is left
+     * to the call itself (its usual EBADF/ENOTSOCK...). */
+    const uint64_t args[6] = { a, b, c, d, e, g };
+    int hi;
+    uint32_t need = handle_sys_rights(nr, args, &hi);
+    int herr = 0;
+    if (need && !proc_handle_get(p, (int)args[hi], need, &herr) && proc_fd_slot(p, (int)args[hi]) >= 0)
+        r = herr;
+    else
     switch (nr) {
     case SYS_EXIT: proc_exit((int)((a & 0xff) << 8), "");
     case SYS_THREAD_EXIT:
@@ -1836,7 +1871,10 @@ void syscall_dispatch(struct interrupt_frame *f)
         if ((c & AURORA_PROT_WRITE) && (c & AURORA_PROT_EXEC))
             r = AE_ACCES;
         else
-            r = mm_protect(&p->mm, a, b, prot_of(c)) ? AE_NOMEM : 0;
+        {
+            int pe = mm_protect(&p->mm, a, b, prot_of(c));
+            r = pe == -3 ? AE_ACCES : pe ? AE_NOMEM : 0; /* -3: 2.0b, beyond the handle's rights */
+        }
         break;
     case SYS_OPEN: r = sys_open(p, a, (uint32_t)b, (uint32_t)c); break;
     case SYS_CLOSE: r = proc_fd_close(p, (int)a); break;
@@ -1877,12 +1915,13 @@ void syscall_dispatch(struct interrupt_frame *f)
         break;
     }
     case SYS_DUP: {
-        struct file *fl = proc_fd_get(p, (int)a);
-        if (!fl) {
+        int s = proc_fd_slot(p, (int)a);
+        if (s < 0) {
             r = AE_BADF;
         } else {
+            struct file *fl = p->fds[s].f;
             file_ref(fl);
-            r = proc_fd_install(p, fl, 0, false);
+            r = proc_fd_install_r(p, fl, 0, false, p->fds[s].rights); /* 2.0b: same rights */
             if (r < 0)
                 file_put(fl);
         }
@@ -2173,6 +2212,23 @@ void syscall_dispatch(struct interrupt_frame *f)
     case SYS_AIO_SETUP: r = aio_setup(p, a); break;
     case SYS_AIO_ENTER: r = aio_enter(p, (int)a, b, c, d, (int64_t)e); break;
     case SYS_AIO_STATS: r = aio_stats(p, (int)a, b); break;
+    /* ---- 2.0b (numbers 300-319): capability handles ---- */
+    case SYS_HANDLE_DUP: r = sys_handle_dup(p, (int)a, b, c); break;
+    case SYS_HANDLE_REDUCE: r = sys_handle_reduce(p, (int)a, b); break;
+    case SYS_HANDLE_INFO: r = sys_handle_info(p, (int)a, b); break;
+    case SYS_HANDLE_CLOSE: r = proc_fd_close(p, (int)a); break;
+    case SYS_HANDLE_SEND: r = sys_handle_send(p, (int)a, b); break;
+    case SYS_HANDLE_RECV: r = sys_handle_recv(p, (int)a, b); break;
+    case SYS_HANDLE_SANDBOX: r = sys_handle_sandbox(p, a, b, c); break;
+    case SYS_DEVICE_OPEN: r = sys_device_open(p, a, b); break;
+    case SYS_DEVICE_MMIO: r = sys_device_mmio(p, (int)a, b, c); break;
+    case SYS_DEVICE_IRQ: r = sys_device_irq(p, (int)a, b, c); break;
+    case SYS_DEVICE_DMA: r = sys_device_dma(p, (int)a, b, c); break;
+    case SYS_DEVICE_INFO: r = sys_device_info(p, (int)a, b); break;    /* 2.0c */
+    case SYS_DEVICE_RING: r = sys_device_ring(p, (int)a, b); break;
+    case SYS_DEVICE_PIO: r = sys_device_pio(p, (int)a, b); break;
+    case SYS_DEVICE_CTL: r = sys_device_ctl(p, (int)a, b, c); break;
+    case SYS_DRV_SUPERVISE: r = sys_drv_supervise(p, a); break;
     default: r = AE_NOSYS; break;
     }
     TRACE(AURORA_TRC_SYSCALL, AURORA_TR_SYS_EXIT, nr, r);

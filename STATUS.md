@@ -1,4 +1,4 @@
-# Status — Aurora OS 1.0.0-rc2 (+ 2.0a IOMMU, + 2.0d async I/O rings, + 2.1 Bluetooth, + 2.2 Bluetooth audio, + 2.3 signed updates)
+# Status — Aurora OS 1.0.0-rc2 (+ 2.0a IOMMU, + 2.0b capability handles, + 2.0c user-space drivers, + 2.0d async I/O rings, + 2.1 Bluetooth, + 2.2 Bluetooth audio, + 2.3 signed updates)
 
 > **0.9.0** = the 0.8 drivers (real-hardware work, tested on QEMU device
 > models) merged with the 0.9 hardening. The summary of the final merged run
@@ -12,6 +12,201 @@
 > built on `roadmap-2.2` from `roadmap-2.1`; its section comes first.
 > **2.3 (signed system updates)** was built on `roadmap-2.3` from
 > `integration-1.6-1.8` (750bfce); its section follows 2.2's.
+
+## 2.0c: User-space driver framework
+
+Built on `roadmap-2.0c` from `roadmap-2.0b` (430dc89). NVMe and virtio-net
+run as processes (`nvmed`, `vnetd`) that receive device-memory, IRQ and
+DMA-buffer handles; a supervisor (`drvsup`, started by init) restarts a
+crashed driver, and the kernel replays the requests it had in flight where
+that is safe. Default `drivers=user`; `drivers=kernel` keeps the in-kernel
+drivers, which also remain the automatic fallback. Design:
+[docs/drivers.md](docs/drivers.md); decisions D-2.0c-1..12; 2.0e list:
+[docs/abi/deprecations.md](docs/abi/deprecations.md). Results: QEMU 11.1
+TCG on a shared Windows host with other agents' QEMU jobs, 2026-11-30.
+**All from QEMU device models; none from real hardware.**
+
+| Criterion | Status | Evidence |
+|---|---|---|
+| Drivers run as processes with device-memory, IRQ and DMA-buffer handles | implemented+tested | `make drivers` `bind` (nvmed: BAR0 via an MMIO handle, mapped uncached; MSI-X vector 1 forwarded to an IRQ handle, masked until acknowledged: 223 interrupts for 222 requests; queues and PRP lists in a DMA buffer); vnetd (port I/O through `SYS_DEVICE_PIO`, virtqueues in a DMA buffer) |
+| Real MMIO handles: no-free flag, uncached user mappings | implemented+tested | `shm_obj.devmem`, `PTE_PCD/PWT` + software bit `PTE_DEV` (never released as RAM, never reached through the direct map); every NVMe test |
+| Interrupt-safe IRQ path, masking until the driver acknowledges, MSI-X | implemented+tested | `hirq_raise` (atomic count, IRQ-safe wake), MSI-X entry masked in the handler and unmasked by the acknowledge; INTx not forwarded (D-2.0c-11) |
+| A DMA domain per driver process | implemented+tested | `iommu-drivers`: domains `"nvme0 pid 8"`, `"vnet0 pid 9"` in `/dev/iommu`; destroyed with the binding |
+| Unbind the in-kernel driver; fallback | implemented+tested | hand-over at run time (D-2.0c-7) in every NVMe/network suite; `giveup-fallback` (supervisor gives up after 5 crashes, the in-kernel driver completes the waiting write); `kernel-option` (`drivers=kernel`); 15 s no-driver timeout (code path, not forced by a test) |
+| Revoke a crashed driver's handles | implemented+tested | `revoke()`: bus mastering off, vectors masked, the driver's register/buffer/ring mappings removed at once, domain detached, SIGKILL if alive; derived handles never leave the process (no TRANSFER, not inherited or forked) |
+| Supervisor restarts drivers, replays safe requests | implemented+tested | `nvme-kill-fsync` (3 losses, 3 requests replayed), `nic-kill` (32 receive buffers replayed); host `drvring` (replay order, new ids, refill, sends dropped, completed reads re-read), `drvpolicy` |
+| NVMe in user space, block I/O through a request ring (2.0d design) | implemented+tested | D-2.0c-1; `bind`, `crashcheck-nvme` (1000 cut points, all pass, -smp 1 and 4, through nvmed) |
+| NIC in user space (virtio-net: what the network tests use) | implemented+tested | `make network` 10/10 and `network2` functional scenarios through vnetd; e1000e stays in the kernel (D-2.0c-12) |
+| **Acceptance 1**: killing the NVMe driver mid-write recovers without a reboot, all fsynced data survives | **pass** (-smp 1 and 4) | `nvme-kill-fsync`: PFS `/home` on NVMe, 400 write+fsync rounds while the driver crashes on a request in flight and is SIGKILLed twice; no error, no reboot; hard power-off; second boot: all 12 files match their last fsync |
+| **Acceptance 2**: killing the NIC driver drops connections, network back without a reboot | **pass** (-smp 1 and 4) | `nic-kill`: ping 3/3 and a new TCP echo after the restart; the open connection *survived* (TCP retransmitted) in every run |
+| **Acceptance 3**: a malicious driver cannot DMA outside its grants, the fault is logged | **pass** (-smp 1 and 4, VT-d model) | `malicious-dma`: 4 attacks from user space with edu (write/read a never-granted page, guard page, after close): 4 VT-d faults from edu's source id, each driver revoked and killed, victims unchanged; `malicious-dma-control` (no IOMMU: the attack reaches memory) |
+| **Acceptance 4**: process-handle isolation | **pass** | `make caps` 7/7 at -smp 1 and 4 |
+| Syscalls 311-319 only | done | 311-315 (ABI 1.3), 316-319 reserved; `abi_freeze.py --check` 1021/1021 + 270/270 |
+| USB raw access | **documented, not replaced** | btd stays on `/dev/usbraw` (D-2.0c-10); `make bt` 14/14 at -smp 1 and 4 |
+| S3 with user-space drivers | pass | `make power` 7/7 (-smp 1); the 100-cycle scenario with NVMe + virtio-net: drivers revoked and restarted every cycle (96 revocations "stopped for suspend" in one run). -smp 4: see below |
+| Throughput/latency cost reported | done | below |
+| Fuzz target for the driver protocol | done | libFuzzer `drvring`: 1800 s, 8,696,409 executions, 0 findings; corpus minimized to 311 |
+
+### Performance: user-space vs in-kernel drivers
+
+`make drivers` `perf`, -smp 1, median of 3 boots each of `drivers=kernel`
+and `drivers=user`, same test image and disk layout, TSC-timed (`bench`)
+except raw NVMe (`blktest`, guest clock) and ping (guest ms):
+
+| Measure | in-kernel | user space | change |
+|---|---|---|---|
+| PFS write+fsync, 16 x 64 KiB (`bench file`) | 2,672 KiB/s | 2,063 KiB/s | -23 % |
+| PFS read (`bench file`, cached) | 107,462 KiB/s | 81,599 KiB/s | -24 % |
+| raw NVMe write, 8 MB (`blktest`) | 40,816 KiB/s | 20,202 KiB/s | -51 % |
+| raw NVMe read, 8 MB | 41,667 KiB/s | 20,833 KiB/s | -50 % |
+| TCP send 4 MiB (virtio-net) | 7,801 KiB/s | 1,431 KiB/s | -82 % |
+| TCP receive 4 MiB | 4,535 KiB/s | 226 KiB/s | **-95 %** |
+| ping RTT to the host | 2 ms | 8.4 ms | +6.4 ms |
+
+The block cost is the round trip per request (doorbell, the driver's wake-up
+and system calls, the completion kick; under the gate) on a path that is
+synchronous one request at a time; it halves raw throughput and costs a
+quarter at the file level. The network cost is far larger, mainly on
+receive: vnetd polls (no interrupt from the legacy device) and a received
+frame waits for vnetd's poll and then the stack's, which multiplies the
+round-trip time; `network2`'s `tcp-throughput` gate (virtio-net receive
+above the 1.0g baseline of 504 KiB/s) **fails** with vnetd (receive
+227-264 KiB/s at -smp 1, 349-387 at -smp 4; send 1,066-1,758, above its
+554 baseline). Tried without effect: 48 instead of 32 receive buffers, a
+1 ms poll while traffic flows, not losing kicks that arrive while the stack
+is busy (kept). Not done: an interrupt-driven RX path (modern virtio with
+MSI-X), batching kicks. e1000e, still in the kernel, is unaffected
+(8-14 MB/s).
+
+### 2.0c suite matrix
+
+Test build; two `run_suites.py` invocations side by side (-smp 1 and -smp
+4) next to other agents' QEMU jobs. The first full pass found a
+deadlock at -smp 4 (a task parked by the BKL gate took the ticket twice:
+`crashcheck-nvme` hung) and a lost wake-up in `poll()` on SMP; both fixed,
+then everything was run again ("rerun" below). After the rerun three
+changes were made (the receive-path kick fix, the perf script's file
+count, a 3 s pause before restarting a driver after a suspend); `drivers`,
+`network` and `power` ran again on that final build.
+
+| Suite | -smp 1 | -smp 4 |
+|---|---|---|
+| `make drivers` (2.0c) | 9/9 incl. perf (final) | 8/8 (final) |
+| `make caps` | 7/7 | 7/7 |
+| `make smoke` | 5/5 | 5/5 |
+| `make integration` | 23/23 | 23/23 |
+| `make storage` | 5/5 | 5/5 |
+| `make storage2` | 8/8 | 8/8 |
+| `make network` | 10/10 (final) | 10/10 (final) |
+| `make network2` | 7/8: `tcp-throughput` fails (above) | 7/8: same |
+| crashcheck virtio | pass (1000 cuts) | pass |
+| crashcheck nvme (through nvmed) | pass (1000 cuts) | pass |
+| `make iommu` | 7/7 | 7/7 |
+| `make aio` | 9/9 | 9/9 |
+| `make hardening` | 9/9 | 9/9 |
+| `make power` | 7/7 (final) | 7/7 (final, after a test fix below) |
+| `make bt` | 14/14 | 14/14 |
+| `make test` (host) | 46/46 (incl. `drvring` 287, `drvpolicy` 70 checks, syscall reference, abi-freeze) | n/a |
+| `make fuzz` (corpus replay incl. `drvring`) | all ok | n/a |
+
+`make power` -smp 4: `s3-desktop-entry-points` failed twice on the 2.0c
+build and passed on the 2.0b build (built from `roadmap-2.0b` in a separate
+build directory): the test waited for the display server's resume marker
+and then for the Terminal's `systemctl: resumed` *after* it, and with one
+more process (drvsup) the Terminal now sometimes prints first; the marker
+was in the log every time. The test now looks for it from before the
+cycle (`tools/power_test.py`); 7/7 after that. `s3-virtio-net` failed once
+(no DHCP lease after the last resume: the renewal was lost while vnetd
+took the device back); drvsup now waits 3 s before restarting a driver
+after a suspend, and it passed in both later runs.
+
+`network2` `ssh-session` failed in the first pass at both -smp (the two
+runs created the same `build/ssh-venv` at once); it passed in the rerun.
+
+Not run: `make conformance` (pinned 1.0 binaries), `make syscall-fuzz`
+(the 1.0 agent is on its pre-existing stall; calls 311-315 are in its pool
+by number range), `make smp`, `make hardware`, `make tls`, `make posix`,
+`make desktop`, `make users`, `make media`, `make osk`, `make
+observability` except `crash-dump-backtrace`, which passed with nvmed
+bound (the dump was written through the panic take-over, D-2.0c-9) (the crash-dump path changed: D-2.0c-9, not exercised by a
+test here), `make btaudio`, the soaks. Known pre-existing: 128 MiB boots
+(D-INT-3).
+
+## 2.0b: Capability handles
+
+Built on `roadmap-2.0b` from `integration-1.6-1.8` (835c844). Every
+descriptor-table entry is a capability handle (object + rights + random
+tag), named by its slot or a tagged handle value; rights only shrink; one
+rights table serves the dispatcher and the 2.0d ring; device/MMIO/IRQ/DMA
+handles on the test device `capstub`; the 1.3 sandbox rebuilt on handles.
+Design: [docs/capabilities.md](docs/capabilities.md); decisions
+D-2.0b-1..11; 2.0e list: [docs/abi/deprecations.md](docs/abi/deprecations.md).
+Results: test build, QEMU 11.1 TCG on a shared Windows host with other QEMU
+jobs, 2026-11-30. **All from QEMU; none from real hardware.**
+
+| Criterion | Status | Evidence |
+|---|---|---|
+| Every kernel object reached through a handle with rights (memory region, IRQ, device, file, socket; window via its connection and surface handles, D-2.0b-11) | implemented+tested | `make caps` `caps-forge`, `caps-device`; `SYS_HANDLE_INFO` kinds |
+| Handles duplicated, reduced (never raised), passed over IPC | implemented+tested | `caps-rights`, `caps-ipc` (new `SYS_HANDLE_SEND/RECV` and 1.x `sendmsg`); host `handle` `dup_and_reduce_never_raise` (every rights x mask pair), `randomized_model` |
+| uid/mode bits as a policy layer | implemented+tested | minting only (D-2.0b-6): directory WRITE right from mode/uid/sandbox, device open root-only; `caps-device` (uid 1000 uses a passed device handle, cannot mint), `caps-sandbox` |
+| 1.3 sandbox on handles; holds only launch grants | implemented+tested | `SYS_HANDLE_SANDBOX`; `caps-sandbox` (`sandbox` tool child holds only 0-2 / + `--keep`); `make users` 4/4 at -smp 1 and 4 (sbtest 26/26 as alice and root, nested widen refused, 12/12 newer calls, audit) |
+| 2.0d ring `prepare()` checks handle and rights | implemented+tested | `caps-ring` (READ ok, WRITE/FSYNC -EACCES on a READ handle, forged/closed -EBADF); host `ring_rights_table` (ring == matching syscall) |
+| Syscalls 300-319: dup/reduce/info/close, send/recv, sandbox, device/MMIO/IRQ/DMA | implemented+tested (300-310; 311-319 reserved for 2.0c) | abitest group 1.2 issues every one (`make conformance` 134/134 calls) |
+| Device/IRQ/DMA handles for 2.0c, tested with a stub | implemented+tested (stub only) | `caps-device`: MMIO mapping seen by the device, IRQ count/poll/ring wait, DMA into the granted buffer only, blocked past/before it and after release; also with VT-d (`AURORA_TEST_IOMMU=1`, IOVA 0x100000) |
+| Cannot use a handle never given (forged, guessed, other process, closed+reused) | tested | `caps-forge` (8,014 forged values, child's values, spawned child, stale after reuse and dup2), `caps-garbage` (~25,000 forged/stale per run); host `forged_values_rejected`, `stale_value_after_reuse`, `foreign_table_values` |
+| Cannot raise rights (dup, reduce, IPC, ring, mmap/mprotect, spawn, derived) | tested | `caps-rights`, `caps-ipc`, `caps-ring`, `caps-device`; `caps-garbage` model check |
+| 1.x ABI kept; pinned 1.0 binaries run | tested | `abi_freeze.py --check` 1021/1021 + 270/270; `make conformance` pinned-1.0 6/6 at -smp 1 and 4; nothing removed (deprecation list) |
+| Fuzz target for handle calls / IPC passing | tested | libFuzzer `handle`: 600 s, 2,371,618 executions, 0 findings (corpus 275); in-guest `caps-garbage` 200,000 model-checked calls in ~3 s; `make syscall-fuzz` with 300-319 in the pool: 0 findings, runs cut short by a pre-existing stall (below) |
+
+### 2.0b suite matrix
+
+`roadmap-2.0b` at ca06688 (code identical to the later commits except
+sysfuzz), test build; two `run_suites.py` invocations side by side
+(-smp 1 and -smp 4) next to other agents' QEMU jobs.
+
+| Suite | -smp 1 | -smp 4 |
+|---|---|---|
+| `make caps` (2.0b) | 7/7 | 7/7 |
+| `make users` | 4/4 | 4/4 |
+| `make smoke` | 5/5 | 5/5 |
+| `make integration` | 22/23; re-run 23/23 | 23/23 |
+| `make posix` | 11/11 | 11/11 |
+| `make desktop` | 10/10 | 10/10 |
+| `make storage` | 5/5 | 5/5 |
+| `make network` | 10/10 | 10/10 |
+| `make hardening` | 9/9 | 9/9 |
+| `make aio` | 9/9 | 9/9 |
+| `make iommu` | 7/7 | 7/7 |
+| `make conformance` (incl. pinned 1.0) | 2/3, re-run 3/3 | 3/3 |
+| `make test` (host) | 44/44 (incl. `handle` 210,243 checks, syscall reference, abi-freeze) | n/a |
+| `make fuzz` (`handle` corpus replay) | ok, 275 inputs | n/a |
+| `make syscall-fuzz` (handle calls in the pool) | n/a | 0 panics / 0 UBSan / 0 lockdep in 3 runs, but each run stops making progress early (see below) |
+
+Failures in the matrix, both re-run on the same build:
+`process-memory-reclaimed` (-smp 1) saw 191,732 -> 191,620 KiB free over 10
+`hello` runs (limit 64 KiB); three isolated re-runs went *up* (+564,
++476, +484 KiB), i.e. background allocation noise during the long run, not
+a per-process leak. `abi-current` (-smp 1) failed one check, a `ping6` to
+slirp's IPv6 host timing out under load; the re-run passed 385/385.
+
+**Syscall fuzzer: pre-existing stall, not caused by 2.0b.** With the
+handle calls 300-319 added to the pool, two 15-minute runs (seed 0) and a
+7-minute run (seed 1) found no panic, UBSan or lockdep report (9.0 M, 11.6 M
+and 5.4 M calls; coverage up to 1,662 PCs), but each time all guest output
+stops at the same guest second for the same seed (232 s for seed 0, 108 s
+for seed 1) and the fuzzer makes no more progress. The same stall at 108 s
+happens with the handle calls removed from the pool, and with the unchanged
+pre-2.0b kernel and fuzzer built from `integration-1.6-1.8` (835c844) in a
+separate worktree: it is a pre-existing problem of this base (deterministic
+per seed, so reproducible with `--seed 1`), not investigated further here.
+The 1.0 section's 30-minute run predates the merges into this base.
+
+Not run: `make caps` under the IOMMU lane in full (only `caps-device`
+and `caps-ring` with `AURORA_TEST_IOMMU=1`), `make smp`, `make hardware`,
+`make tls`, crashcheck, `make storage2`, `make network2`, `make media`,
+`make power`, `make bt`/`btaudio`, `make osk`, `make observability`, the
+soaks. Known pre-existing: 128 MiB boots fail (D-INT-3; the minimum is 256
+MiB).
 
 ## 2.2: Bluetooth audio (A2DP source, AVRCP)
 

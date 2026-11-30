@@ -98,6 +98,14 @@ entry; the kernel's initial stack has 11 auxv pairs instead of 10).
   the ABI only behind a compatibility layer that keeps ABI 1.x binaries
   (e.g. the pinned ones in `tests/pinned-1.0/`) running; `make
   conformance` checks exactly that.
+* **2.0b (capability handles, calls 300-310, ABI 1.2)**: additions only.
+  Descriptor fields now also take handle values, and a reduced handle can
+  make a call fail with `EACCES`; neither can happen to a 1.x program. A
+  merge that adds a descriptor-taking call must add its row to the rights
+  table in `kernel/core/handle.c` (and the host test `handle`); code that
+  installs a descriptor must use `proc_fd_install`/`proc_fd_install_r`
+  (never write `p->fds[i]` directly: the entry needs rights and a tag).
+  Superseded 1.x interfaces: [deprecations.md](deprecations.md).
 * **2.1 (Bluetooth)**: any new device node or ioctl structure follows the
   same rules; a Bluetooth audio path that feeds the mixer speaks protocol 1
   with the version byte.

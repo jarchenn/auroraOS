@@ -22,5 +22,8 @@ struct netdev {
     void (*wait)(uint64_t ms);
 };
 bool e1000e_init(uint8_t mac[6], struct netdev *out);
+/* 2.0c: the stack switches to another implementation of its NIC (a
+ * user-space driver's ring, or back). Under the BKL. */
+void net_set_device(const struct netdev *d);
 
 #endif

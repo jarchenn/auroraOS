@@ -22,7 +22,7 @@ their layouts are in `kernel/include/abi/aurora_abi.h`, are checked
 against the libc at compile time (`user/libc/src/abi_check.c`) and against
 the frozen 1.0 table in the kernel, libc and host builds.
 
-## Calls (123)
+## Calls (139)
 
 Arguments and results are as written in the ABI header. "libc" lists the
 functions in Aurora's libc layer (`user/libc/src`) that issue the call. A "-"
@@ -208,6 +208,32 @@ takes and return 0 (actions) or the value asked for (getters), or -errno.
 | 261 | `SYS_ACCOUNT` | (op AURORA_ACCT_*, const void *arg, void *buf, uint64 len) | - |  | `aurora_account_list`, `aurora_account_add`, `aurora_account_passwd`, `aurora_account_delete`, `aurora_account_policy` |
 | 262 | `SYS_SANDBOX` | (op AURORA_SB_*, struct aurora_sandbox *) | - | narrow-only grants, inherited | `aurora_sandbox_apply`, `aurora_sandbox_get` |
 | 263 | `SYS_AUDIT` | (op AURORA_AUDIT_*, const char *text or buf, uint64 len) | - |  | `aurora_audit`, `aurora_audit_stats` |
+
+### 2.0b: capability handles (numbers 300-319; see the 2.0b section and docs/capabilities.md)
+
+| No. | Call | Arguments | Result | Notes | libc |
+|---:|---|---|---|---|---|
+| 300 | `SYS_HANDLE_DUP` | (h, uint32 rights mask, flags O_CLOEXEC) | new handle with rights & mask |  | `aurora_handle_dup` |
+| 301 | `SYS_HANDLE_REDUCE` | (h, uint32 rights mask) | - | rights &= mask, in place | `aurora_handle_reduce` |
+| 302 | `SYS_HANDLE_INFO` | (h, struct aurora_handle_info *) | - |  | `aurora_handle_info` |
+| 303 | `SYS_HANDLE_CLOSE` | (h) | - |  | `aurora_handle_close` |
+| 304 | `SYS_HANDLE_SEND` | (local socket, const struct aurora_hmsg *) | bytes |  | `aurora_handle_send` |
+| 305 | `SYS_HANDLE_RECV` | (local socket, struct aurora_hmsg *) | bytes (0 = peer closed) |  | `aurora_handle_recv` |
+| 306 | `SYS_HANDLE_SANDBOX` | (const struct aurora_sandbox *, const struct aurora_handle_grant *, n) | - |  | `aurora_handle_sandbox` |
+| 307 | `SYS_DEVICE_OPEN` | (const char *name, flags O_CLOEXEC) | device handle | root, not sandboxed | `aurora_device_open` |
+| 308 | `SYS_DEVICE_MMIO` | (device h, index, flags) | memory-region handle (mmap it MAP_SHARED) |  | `aurora_device_mmio` |
+| 309 | `SYS_DEVICE_IRQ` | (device h, index, flags) | IRQ handle (read waits, write acknowledges) |  | `aurora_device_irq` |
+| 310 | `SYS_DEVICE_DMA` | (device h, uint64 bytes, flags) | DMA buffer handle (memory region + device address) |  | `aurora_device_dma` |
+
+### 2.0c: user-space drivers (see the 2.0c section and docs/drivers.md)
+
+| No. | Call | Arguments | Result | Notes | libc |
+|---:|---|---|---|---|---|
+| 311 | `SYS_DEVICE_INFO` | (device h, struct aurora_device_info *) | - |  | `aurora_device_info` |
+| 312 | `SYS_DEVICE_RING` | (device h, flags O_CLOEXEC) | memory-region handle of the request ring | binds the driver | `aurora_device_ring` |
+| 313 | `SYS_DEVICE_PIO` | (device h, struct aurora_pio *) | value read (port I/O inside the device's I/O BAR) |  | `aurora_device_pio` |
+| 314 | `SYS_DEVICE_CTL` | (device h, AURORA_DCTL_* op, arg) | - |  | `aurora_device_ctl` |
+| 315 | `SYS_DRV_SUPERVISE` | (flags 0) | - | the caller and what it spawns from now on are the driver supervisor | `aurora_drv_supervise` |
 
 ### 2.0d: asynchronous I/O rings (numbers 320-329; see the 2.0d section)
 

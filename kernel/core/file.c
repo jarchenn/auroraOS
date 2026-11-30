@@ -17,6 +17,7 @@
 #include "kalloc.h"
 #include "core/devnode.h"
 #include "core/aio.h"
+#include "core/hdev.h"
 #include "lib.h"
 
 #define IO_CHUNK 4096
@@ -101,6 +102,34 @@ void file_put(struct file *f)
 
 bool file_is_socket(const struct file *f) { return f && f->kind == FK_SOCKET; }
 
+uint32_t file_default_rights(const struct file *f)
+{
+    if (f->kind == FK_DEVICE)
+        return AURORA_RIGHTS_ALL;
+    return handle_default_rights(f->flags, f->kind == FK_SHM || f->kind == FK_VFS);
+}
+
+uint32_t file_handle_kind(const struct file *f)
+{
+    switch (f->kind) {
+    case FK_VFS: return AURORA_HK_FILE;
+    case FK_DIR: return AURORA_HK_DIR;
+    case FK_PIPE_R:
+    case FK_PIPE_W: return AURORA_HK_PIPE;
+    case FK_SOCKET: return AURORA_HK_SOCKET;
+    case FK_LOCAL:
+    case FK_LISTEN: return AURORA_HK_LOCAL;
+    case FK_SHM: return AURORA_HK_MEMORY;
+    case FK_DEVICE: return AURORA_HK_DEVICE;
+    case FK_IRQ: return AURORA_HK_IRQ;
+    case FK_TTY:
+    case FK_PTM:
+    case FK_CONSOLE: return AURORA_HK_TERMINAL;
+    case FK_AIO: return AURORA_HK_RING;
+    default: return AURORA_HK_DEVNODE;
+    }
+}
+
 bool file_nonblock(const struct file *f)
 {
     if (f->flags & AURORA_O_NONBLOCK)
@@ -109,7 +138,7 @@ bool file_nonblock(const struct file *f)
     return t && t->aio_nowait;
 }
 
-bool file_inheritable(const struct file *f) { return f && f->kind != FK_AIO; }
+bool file_inheritable(const struct file *f) { return f && f->kind != FK_AIO && !f->bound; }
 
 struct file *file_shm_create(uint64_t bytes, int *err)
 {
@@ -412,9 +441,10 @@ long file_read(struct process *p, struct file *f, uint64_t ubuf, uint64_t len)
     }
     case FK_TTY: return pty_read(p, f->pty, ubuf, len, file_nonblock(f));
     case FK_PTM: return ptm_read(p, f, ubuf, len);
-    case FK_LOCAL: return local_recv(p, f, ubuf, len, 0, NULL, NULL, false);
+    case FK_LOCAL: return local_recv(p, f, ubuf, len, 0, 0, false, NULL, NULL, false);
     case FK_INPUT: return input_dev_read(p, f, ubuf, len);
     case FK_DEV8: return dev8_read(p, f, ubuf, len);
+    case FK_IRQ: return hirq_read(p, f, ubuf, len);
     default: return AE_BADF;
     }
 }
@@ -459,8 +489,9 @@ long file_write(struct process *p, struct file *f, uint64_t ubuf, uint64_t len)
         }
         return (long)len;
     }
-    case FK_LOCAL: return local_send(p, f, ubuf, len, NULL, 0, false);
+    case FK_LOCAL: return local_send(p, f, ubuf, len, NULL, NULL, 0, false);
     case FK_DEV8: return dev8_write(p, f, ubuf, len);
+    case FK_IRQ: return hirq_write(p, f, ubuf, len);
     default: return AE_BADF;
     }
 }
@@ -694,6 +725,8 @@ long file_ioctl(struct process *p, struct file *f, uint64_t req, uint64_t arg)
         return input_dev_ioctl(p, f, req, arg);
     if (f->kind == FK_DEV8)
         return dev8_ioctl(p, f, req, arg);
+    if (f->kind == FK_DEVICE)
+        return hdev_ioctl(p, f, req, arg);
     if (req == AURORA_FIONREAD && (f->kind == FK_PIPE_R)) {
         int32_t n = (int32_t)(f->pipe->w - f->pipe->r);
         return copy_to_user(p, arg, &n, sizeof n);
@@ -741,6 +774,9 @@ int file_poll(struct file *f, int events)
         break;
     case FK_AIO:
         r = aio_ring_poll(f->aio, events);
+        break;
+    case FK_IRQ:
+        r = hirq_poll(f, events);
         break;
     case FK_SOCKET: {
         int s = sock_poll(f->handle);
