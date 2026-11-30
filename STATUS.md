@@ -1,4 +1,4 @@
-# Status — Aurora OS 1.0.0-rc2 (+ 2.0a IOMMU, + 2.0d async I/O rings, + 2.1 Bluetooth, + 2.2 Bluetooth audio)
+# Status — Aurora OS 1.0.0-rc2 (+ 2.0a IOMMU, + 2.0b capability handles, + 2.0d async I/O rings, + 2.1 Bluetooth, + 2.2 Bluetooth audio)
 
 > **0.9.0** = the 0.8 drivers (real-hardware work, tested on QEMU device
 > models) merged with the 0.9 hardening. The summary of the final merged run
@@ -10,6 +10,82 @@
 > **2.1 (Bluetooth: adapter and input devices)** was built on `roadmap-2.1`
 > from `roadmap-2.0d`; its section follows. **2.2 (Bluetooth audio)** was
 > built on `roadmap-2.2` from `roadmap-2.1`; its section comes first.
+
+## 2.0b: Capability handles
+
+Built on `roadmap-2.0b` from `integration-1.6-1.8` (835c844). Every
+descriptor-table entry is a capability handle (object + rights + random
+tag), named by its slot or a tagged handle value; rights only shrink; one
+rights table serves the dispatcher and the 2.0d ring; device/MMIO/IRQ/DMA
+handles on the test device `capstub`; the 1.3 sandbox rebuilt on handles.
+Design: [docs/capabilities.md](docs/capabilities.md); decisions
+D-2.0b-1..11; 2.0e list: [docs/abi/deprecations.md](docs/abi/deprecations.md).
+Results: test build, QEMU 11.1 TCG on a shared Windows host with other QEMU
+jobs, 2026-11-30. **All from QEMU; none from real hardware.**
+
+| Criterion | Status | Evidence |
+|---|---|---|
+| Every kernel object reached through a handle with rights (memory region, IRQ, device, file, socket; window via its connection and surface handles, D-2.0b-11) | implemented+tested | `make caps` `caps-forge`, `caps-device`; `SYS_HANDLE_INFO` kinds |
+| Handles duplicated, reduced (never raised), passed over IPC | implemented+tested | `caps-rights`, `caps-ipc` (new `SYS_HANDLE_SEND/RECV` and 1.x `sendmsg`); host `handle` `dup_and_reduce_never_raise` (every rights x mask pair), `randomized_model` |
+| uid/mode bits as a policy layer | implemented+tested | minting only (D-2.0b-6): directory WRITE right from mode/uid/sandbox, device open root-only; `caps-device` (uid 1000 uses a passed device handle, cannot mint), `caps-sandbox` |
+| 1.3 sandbox on handles; holds only launch grants | implemented+tested | `SYS_HANDLE_SANDBOX`; `caps-sandbox` (`sandbox` tool child holds only 0-2 / + `--keep`); `make users` 4/4 at -smp 1 and 4 (sbtest 26/26 as alice and root, nested widen refused, 12/12 newer calls, audit) |
+| 2.0d ring `prepare()` checks handle and rights | implemented+tested | `caps-ring` (READ ok, WRITE/FSYNC -EACCES on a READ handle, forged/closed -EBADF); host `ring_rights_table` (ring == matching syscall) |
+| Syscalls 300-319: dup/reduce/info/close, send/recv, sandbox, device/MMIO/IRQ/DMA | implemented+tested (300-310; 311-319 reserved for 2.0c) | abitest group 1.2 issues every one (`make conformance` 134/134 calls) |
+| Device/IRQ/DMA handles for 2.0c, tested with a stub | implemented+tested (stub only) | `caps-device`: MMIO mapping seen by the device, IRQ count/poll/ring wait, DMA into the granted buffer only, blocked past/before it and after release; also with VT-d (`AURORA_TEST_IOMMU=1`, IOVA 0x100000) |
+| Cannot use a handle never given (forged, guessed, other process, closed+reused) | tested | `caps-forge` (8,014 forged values, child's values, spawned child, stale after reuse and dup2), `caps-garbage` (~25,000 forged/stale per run); host `forged_values_rejected`, `stale_value_after_reuse`, `foreign_table_values` |
+| Cannot raise rights (dup, reduce, IPC, ring, mmap/mprotect, spawn, derived) | tested | `caps-rights`, `caps-ipc`, `caps-ring`, `caps-device`; `caps-garbage` model check |
+| 1.x ABI kept; pinned 1.0 binaries run | tested | `abi_freeze.py --check` 1021/1021 + 270/270; `make conformance` pinned-1.0 6/6 at -smp 1 and 4; nothing removed (deprecation list) |
+| Fuzz target for handle calls / IPC passing | tested | libFuzzer `handle`: 600 s, 2,371,618 executions, 0 findings (corpus 275); in-guest `caps-garbage` 200,000 model-checked calls in ~3 s; `make syscall-fuzz` with 300-319 in the pool: 0 findings, runs cut short by a pre-existing stall (below) |
+
+### 2.0b suite matrix
+
+`roadmap-2.0b` at ca06688 (code identical to the later commits except
+sysfuzz), test build; two `run_suites.py` invocations side by side
+(-smp 1 and -smp 4) next to other agents' QEMU jobs.
+
+| Suite | -smp 1 | -smp 4 |
+|---|---|---|
+| `make caps` (2.0b) | 7/7 | 7/7 |
+| `make users` | 4/4 | 4/4 |
+| `make smoke` | 5/5 | 5/5 |
+| `make integration` | 22/23; re-run 23/23 | 23/23 |
+| `make posix` | 11/11 | 11/11 |
+| `make desktop` | 10/10 | 10/10 |
+| `make storage` | 5/5 | 5/5 |
+| `make network` | 10/10 | 10/10 |
+| `make hardening` | 9/9 | 9/9 |
+| `make aio` | 9/9 | 9/9 |
+| `make iommu` | 7/7 | 7/7 |
+| `make conformance` (incl. pinned 1.0) | 2/3, re-run 3/3 | 3/3 |
+| `make test` (host) | 44/44 (incl. `handle` 210,243 checks, syscall reference, abi-freeze) | n/a |
+| `make fuzz` (`handle` corpus replay) | ok, 275 inputs | n/a |
+| `make syscall-fuzz` (handle calls in the pool) | n/a | 0 panics / 0 UBSan / 0 lockdep in 3 runs, but each run stops making progress early (see below) |
+
+Failures in the matrix, both re-run on the same build:
+`process-memory-reclaimed` (-smp 1) saw 191,732 -> 191,620 KiB free over 10
+`hello` runs (limit 64 KiB); three isolated re-runs went *up* (+564,
++476, +484 KiB), i.e. background allocation noise during the long run, not
+a per-process leak. `abi-current` (-smp 1) failed one check, a `ping6` to
+slirp's IPv6 host timing out under load; the re-run passed 385/385.
+
+**Syscall fuzzer: pre-existing stall, not caused by 2.0b.** With the
+handle calls 300-319 added to the pool, two 15-minute runs (seed 0) and a
+7-minute run (seed 1) found no panic, UBSan or lockdep report (9.0 M, 11.6 M
+and 5.4 M calls; coverage up to 1,662 PCs), but each time all guest output
+stops at the same guest second for the same seed (232 s for seed 0, 108 s
+for seed 1) and the fuzzer makes no more progress. The same stall at 108 s
+happens with the handle calls removed from the pool, and with the unchanged
+pre-2.0b kernel and fuzzer built from `integration-1.6-1.8` (835c844) in a
+separate worktree: it is a pre-existing problem of this base (deterministic
+per seed, so reproducible with `--seed 1`), not investigated further here.
+The 1.0 section's 30-minute run predates the merges into this base.
+
+Not run: `make caps` under the IOMMU lane in full (only `caps-device`
+and `caps-ring` with `AURORA_TEST_IOMMU=1`), `make smp`, `make hardware`,
+`make tls`, crashcheck, `make storage2`, `make network2`, `make media`,
+`make power`, `make bt`/`btaudio`, `make osk`, `make observability`, the
+soaks. Known pre-existing: 128 MiB boots fail (D-INT-3; the minimum is 256
+MiB).
 
 ## 2.2: Bluetooth audio (A2DP source, AVRCP)
 

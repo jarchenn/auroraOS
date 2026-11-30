@@ -559,6 +559,12 @@ entry holds a right its object was not minted with, a closed value
 resolves, a dup/reduce raises rights or a tag is 0. 10-minute run with
 libFuzzer: 2,371,618 executions, no finding.
 
+The syscall fuzzer (`make syscall-fuzz`) draws the handle calls 300-319
+too (every sixteenth new call; `SYS_HANDLE_SANDBOX` is masked, IRQ handles
+are made non-blocking, descriptors 0-2 are never reduced). On this base it
+stalls at a fixed guest time per seed, with or without 2.0b (STATUS.md,
+2.0b).
+
 `make users` (section 9c) runs unchanged on the handle-based sandbox, and
 `make conformance` (section 23) issues the new calls 300-310 (abitest group
 `1.2`) and runs the pinned 1.0 binaries.
