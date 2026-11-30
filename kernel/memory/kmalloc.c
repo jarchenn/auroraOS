@@ -8,6 +8,8 @@
 #include "core/panic.h"
 #include "core/spinlock.h"
 #include "core/harden.h"
+#include "core/time.h"
+#include "drivers/hpet.h"
 #include "lib.h"
 
 static struct heap kheap;
@@ -17,7 +19,18 @@ static bool ready;
 static bool kheap_grow(void *ctx, uintptr_t end, size_t bytes)
 {
     UNUSED(ctx);
+#ifdef AURORA_TEST
+    /* 1.0a: how long a growth holds heap -> vmm (lockdep long-hold reports) */
+    uint64_t t0 = time_ns_fine(), k0 = time_ms();
+    bool ok = vmm_map_fresh(end, bytes);
+    uint64_t ns = time_ns_fine() - t0;
+    if (bytes >= 256 * 1024 || ns > 20000000ull)
+        klog("heap: grew %llu KiB in %llu us (fine clock), %llu ms (ticks)", (unsigned long long)(bytes >> 10),
+             (unsigned long long)(ns / 1000), (unsigned long long)(time_ms() - k0));
+    return ok;
+#else
     return vmm_map_fresh(end, bytes);
+#endif
 }
 
 /* Called with heap_lock held. A hardening self-test may have armed a
