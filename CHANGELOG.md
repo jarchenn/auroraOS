@@ -7,6 +7,11 @@ results come from QEMU, none from real hardware.
 
 ## [Unreleased]
 
+### Fixed
+- The syscall fuzzer no longer kills itself (all setup before any fuzz
+  call, `setrlimit` masked), and its harness fails the run when the fuzzer
+  exits or prints no progress for 180 s (1.0 triage T-17).
+
 ## [1.0.0-rc2] - 2026-11-30
 
 Second release candidate: 1.0-rc1 plus the fixes its suite matrix and the
