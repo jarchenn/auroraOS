@@ -14,7 +14,7 @@ first-run failure), `HANDOFF.md` ("Known gaps and next steps" 1-20),
 * **post-1.0**: a missing feature or an improvement; it does not affect what
   1.0 claims. Listed in `docs/roadmap-next.md` / HANDOFF next steps.
 
-Counts: **16 must-fix** (14 fixed, 2 decided: T-3, T-16), **27 known issues**,
+Counts: **17 must-fix** (15 fixed, 2 decided: T-3, T-16), **28 known issues**,
 **29 post-1.0**. "Not run (no hardware)" items are known issues by
 definition: nothing in 1.0 is claimed for real hardware.
 
@@ -37,6 +37,7 @@ definition: nothing in 1.0 is claimed for real hardware.
 | T-13 | Release version and notes: the tree still called itself 0.9.0 | 1.0h | `1.0.0-rc1`, CHANGELOG section | `make release`, `make release-test` |
 | T-15 | Lock-validator long-hold reports ("vmm held 308 ms / heap held 324 ms") at -smp 4 while the mixer starts at boot; they fail suites (0.9.0 open observation; 2.2 integration) | 0.9.0, 2.2 agent | **Not a real long hold** (D-1.0-31): the heap growths in that window take 1.1-1.7 ms (traced in three boots); the report is the vCPU descheduled by the loaded host. Holds of 200 ms-2 s are now logged and counted, not a `LOCKDEP:` failure | test-build `heap: grew` trace |
 | T-16 | `CLOCK_MONOTONIC` counts timer ticks and runs 3-4x slow under loaded TCG (2.2 added `CLOCK_MONOTONIC_RAW`) | 1.0g, 2.2 agent | **Decided** (D-1.0-30): stays tick-based in 1.0 (known issue K-4); the precise clock is a 1.x addition; TSC-based `time_ms()` post-1.0 (P-3) | - |
+| T-17 | The syscall fuzzer "stops making progress at a fixed guest time per seed" (232 s seed 0, 108 s seed 1; also on 835c844; no panic, UBSan or lock report) | 2.0b agent | **Fixed** (D-1.0-32): not a kernel hang. Host vs guest seconds (guest clock ~3.9x slow), and `sysfuzz` dying unseen: at -smp 1 every boot (sandbox fragmentation hit the 64-VMA limit before the other workers mapped their scratch: ENOMEM, segfault at 0xfff); setup now completes before fuzzing, `setrlimit` masked; the harness fails on a fuzzer exit and on 180 host-s without progress (registers saved) | `syscall_fuzz.py` -smp 1 and -smp 4 (STATUS) |
 | T-14 | `make power` at -smp 4 fails 5/7 or 6/7 on the integrated tree: in an S3 cycle "aps=3 parked=2" (an AP not parked when S3 began). The 1.4 S3 x100 test passed at -smp 4 before the merges | 1.0-rc1 matrix (power `s3-100-cycles-devices` at -smp 4, cycle 77); reported independently on d1b4b0b | **Fixed after rc1** (da8372c, D-1.0-29): `smp_park_aps` waited for each AP to clear `park_request`, which the AP does *before* its `WBINVD`; it sets `parked` after. The race is in the 1.4 code since d9e7040; the merged tree's timing (slower WBINVD and boot work under the 0.9 test build) made it visible. The BSP now waits for `parked` itself | power at -smp 4 on the fixed kernel, STATUS "1.0" |
 
 ## Known issues (in KNOWN-ISSUES.md)
@@ -69,6 +70,7 @@ definition: nothing in 1.0 is claimed for real hardware.
 | K-24 | Without a data disk `/home` is in RAM and resets on restart | 0.3 |
 | K-25 | Two keyboard layouts; no 2x scaling; apps single-instance; dialogs are sheets | 0.7 |
 | K-26 | Not covered by tests: bitmap-font fallback, Alt+Tab, scroll view, key-repeat timing, USB keyboard LEDs, NVMe namespaces other than 1, AHCI ATAPI, interrupts to CPUs other than the boot CPU, the right mouse button | KNOWN-ISSUES |
+| K-28 | A process can hold at most 64 mappings (`UVM_MAX_VMAS`); further `mmap` (and splitting `mprotect`/`munmap`) fail with ENOMEM | 1.0 T-17 |
 | K-27 | The upgrade from a 0.8 layout is host-tested only (no QEMU run with a 0.8-built disk) | 1.0e |
 
 ## Post-1.0
