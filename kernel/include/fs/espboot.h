@@ -14,7 +14,10 @@
  *   /boot/aurora/kernel-<gen>.elf    one pair per generation
  *   /boot/aurora/initramfs-<gen>.img
  * The menu carries one "# aurora-entry:" line per entry so the next
- * upgrade knows each entry's generation, version and files. A 0.8 install
+ * upgrade knows each entry's generation, version and files. Since 2.3 each
+ * entry passes `aurora.gen=<gen>` on the kernel command line (boot counting,
+ * core/bootcount.c), and an upgrade keeps the *default* entry as the
+ * fallback (after an automatic rollback that is entry 2). A 0.8 install
  * (no such lines; /boot/aurora/kernel.elf) is read as generation 0.
  *
  * Upgrade order (D-1.0-50): clean leftovers of an interrupted run; write
@@ -47,6 +50,7 @@ struct espb_entry {
 
 struct espb_conf {
     int n;
+    int def;     /* 2.3: index of the default entry (default_entry: def + 1) */
     bool legacy; /* written by the 0.8 installer */
     struct espb_entry e[ESPB_MAX_ENTRIES];
 };
@@ -83,6 +87,10 @@ int espb_parse(const char *text, uint32_t len, struct espb_conf *out);
 /* Renders the menu for c (entry 0 is the default). Returns the length, 0
  * if cap is too small. */
 uint32_t espb_render(const struct espb_conf *c, char *out, uint32_t cap);
+/* 2.3: the generation number the next upgrade will write. */
+uint32_t espb_next_gen(const struct espb_conf *c);
+/* 2.3: switches the default entry with one in-place sector write. */
+int espb_set_default(struct fat32 *fs, int entry);
 /* Reads and parses /boot/limine/limine.conf. */
 int espb_read_conf(struct fat32 *fs, struct espb_conf *out);
 

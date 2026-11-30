@@ -7,6 +7,11 @@ results come from QEMU, none from real hardware.
 
 ## [Unreleased]
 
+- 2.3 signed system updates: `update check|download|install|status`, a
+  signed release feed over HTTPS (release key, replay and downgrade
+  protection), boot counting with automatic rollback, Settings > About
+  update status (docs/updates.md).
+
 ## [1.0.0-rc2] - 2026-11-30
 
 Second release candidate: 1.0-rc1 plus the fixes its suite matrix and the

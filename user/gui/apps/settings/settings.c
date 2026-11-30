@@ -10,6 +10,7 @@
 #include "fs/vfs.h"
 #include "lib.h"
 #include <aurora.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
 #include <fcntl.h>
@@ -84,6 +85,72 @@ static void row(struct surface *s, int32_t *y, const char *k, const char *v)
     *y += 20;
 }
 
+/* 2.3: a value from /dev/bootstate ("key=value" lines), "" if absent. */
+static const char *bootstate_get(const char *text, const char *key, char *out, size_t cap)
+{
+    size_t kl = strlen(key);
+    out[0] = 0;
+    for (const char *p = text; p && *p; p = strchr(p, '\n') ? strchr(p, '\n') + 1 : NULL)
+        if (!strncmp(p, key, kl) && p[kl] == '=') {
+            size_t n = strcspn(p + kl + 1, "\n");
+            if (n >= cap)
+                n = cap - 1;
+            memcpy(out, p + kl + 1, n);
+            out[n] = 0;
+            break;
+        }
+    return out;
+}
+
+/* 2.3: "Software update" row, and a notice after an automatic rollback.
+ * Only on an installed system (the record exists), so live and test images
+ * look as before. Returns true if the rollback notice replaced the box. */
+static bool render_update(struct surface *s, int32_t *y, int32_t box_y)
+{
+    char text[1024], st[24], gv[48], tv[48], gen[16], fr[16], area[8];
+    int fd = open("/dev/bootstate", O_RDONLY);
+    long n = fd >= 0 ? read(fd, text, sizeof text - 1) : -1;
+    if (fd >= 0)
+        close(fd);
+    if (n <= 0)
+        return false;
+    text[n] = 0;
+    if (strcmp(bootstate_get(text, "area", area, sizeof area), "yes"))
+        return false;
+    bootstate_get(text, "state", st, sizeof st);
+    bootstate_get(text, "good_version", gv, sizeof gv);
+    bootstate_get(text, "trial_version", tv, sizeof tv);
+    bootstate_get(text, "booted_gen", gen, sizeof gen);
+    bootstate_get(text, "failed_release", fr, sizeof fr);
+    char buf[160];
+    if (!strcmp(st, "trial"))
+        snprintf(buf, sizeof buf, "%s on trial (generation %s); 'update status' in Terminal", tv, gen);
+    else if (!strcmp(st, "rolled-back"))
+        snprintf(buf, sizeof buf, "rolled back to %s (generation %s)", gv, gen);
+    else
+        snprintf(buf, sizeof buf, "generation %s; 'update check' in Terminal", gen);
+    row(s, y, "Software update", buf);
+    static bool reported, noticed;
+    if (!reported)
+        TEST_EVENT("SETTINGS_UPDATE state=%s gen=%s", st, gen);
+    reported = true;
+    if (strcmp(st, "rolled-back"))
+        return false;
+    const struct theme *t = g_theme;
+    char msg[320];
+    snprintf(msg, sizeof msg,
+             "The update to %s did not start twice, so Aurora went back to %s automatically. "
+             "Your files were not changed. 'update status' in Terminal has the details.",
+             tv, gv);
+    text_draw(s, FONT_UI_BOLD, 24, box_y, "Update rolled back", t->text);
+    draw_round_rect(s, rect_make(20, box_y + 16, s->w - 40, 60), 6, t->warning_bg, 255, 0xF);
+    app_draw_wrapped(s, FONT_UI, 30, box_y + 22, s->w - 60, 17, msg, t->warning_text);
+    if (!noticed)
+        TEST_EVENT("SETTINGS_UPDATE_NOTICE failed_release=%s", fr);
+    noticed = true;
+    return true;
+}
+
 static void render_about(struct surface *s)
 {
     const struct theme *t = g_theme;
@@ -131,6 +198,9 @@ static void render_about(struct surface *s)
     row(s, &y, "Running", buf);
     snprintf(buf, sizeof buf, "%s", text_font_is_bitmap(FONT_UI) ? "bitmap fallback (Spleen)" : "DejaVu (TrueType)");
     row(s, &y, "Fonts", buf);
+    int32_t box_y = y + 16;
+    if (render_update(s, &y, box_y + 20))
+        return;
     y += 6;
     widget_separator(s, 24, y, s->w - 48);
     y += 10;
@@ -1063,7 +1133,7 @@ static const struct window_ops ops = {
 static struct window *settings_open(const char *arg)
 {
     int tab = TAB_APPEARANCE;
-    if (arg && !strcmp(arg, "about"))
+    if (arg && (!strcmp(arg, "about") || !strcmp(arg, "update"))) /* 2.3: "update" after a rollback */
         tab = TAB_ABOUT;
     else if (arg && !strcmp(arg, "display"))
         tab = TAB_DISPLAY;

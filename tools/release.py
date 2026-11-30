@@ -4,6 +4,8 @@
     python tools/build.py release [--no-sign] [--key PATH] [--allow-dirty]
     python tools/release.py keygen [--key PATH]      # once, on the release machine
     python tools/release.py verify DIR               # check SHA256SUMS + signature
+    python tools/release.py feed --serial N --base-url URL [--key PATH]
+                                                     # 2.3: the signed update feed
 
 `release` builds the release variant with SOURCE_DATE_EPOCH = the commit's
 time and AURORA_BUILD_ID = its short hash (unless already set), then writes
@@ -258,6 +260,53 @@ def keygen(key: Path):
           f"allowed signers: {ALLOWED.relative_to(ROOT)}")
 
 
+FEED_NAMESPACE = "aurora-update-feed"  # 2.3 (D-2.3-1): never the SHA256SUMS namespace
+
+
+def make_feed(serial: int, base_url: str, key: Path, days: int = 14, channel: str = "stable"):
+    """2.3: writes build/release-artifacts/update/{feed,feed.sig} and the three
+    files the feed names, from the release build in build/release (run
+    `make release` first). The feed is signed with the release key (OpenSSH
+    -Y sign, namespace aurora-update-feed). Re-run with a higher serial at
+    least every `days` days: devices refuse an expired feed (D-2.3-2).
+    Tests never call this; they sign with the public test key."""
+    import time
+    sys.path.insert(0, str(ROOT / "tools"))
+    import build as b
+    out = BUILD / "release-artifacts" / "update"
+    out.mkdir(parents=True, exist_ok=True)
+    files = {"kernel": BUILD / "release" / "kernel.elf", "initramfs": BUILD / "release" / "initramfs.img",
+             "loader": fetch_deps.LIMINE_DIR / "BOOTX64.EFI"}
+    names = {"kernel": f"aurora-{b.VERSION}-kernel.elf", "initramfs": f"aurora-{b.VERSION}-initramfs.img",
+             "loader": f"aurora-{b.VERSION}-BOOTX64.EFI"}
+    now = int(time.time())
+    lines = ["aurora-update-feed 1", f"channel {channel}", f"serial {serial}", f"issued {now}",
+             f"expires {now + days * 86400}", f"release {b.RELEASE}", f"version {b.VERSION}"]
+    for k in ("kernel", "initramfs", "loader"):
+        if not files[k].exists():
+            sys.exit(f"error: {files[k]} missing; run `make release` first")
+        shutil.copyfile(files[k], out / names[k])
+        lines.append(f"file {k} {files[k].stat().st_size} {sha256_file(files[k])} {base_url.rstrip('/')}/{names[k]}")
+    feed = out / "feed"
+    feed.write_text("\n".join(lines) + "\n", newline="\n")
+    if not key.exists():
+        sys.exit(f"error: signing key {key} not found (docs/release.md)")
+    try:
+        key.resolve().relative_to(ROOT)
+        sys.exit(f"error: the signing key {key} is inside the repository")
+    except ValueError:
+        pass
+    sig = out / "feed.sig"
+    if sig.exists():
+        sig.unlink()
+    r = subprocess.run([ssh_keygen(), "-Y", "sign", "-f", str(key), "-n", FEED_NAMESPACE, str(feed)],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        sys.exit(f"error: signing the feed failed: {r.stderr}")
+    print(f"feed: {feed} (serial {serial}, release {b.RELEASE}, expires in {days} days); publish the directory at "
+          f"{base_url} and the feed at the URL in /system/etc/update/feed.url")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -269,7 +318,14 @@ def main():
     k.add_argument("--key", default=str(DEFAULT_KEY))
     v = sub.add_parser("verify")
     v.add_argument("dir")
+    f = sub.add_parser("feed")
+    f.add_argument("--serial", type=int, required=True)
+    f.add_argument("--base-url", required=True)
+    f.add_argument("--key", default=str(DEFAULT_KEY))
+    f.add_argument("--days", type=int, default=14)
     a = ap.parse_args()
+    if a.cmd == "feed":
+        make_feed(a.serial, a.base_url, Path(a.key).expanduser(), a.days)
     if a.cmd == "release":
         sys.exit(make_release(not a.no_sign, a.key, a.allow_dirty))
     if a.cmd == "keygen":

@@ -1,0 +1,15 @@
+-----BEGIN SSH SIGNATURE-----
+U2NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgqZnO/FexJ3LgPoj/Ie/FnqSt3v
+GWjLgRIj5eHlLdnKUAAAASYXVyb3JhLXVwZGF0ZS1mZWVkAAAAAAAAAAZzaGE1MTIAAABT
+AAAAC3NzaC1lZDI1NTE5AAAAQF7crfoPtY/PQrdMT/JbWwJj0d2TGMosFp/rCPhdT+254F
+P4XxkNiRZEMUxdYoFHyEJrjc+H/X+p9MaxkmbJtAk=
+-----END SSH SIGNATURE-----
+aurora-update-feed 1
+channel stable
+serial 8
+issued 1795000000
+expires 1796000000
+release 901
+version 0.9.0+upd-b
+file keenrl 1234 6923dd1bc0460082c5d55a831908c24a282860b7f1cd6c2b79cf1bc8857ž639c https://updates.aurora.test:8443/b/kernel
+file initramfs 5678 9752c38a9065f7646ffaac3621d1fa2f7dbe726c7e12e511eac7fdb1

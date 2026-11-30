@@ -1,4 +1,4 @@
-# Status — Aurora OS 1.0.0-rc2 (+ 2.0a IOMMU, + 2.0d async I/O rings, + 2.1 Bluetooth, + 2.2 Bluetooth audio)
+# Status — Aurora OS 1.0.0-rc2 (+ 2.0a IOMMU, + 2.0d async I/O rings, + 2.1 Bluetooth, + 2.2 Bluetooth audio, + 2.3 signed updates)
 
 > **0.9.0** = the 0.8 drivers (real-hardware work, tested on QEMU device
 > models) merged with the 0.9 hardening. The summary of the final merged run
@@ -10,6 +10,8 @@
 > **2.1 (Bluetooth: adapter and input devices)** was built on `roadmap-2.1`
 > from `roadmap-2.0d`; its section follows. **2.2 (Bluetooth audio)** was
 > built on `roadmap-2.2` from `roadmap-2.1`; its section comes first.
+> **2.3 (signed system updates)** was built on `roadmap-2.3` from
+> `integration-1.6-1.8` (750bfce); its section follows 2.2's.
 
 ## 2.2: Bluetooth audio (A2DP source, AVRCP)
 
@@ -107,6 +109,87 @@ ms right after boot on an overloaded host). The re-run passed 23/23. Not
 re-run for 2.2: posix, storage, network, smp, aio, tls, crashcheck,
 stress, soak, syscall-fuzz (2.2 changes none of their code paths apart
 from the mixer starting at boot, which every suite above exercises).
+
+## 2.3: Signed system updates (branch `roadmap-2.3`)
+
+An installed system checks a signed release feed over HTTPS, downloads and
+verifies an update against the release key built into the system, installs
+it with the 1.0e upgrade path, and rolls back by itself if the new system
+fails to reach the desktop twice (design: [docs/updates.md](docs/updates.md);
+decisions D-2.3-1..10; branch `roadmap-2.3` from `integration-1.6-1.8` at
+750bfce). No new system calls (380-399 stay free); the kernel gained
+`/dev/bootstate`. Results are the `test` build in QEMU 11.1.0 (TCG, OVMF,
+NVMe, user networking) on a shared Windows host, 2026-11-30. **No update
+has run on real hardware** (no hardware), and **no real feed server
+exists** (the release build's feed URL is a placeholder).
+
+| Criterion | Status | Evidence |
+|---|---|---|
+| Feed format with version, image URLs, hashes, signature, anti-rollback field | implemented+tested | `user/update/feed.c`; host `update` (strict parser, 22 malformed variants); fuzz `feed` |
+| Verified with the 1.0d release public key built into the system | implemented+tested | SSHSIG/Ed25519 verifier (`user/update/ed25519.c`): RFC 8032 vectors, a signature made by `ssh-keygen -Y sign`, every flipped signature bit rejected, S+L rejected; `release-trust`: the release initramfs holds the release key only |
+| Expired / replayed feeds rejected (freshness rule: monotonic serial, <= 31-day validity, issued at most 1 day ahead; D-2.3-2) | implemented+tested | `tampered` (replayed serial 5, expired feed); host `feed_policy` |
+| Downgrade refused (release number and floor; D-2.3-3) | implemented+tested | `tampered` (genuine feed offering release 900 on 901); `rollback` (the rolled-back release refused again) |
+| `update check|download|install|status` | implemented+tested | every scenario of `make update` drives them in the Terminal |
+| Settings / notification entry | implemented+tested (status line and notice; no "Check for updates" button) | Settings > About "Software update" row; after a rollback Settings opens at session start with the notice (`SETTINGS_UPDATE_NOTICE`, screenshot `update-rollback-notice-smp4.png`) |
+| Download over TLS, hash and signature checked, install through 1.0e, /home never written | implemented+tested | `update-a-to-b`: 17.3 MB over TLS in about 5 s, gen 2 installed, the user files' hash identical before and after; the updater opens only the ESP's disk range and `/dev/bootstate` |
+| Downloads resume or restart safely | implemented+tested | `tampered`: download cut by the server, install refused, resumed with `Range:` (the request is checked on the server); `interrupted`: power cut mid-download, restarted after the boot |
+| Power loss at any moment leaves a bootable entry | implemented+tested | `interrupted`: cuts after the kernel step, after the commit, and 200 ms after the clean step: each disk boots (A or the confirmed B), re-run finishes; the 1.0e host test still cuts after every sector write (230 points); `espb_set_default` is one sector (host test) |
+| Boot counter / "boot ok" mark | implemented+tested | record in LBA 40/41 of the boot disk (D-2.3-5); host `bootstate_*` (torn copy, foreign data never overwritten); `update-a-to-b` (trial counted, `ok` from the display server, floor raised) |
+| Automatic rollback after two failed boots, without user action, reported after boot | implemented+tested | `rollback`: one QEMU run, no input: C panicked twice (each followed by a restart after 3 s), the third start switched `default_entry` and reset, B booted and showed the notice; `update status` shows the rollback |
+| Limine config switchable | implemented+tested | `espb_set_default` (one in-place byte); `espb_upgrade` keeps the default entry as fallback after a rollback (host `rollback_default_then_upgrade`) |
+| Host-side test feed server with a test CA the test image trusts | implemented+tested | `tools/update_test.py` FeedServer (Python ssl, TLS 1.2, `updates.aurora.test` certificate from `tests/update/test-ca.pem`), reached as 10.0.2.2 |
+| Test keys only in tests; release build trusts only the real key | implemented+tested | `tools/update_keys.py` (keys derived from public seeds, D-2.3-4); `release-trust`; the tests refuse paths under `~/.aurora` |
+| Real feed signing documented | documented, not run | `python tools/release.py feed` and the `ssh-keygen` commands in docs/updates.md |
+| Watchdog restart when the desktop never comes up (no panic) | implemented, **not tested** | `bootwatch` task, 900 s (`aurora.trial_timeout=`) |
+
+### 2.3 acceptance tests (`make update`)
+
+| Acceptance test | -smp 1 | -smp 4 |
+|---|---|---|
+| Update from one candidate (A, 900) to the next (B, 901); user files in /home hashed before and after | pass | pass |
+| Tampered update rejected: changed image byte, changed feed, wrong key, downgrade, replay (and expired), truncated download | pass | pass |
+| Kernel that panics at boot (C, 902) rolled back without user action after two failed boots; previous system boots and reports it | pass | pass |
+| Power off during download and during install, then recover | pass | pass |
+| Release image trusts only the release key | pass | pass |
+
+Host: `make test` 41/41 suites (new `update`: 171 checks; `espboot` gains
+`rollback_default_then_upgrade`). Fuzz target `feed` (feed parser, SSHSIG
+verifier, base64/public-key parser, boot-state record and commands):
+libFuzzer with ASan+UBSan, 10 min 20 s in total (408,760 + 7,248 runs at
+about 680 per second), no crash; corpus merged to 378 inputs and committed.
+
+### 2.3 suite matrix
+
+`roadmap-2.3` (code at 93e3b38; the later commits are documentation), test,
+release and panic builds, `run_suites.py` at -smp 1 and -smp 4 side by side
+on the shared host (separate `AURORA_TEST_RESULTS`), 2026-11-30:
+
+| Suite | -smp 1 | -smp 4 |
+|---|---|---|
+| `make update` (2.3) | 5/5 | 5/5 |
+| `upgrade_test.py` (1.0e) | 3/3 (10/10 power cuts) | 3/3 (10/10 power cuts) |
+| `release_test.py` | 8/8 (signed with a throwaway key, see below) | 8/8 (same) |
+| `make integration` | 23/23 | 23/23 |
+| `make smoke` | 5/5 | 5/5 |
+| `make hardening` | 9/9 | 9/9 |
+| `make tls` | 5/5 | 5/5 |
+| `make network` | 10/10 (none skipped) | 10/10 |
+| `make storage` | 5/5 | 5/5 |
+| `make users` | 4/4 | 4/4 |
+| `make test` (host) | 41/41 suites | n/a |
+| `make check` (release) | 29/29 | n/a |
+| `make fuzz` (corpus replay) | 18/18 targets ok (new: `feed`) | n/a |
+
+No failure and no lock-validator report in these runs (the -smp 4
+long-hold reports seen elsewhere did not appear). `release_test.py` needs
+`SHA256SUMS.sig` from the release key, which no test may use: the run built
+`release --no-sign`, signed `SHA256SUMS` with a throwaway key generated
+under `build/release-throwaway/` and pointed the test's `allowed_signers`
+at it, so the signature checks show the mechanism, not the real key. Not
+re-run: `make desktop`, `posix`, `smp`, `hardware`, `iommu`, `aio`, `bt`,
+`osk`, `media`, crashcheck (no code they test changed except the display
+server's start-up and Settings' About page: `integration` covers both).
+Not run: real hardware.
 
 ## 2.1: Bluetooth adapter and input devices
 

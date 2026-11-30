@@ -40,6 +40,12 @@ VERSION = "1.0.0-rc2"
 # 1.0e: tools/upgrade_test.py builds a second system ("version B") into its
 # own AURORA_BUILD_DIR with a tag appended to the version string.
 VERSION += os.environ.get("AURORA_VERSION_TAG", "")
+# 2.3: the release sequence number the update feed's anti-rollback rule
+# compares (major*10000 + minor*100 + patch); test candidates override it.
+# shortcut: a pre-release (1.0.0-rc2) gets its final release's number, so rc -> rc or rc -> final
+# is not an update to the feed; give pre-releases their own numbers when updates ship to them.
+RELEASE = int(os.environ.get("AURORA_UPDATE_RELEASE") or
+              (lambda m: int(m[0]) * 10000 + int(m[1]) * 100 + int(m[2]))(VERSION.split("+")[0].split("-")[0].split(".")[:3]))
 
 VARIANTS = {
     "release": [],
@@ -156,6 +162,7 @@ HOST_TEST_SOURCES = [
     "kernel/drivers/iova.c",        # 2.0a
     "kernel/drivers/iopt.c",        # 2.0a
     "kernel/core/aio_ring.c",       # 2.0d
+    "kernel/fs/bootstate.c",        # 2.3
 ]
 
 
@@ -236,6 +243,8 @@ def build_kernel(variant: str) -> Path:
     asset_c = generate(gen)
     defines = [f'-DAURORA_VERSION="{VERSION}"', f'-DAURORA_BUILD_ID="{git_id()}"',
                f'-DAURORA_VARIANT="{variant}"'] + VARIANTS[variant]
+    if os.environ.get("AURORA_TEST_BOOT_PANIC") and variant != "release":
+        defines.append("-DAURORA_TEST_BOOT_PANIC=1")  # 2.3: the rollback test's broken candidate
     uacpi = fetch_deps.source_dir("uacpi")
     env.require("uacpi (run make deps)", (uacpi / ".verified").exists() and uacpi)
     # UBSan (0.9c, test builds) writes file names into the object: the
@@ -317,7 +326,7 @@ def build_user(variant: str) -> dict:
     cc = env.require("clang", env.clang())
     udir = BUILD / variant / "user"
     objdir = udir / "obj"
-    uextra = [f'-DAURORA_VERSION="{VERSION}"']
+    uextra = [f'-DAURORA_VERSION="{VERSION}"', f"-DAURORA_RELEASE={RELEASE}"]
     if variant == "fuzz":
         uextra.append("-DAURORA_FUZZ=1")  # 0.9d: init runs sysfuzz instead of the desktop
     flags = userland.target_flags(userland.USER_PROGRAM_FLAGS + uextra)
@@ -330,7 +339,7 @@ def build_user(variant: str) -> dict:
     libs = [userland.SYSROOT / "lib" / n for n in ("crt0.o", "libaurora.a", "libc.a", "libm.a")]
     out = {}
     kflags = flags + ["-DAURORA_HOST=1", "-I", str(ROOT / "kernel/include"), "-I", str(ROOT / "kernel"),
-                      "-I", str(ROOT / "user/bt")]
+                      "-I", str(ROOT / "user/bt"), "-I", str(ROOT / "user/update")]
     for src in sorted((ROOT / "user/bin").glob("*.c")):
         shared = USER_SHARED.get(src.stem)
         obj = compile_obj(cc, kflags if shared else flags, src, objdir, force)
@@ -368,7 +377,24 @@ USER_SHARED = {
     "pfctl": ["kernel/net/pf.c", "kernel/net/proto.c", "kernel/net/proto6.c", "kernel/lib/format.c",
               "kernel/lib/string.c"],
     "bt": ["user/bt/btclient.c", "user/bt/bondstore.c", "user/bt/bond.c"],  # 2.1f
+    # 2.3: the updater: feed verifier + the 1.0e upgrade path
+    "update": ["user/update/feed.c", "user/update/ed25519.c", "kernel/fs/fat32.c", "kernel/fs/espboot.c",
+               "kernel/lib/format.c", "kernel/lib/string.c"],
 }
+
+
+def update_files(variant: str) -> dict:
+    """2.3: what the updater trusts (D-2.3-4). The release build: the release
+    public key only, and the public CA bundle for TLS. Every other variant
+    (test builds, never shipped): the public test key and the test CA."""
+    import update_keys
+    etc = "system/etc/update/"
+    if variant == "release":
+        return {etc + "trusted.pub": (ROOT / "release/aurora-release-signing.pub").read_bytes(),
+                etc + "feed.url": b"https://updates.aurora-os.invalid/stable/feed\n"}
+    return {etc + "trusted.pub": update_keys.pub_line(update_keys.public_key(update_keys.SIGNING_SEED)).encode(),
+            etc + "ca.pem": update_keys.TEST_CA_PEM.read_bytes(),
+            etc + "feed.url": b"https://updates.aurora.test/stable/feed\n"}
 
 # 2.1: the portable Bluetooth library (also built for the host tests and
 # the fuzz targets) and the service around it.
@@ -487,6 +513,7 @@ def build_initramfs(variant: str, programs: dict) -> Path:
     extra = {f"system/bin/{name}": path.read_bytes() for name, path in programs.items()}
     extra.update(userland.port_data(with_tests=(variant == "test")))
     extra["system/share/sounds/test.wav"] = sounds.test_wav()  # 0.8h
+    extra.update(update_files(variant))  # 2.3
     extra.update(media16.initramfs_files(variant))  # 1.6: CJK font, licences, sample media
     if variant == "test":  # 2.2: a 4-second sound for the Bluetooth audio suite (media keys, link drops)
         extra["system/share/sounds/long.wav"] = sounds.wav_bytes(sounds.test_samples(4.0))
@@ -593,6 +620,8 @@ def vars_copy(dirpath: Path) -> Path:
 def host_test_extra(stem):
     """1.4: tests that need uACPI (its object API) link it with the host
     kernel-API stubs of the AML fuzzer."""
+    if stem == "test_update":  # 2.3: the feed verifier lives with the updater
+        return ["-I" + str(ROOT / "user/update"), str(ROOT / "user/update/feed.c"), str(ROOT / "user/update/ed25519.c")]
     if stem != "test_acpi_power":
         return []
     u = fetch_deps.source_dir("uacpi")

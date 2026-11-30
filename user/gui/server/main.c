@@ -701,6 +701,28 @@ static int launch(const char *program, const char *arg)
     return r == 0 ? (int)pid : -1;
 }
 
+/* 2.3: the desktop is up, which ends an update's trial boot (the kernel
+ * counts the boots that never get here, core/bootcount.c). Remembers a
+ * rollback the user has not been told about yet. */
+static bool update_notice;
+
+static void boot_reached_desktop(void)
+{
+    int fd = open("/dev/bootstate", O_RDWR | O_CLOEXEC);
+    if (fd < 0)
+        return;
+    if (write(fd, "ok", 2) < 0 && errno != ENOSYS)
+        fprintf(stderr, "display: /dev/bootstate: %s\n", strerror(errno));
+    close(fd);
+    char t[1024];
+    fd = open("/dev/bootstate", O_RDONLY | O_CLOEXEC);
+    long n = fd >= 0 ? read(fd, t, sizeof t - 1) : -1;
+    if (fd >= 0)
+        close(fd);
+    t[n > 0 ? n : 0] = 0;
+    update_notice = strstr(t, "\nnotice=1\n") != NULL;
+}
+
 static void start_session(const struct aurora_account *a, const char *method)
 {
     session.active = true;
@@ -716,6 +738,17 @@ static void start_session(const struct aurora_account *a, const char *method)
     compositor_damage_all(); /* the dock appears */
     osk_session(true, !strcmp(method, "autologin")); /* OSK: above the dock now */
     launch_app(APP_WELCOME, NULL);
+    if (update_notice) { /* 2.3: tell the user about the automatic rollback, once */
+        launch_app(APP_SETTINGS, "update");
+        int fd = open("/dev/bootstate", O_WRONLY | O_CLOEXEC);
+        if (fd >= 0) {
+            if (write(fd, "ack", 3) < 0)
+                fprintf(stderr, "display: /dev/bootstate ack: %s\n", strerror(errno));
+            close(fd);
+        }
+        update_notice = false;
+        TEST_EVENT("UPDATE_NOTICE shown=1");
+    }
 }
 
 static void end_session(void)
@@ -1998,6 +2031,7 @@ int main(int argc, char **argv)
     printf("AURORA_DESKTOP_READY %dx%d\n", scr_w, scr_h);
     fflush(stdout);
     TEST_EVENT("DISPLAY_READY w=%d h=%d pid=%d", scr_w, scr_h, (int)getpid());
+    boot_reached_desktop();
     report_mem("startup");
     int pol = aurora_account_policy();
     if (pol >= 0 && (pol & AURORA_POLICY_AUTOLOGIN)) {

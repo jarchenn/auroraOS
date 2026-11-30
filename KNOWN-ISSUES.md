@@ -27,6 +27,25 @@ title into each release's notes. Evidence for each item is in `STATUS.md`.
 - **The full desktop image needs 256 MiB.** It does not boot in a 128 MiB
   UEFI guest: Limine cannot place the 9.6 MB compressed initramfs below
   OVMF's data (D-INT-3, D-1.0-26); every other memory size boots.
+
+### Signed updates (2.3)
+- No update has run on real hardware, and no real feed server exists: the
+  release build's feed URL is a placeholder (docs/updates.md).
+- A kernel that fails before the disk drivers start is not counted by the
+  boot counter; choosing "(previous)" in the boot menu is then manual.
+- The watchdog restart of a trial boot that hangs without a panic (900 s)
+  is implemented but not exercised by a test.
+- A download cut by a power loss starts that file again (only a broken
+  connection resumes); `update check` must be run again after a restart.
+
+### Found by the 1.0g baseline
+- The guest's `CLOCK_MONOTONIC` counts PIT interrupts and runs slow when
+  interrupts are lost: under QEMU TCG it advanced at 0.27x the host clock
+  during the benchmark runs. Timeouts and sleeps stretch accordingly.
+- A pipe ping-pong between two processes costs 12 kernel context switches
+  per round trip (1 per `sched_yield`), about 109 us per switch in QEMU.
+
+### Limitations
 - Most kernel code runs under a big kernel lock (system calls, VFS, PFS,
   network stack, drivers); user page faults are resolved under it; one
   global run queue.

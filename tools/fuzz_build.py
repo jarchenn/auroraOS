@@ -59,6 +59,10 @@ TARGETS = {
               ["-DMEDIA_LIBFUZZER", "-I", "tests/host"]),
     # 2.0a: the DMAR (VT-d remapping reporting) ACPI table parser.
     "dmar": ("fuzz_dmar.c", ["kernel/drivers/dmar.c", "kernel/lib/string.c"], []),
+    # 2.3: the update feed parser, SSHSIG verifier and boot-state record
+    "feed": ("fuzz_feed.c", ["user/update/feed.c", "user/update/ed25519.c", "kernel/fs/bootstate.c",
+                             "kernel/lib/string.c", "kernel/lib/format.c", "kernel/lib/crc32.c"],
+             ["-I", str(ROOT / "user/update")]),
     # 2.1: the Bluetooth host stack's parsers of radio and controller data
     # (one harness, tools/fuzz/harness/fuzz_bt.c, six entry points).
     "bthci": ("fuzz_bt.c", "BT", ["-DBT_TARGET=1"]),

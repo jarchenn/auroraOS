@@ -7,3 +7,5 @@ __pycache__/
 *.key
 *.pem
 tools/fuzz/findings/
+# 2.3: the update suite's test CA certificate (public; its key is derived from a public seed)
+!tests/update/test-ca.pem

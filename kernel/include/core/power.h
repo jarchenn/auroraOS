@@ -10,6 +10,9 @@
 void power_request(int how);
 /* Task 0 after boot: serves power requests; never returns. */
 NORETURN void power_main(void);
+/* Resets the machine now (ACPI reset register unless from_panic, the 8042,
+ * a triple fault). No sync. */
+NORETURN void machine_reset(bool from_panic);
 
 /* 1.4: power events for user space (/dev/power, one line each, every
  * reader sees every event from the time it opened the node). Safe from IRQ

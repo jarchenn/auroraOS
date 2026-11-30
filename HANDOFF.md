@@ -64,6 +64,50 @@ input (HFP, microphones) is deferred (D-2.2-10).
 - `struct bt_conn` grew (A2DP/AVRCP state, 6 L2CAP channels per link);
   `struct bt_platform` gained `audio` (NULL is allowed).
 
+## 2.3 (signed system updates) — branch `roadmap-2.3`, built on `integration-1.6-1.8` at 750bfce
+
+An installed system updates itself: `update check` fetches a signed feed
+over HTTPS (BearSSL), verifies it with the release key built into the
+system (SSHSIG, Ed25519, namespace `aurora-update-feed`), checks freshness
+(serial, expiry) and anti-rollback (release number, floor); `update
+download` stages the files on the ESP (`/boot/update`, HTTP Range resume);
+`update install` puts the new generation on trial in the boot-state record
+and installs it with the 1.0e `espb_upgrade`. The kernel counts trial
+starts (`core/bootcount.c`, record in LBA 40/41 of the boot disk), restarts
+on a panic or after a 900 s watchdog during a trial, and after two failed
+starts flips `default_entry` to the previous system in place; the display
+server's `ok` confirms a trial; Settings > About shows the state and the
+rollback notice. Design: `docs/updates.md`; decisions D-2.3-1..10; evidence
+in the 2.3 section of `STATUS.md`. `make update` runs `tools/update_test.py`
+(local HTTPS feed server with a test CA; test keys derived from public
+seeds by `tools/update_keys.py`, never the release key); `make test` gains
+host suite `update`; `make fuzz` gains `feed`. No new system calls
+(380-399 stay free). Nothing ran on real hardware.
+
+**Merge notes for the integration branch:**
+
+- `kernel/fs/espboot.c`: menus now carry `cmdline: aurora.gen=N` per
+  entry and `espb_upgrade` keeps the *default* entry as the fallback
+  (`struct espb_conf.def`); `espb_set_default`, `espb_next_gen` and
+  `fat32_file_sector` are new. A merge that touches the menu renderer must
+  keep the `cmdline:` line (boot counting depends on it).
+- `kernel/core/main.c`: `bootcount_nodes(); bootcount_init();` right after
+  `hw_init_storage()`; anything that moves disk probing must keep it after
+  the boot disk exists. `panic.c` ends through `finish()` (restart during
+  a trial); `power.c` exports `machine_reset()`.
+- Display server: `boot_reached_desktop()` after `AURORA_DESKTOP_READY`; a
+  1.6/2.4 notification centre should take over the rollback notice (now:
+  Settings opens on About at session start).
+- `tools/build.py`: `RELEASE` (from `VERSION`, `AURORA_UPDATE_RELEASE`
+  overrides), `-DAURORA_RELEASE` for user programs, `update_files()` in the
+  initramfs, `AURORA_TEST_BOOT_PANIC`, `USER_SHARED["update"]`. The release
+  variant ships only `release/aurora-release-signing.pub`
+  (`update_test.py release-trust` checks it).
+- RAM and PFS files are still limited to 64 KiB; that is why downloads are
+  staged on the ESP (D-2.3-8). If 1.x lifts the limit, staging can move.
+- No real feed server exists; `release.py feed` makes and signs one with
+  the real key (documented, never run by tests).
+
 ## 2.1 (Bluetooth: adapter and input devices) — branch `roadmap-2.1`, built on `roadmap-2.0d`
 
 A user-space Bluetooth stack for keyboards and mice: the kernel exposes the
