@@ -20,6 +20,11 @@
 
 #define HAVE_BASENAME 1
 #define HAVE_CLOCK_GETTIME 1
+/* SSH server: crypt() is never called; the one call is patched to the
+ * kernel's password check (tools/patches/dropbear-2026.94.py, D-SSH-3). */
+#define HAVE_CRYPT 1
+/* aurora_port.c (only ever called for a "utmp" group, which Aurora lacks) */
+#define HAVE_SETRESGID 1
 #define HAVE_CONST_GAI_STRERROR_PROTO 1
 #define HAVE_FORK 1
 #define HAVE_FREEADDRINFO 1

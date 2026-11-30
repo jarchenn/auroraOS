@@ -41,4 +41,24 @@ static inline int aurora_dropbear_link(const char *a, const char *b)
 }
 #define link aurora_dropbear_link
 
+/* SSH server (aurora_port.c): the password check through SYS_AUTH. */
+char *aurora_ssh_check_password(const char *user, const char *password, unsigned int len, const char *match);
+int setresgid(gid_t r, gid_t e, gid_t s);
+
+/* Aurora has no effective uid separate from the real one (seteuid() is
+ * setuid()), so Dropbear's temporary switch to the user while it reads
+ * ~/.ssh/authorized_keys could not be undone ("Failed to revert euid").
+ * The pre-authentication process reads the file as root instead; with no
+ * symbolic or hard links on Aurora the path stays inside the user's home,
+ * and Dropbear still checks the owners and modes of the file and its
+ * directories (D-SSH-5). Only svr-authpubkey.c (and the disabled agent
+ * forwarding) call these. */
+static inline int aurora_dropbear_seteid(unsigned id)
+{
+    (void)id;
+    return 0;
+}
+#define seteuid aurora_dropbear_seteid
+#define setegid aurora_dropbear_seteid
+
 #endif

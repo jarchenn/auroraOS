@@ -320,6 +320,60 @@ and `caps-ring` with `AURORA_TEST_IOMMU=1`), `make smp`, `make hardware`,
 soaks. Known pre-existing: 128 MiB boots fail (D-INT-3; the minimum is 256
 MiB).
 
+> **SSH server (Dropbear)** was built on `roadmap-ssh` from `integration`
+> (7ae194a); its section comes first.
+
+## SSH server (branch `roadmap-ssh`, on `integration` 7ae194a)
+
+Dropbear 2026.94 (SHA-256 `e098034a843699200c8c977a991fff73159735bf795d5f72ef672c41a6b1ae81`,
+the newest release in its SHA256SUM on 2026-11-30) now also provides the
+server (`/system/bin/dropbear`) and `scp`. Design: `docs/ssh.md`;
+decisions D-SSH-1..11; tests: `make ssh` (`tools/ssh_test.py`). All
+results from QEMU (TCG) on the Windows 11 host, code commit 54802a3.
+
+| Criterion | Status | Evidence (`make ssh`) |
+|---|---|---|
+| Dropbear ported (server, client, dropbearkey, scp) | implemented+tested | built without configure; network2 `ssh-session` still passes on the same objects; `scp -O` upload in `cat-pipe-1MiB` |
+| Host keys generated on first start, kept, 0600 | implemented+tested | `service-off-by-default` (Ed25519 + ECDSA generated once), `hostkey-stable-reboot` (fingerprints equal after a reboot, `StrictHostKeyChecking=yes`), `hostkey-files` (data disk read on the host: dir 0700, keys 0600, uid 0) |
+| Password auth through the 1.3 account database (Argon2id) | implemented+tested | `password-login` (2.6-2.8 s per login under TCG), `wrong-password` (wrong password and right password + NUL refused) |
+| Public-key auth via `~/.ssh/authorized_keys` | implemented+tested | `pubkey-login` (host OpenSSH, Ed25519, passwords off, two users) |
+| Root login disabled by default; configurable | implemented+tested | `root-password-refused` (root's correct password, `root login rejected`); `root-login-configurable` (`permit_root_login yes` + `systemctl restart ssh`) |
+| Started by the service manager, off by default, enabled by a setting | implemented+tested | `service-off-by-default` (disabled, no process until `systemctl enable ssh`); boot 2 starts it from the kept setting |
+| PTY sessions, exec, exit status, window size | implemented+tested | `pty-session` (`/dev/tty`, `stty size` 24 80 -> 40 100 after a window change, `exit 3` -> 3, `ssh -tt`), `exit-status` (`exit 7` -> 7) |
+| Byte-identical copy through `cat` (1 MiB) | implemented+tested | `cat-pipe-1MiB` (1 MiB round trip in 1.1-1.2 s; 60000 bytes stored and read back) |
+| 20 concurrent sessions | implemented+tested | `concurrent-20` (10 per user, D-SSH-11; 51 of 64 process slots in use) |
+| Survives client disconnects, no zombies | implemented+tested | `disconnect-no-zombies` (dropped pty session with `sleep 300`, killed client running `cat`: no zombie, no leftover, same listener) |
+| dbclient from the guest | implemented+tested | `guest-dbclient` (to the guest's own server through the port forward; to network2's paramiko server on the host) |
+| Privileges dropped to the user after auth | implemented+tested | every session's `id` shows the user; `ps` shows session processes with the user's uid |
+| Sandboxing | not done (by design) | pre-auth cannot be sandboxed (SYS_AUTH refuses sandboxed callers), D-SSH-5 |
+| Auth path fuzzing | implemented+tested (over the wire) | `auth-fuzz`: 40 garbage connections + 160 connections x 3 crafted USERAUTH_REQUESTs; no libFuzzer target (D-SSH-7) |
+
+Kernel fix found by the suite: `tcp_bind` refused `0.0.0.0:22` next to an
+IPv6-only `[::]:22` (D-SSH-9). Dropbear fixes: pty output lost on EOF/exit
+(D-SSH-8), `authorized_keys` euid switch (D-SSH-10).
+
+### Final run (2026-11-30, code commit 54802a3)
+
+The -smp 1 and -smp 4 lanes ran side by side (separate
+`AURORA_TEST_RESULTS`), with other agents' QEMU runs on the same host.
+
+| Suite | -smp 1 | -smp 4 |
+|---|---|---|
+| host unit tests (`build.py test`) | 44/44 (9 min 21 s) | - |
+| `build.py check` | 29 ok, 0 FAIL (111 user programs) | - |
+| ssh (new) | 15/15 (212 s) | 15/15 (210 s) |
+| smoke | 5/5 (68 s) | 5/5 (71 s) |
+| posix | 11/11 (591 s) | 11/11 (609 s) |
+| network | 10/10 (128 s) | 10/10 (127 s) |
+| network2 | 8/8 (658 s; incl. `ssh-session`) | 8/8 (680 s) |
+| users | 4/4 (272 s) | 4/4 (275 s) |
+| hardening | 9/9 (166 s) | 9/9 (106 s) |
+
+Not covered: real hardware; IPv6 clients (the listener binds `[::]:22`,
+only IPv4 through the port forward was tested); SFTP (not provided);
+other client implementations than OpenSSH 10.6p1, paramiko 3.5.1 and
+dbclient.
+
 ## 2.2: Bluetooth audio (A2DP source, AVRCP)
 
 Aurora plays to Bluetooth headphones and speakers (design: the "Audio"
@@ -1924,7 +1978,7 @@ hardware. Decisions D-1.5-1..13; design in `docs/networking.md`; tests in
 | Sustained TCP throughput above the 1.0 baseline (**acceptance**) | implemented+tested | `tcp-throughput`, table below |
 | SSH client: Dropbear 2026.94 ported (dbclient, dropbearkey) | implemented+tested | `ssh-session` (**acceptance**: an SSH session to another machine, the host): password and Ed25519 public-key logins, a command's output, 60000 bytes of stdin hashed on the host; `dbselftest` known answers |
 | Dropbear seeded from getrandom (stopgap source until 0.9) | implemented, **weak source** | D-1.5-4: SYS_GETRANDOM is still the 0.6 xorshift/TSC generator |
-| SSH server (optional) | **not implemented** | D-1.5-10: needs crypt(), logins, privilege separation |
+| SSH server (optional) | implemented+tested (SSH branch) | Dropbear `dropbear` with kernel password checks, see the section "SSH server" (`make ssh`, D-SSH-1..11) |
 | Wi-Fi | **evaluation only** | `docs/wifi-evaluation.md` (Intel AX200/AX210; no driver, D-1.5-12) |
 | Fuzz targets: IPv6, ICMPv6/ND, TCP options (SACK, window scale), reassembly (+ pf.conf, the full receive path) | implemented+tested | `tools/net_fuzz.py`, table below; `fuzz-replay` in network2 |
 | Randomness through one replaceable function | implemented | `net_random_bytes()` (kernel/net/netrand.c): ISNs, ports, DNS IDs, temporary addresses |

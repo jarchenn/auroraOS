@@ -4,6 +4,11 @@
  *                                the machine has woken up again
  *   systemctl poweroff | reboot
  *   systemctl status             battery, AC, lid, sleep support
+ *   systemctl enable|disable ssh  SSH server: sets `enabled yes|no` in
+ *                                /home/.system/ssh/config and tells init,
+ *                                which starts or stops the server now
+ *   systemctl restart ssh        restarts it (after a config change)
+ *   systemctl status ssh         the setting and the server's process
  *
  * Root only for the actions (like poweroff). `sleep` is accepted as a
  * synonym because the roadmap names it; the plain `sleep N` program is
@@ -12,9 +17,62 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <signal.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
+
+#define SSH_CONF "/home/.system/ssh/config"
+
+/* SSH (D-SSH-4): rewrites the `enabled` line of the config file, keeping
+ * the other lines, then signals init (SIGUSR1: read the setting again,
+ * SIGUSR2: restart the server). */
+static int ssh_service(const char *verb)
+{
+    static struct aurora_procs procs;
+    char lines[2048] = "", line[128];
+    bool on = false;
+    FILE *f = fopen(SSH_CONF, "r");
+    while (f && fgets(line, sizeof line, f)) {
+        if (!strncmp(line, "enabled", 7))
+            on = !strncmp(line, "enabled yes", 11);
+        else if (strlen(lines) + strlen(line) < sizeof lines - 16)
+            strcat(lines, line);
+    }
+    if (f)
+        fclose(f);
+    if (!strcmp(verb, "status")) {
+        printf("ssh: %s\n", on ? "enabled" : "disabled");
+        if (aurora_proclist(&procs) == 0)
+            for (unsigned i = 0; i < procs.n; i++)
+                if (procs.p[i].ppid == 1 && procs.p[i].state == 1 && !strcmp(procs.p[i].name, "dropbear"))
+                    printf("ssh: running, pid %d\n", procs.p[i].pid);
+        return 0;
+    }
+    if (getuid() != 0) {
+        fprintf(stderr, "systemctl: %s ssh: must be root\n", verb);
+        return 1;
+    }
+    bool restart = !strcmp(verb, "restart");
+    if (!restart) {
+        mkdir("/home/.system", 0700);
+        mkdir("/home/.system/ssh", 0700);
+        f = fopen(SSH_CONF, "w");
+        if (!f) {
+            fprintf(stderr, "systemctl: %s: %s\n", SSH_CONF, strerror(errno));
+            return 1;
+        }
+        fprintf(f, "%senabled %s\n", lines, strcmp(verb, "enable") ? "no" : "yes");
+        fclose(f);
+        chmod(SSH_CONF, 0600);
+    }
+    if (kill(1, restart ? SIGUSR2 : SIGUSR1) != 0) {
+        fprintf(stderr, "systemctl: cannot signal init: %s\n", strerror(errno));
+        return 1;
+    }
+    return 0;
+}
 
 static int suspend_and_wait(void)
 {
@@ -54,6 +112,9 @@ static int suspend_and_wait(void)
 int main(int argc, char **argv)
 {
     const char *v = argc > 1 ? argv[1] : "";
+    if (argc == 3 && !strcmp(argv[2], "ssh") &&
+        (!strcmp(v, "enable") || !strcmp(v, "disable") || !strcmp(v, "restart") || !strcmp(v, "status")))
+        return ssh_service(v);
     if (!strcmp(v, "suspend") || !strcmp(v, "sleep"))
         return suspend_and_wait();
     if (!strcmp(v, "poweroff") || !strcmp(v, "reboot")) {
@@ -80,6 +141,7 @@ int main(int argc, char **argv)
         printf("sleep: %s (%u completed)\n", st.s3_supported ? "suspend to RAM" : "not supported", st.suspend_count);
         return 0;
     }
-    fprintf(stderr, "usage: systemctl suspend|sleep|poweroff|reboot|status\n");
+    fprintf(stderr, "usage: systemctl suspend|sleep|poweroff|reboot|status\n"
+                    "       systemctl enable|disable|restart|status ssh\n");
     return 2;
 }

@@ -746,3 +746,31 @@ Host side: `make test` runs `tests/host/test_update.c` (SHA-512, Ed25519 RFC
 boot-state record) and `test_espboot.c` (the rollback switch, upgrading from
 a rolled-back menu). `make fuzz` includes the `feed` target
 (`tools/fuzz/harness/fuzz_feed.c`).
+
+## 26. SSH server: `make ssh` (`tools/ssh_test.py`)
+
+Two boots of the test build sharing one 32 MiB data disk (/home); QEMU's
+user networking forwards a free 127.0.0.1 port to the guest's port 22. The
+clients are the host's OpenSSH (`ssh`, `ssh-keyscan`, `scp -O`; whichever
+is first on PATH, else `C:\Windows\System32\OpenSSH`) and paramiko from
+network2's pinned venv (`build/ssh-venv`; the script re-runs itself there).
+Only 127.0.0.1 is contacted. Run it at `AURORA_TEST_SMP=1` and `4`;
+results in `ssh-smpN.json`. Cases (details in the script's docstring):
+
+| Case | Checks |
+|---|---|
+| service-off-by-default | `systemctl status ssh` before enabling: disabled, no `dropbear` in `ps`; `systemctl enable ssh` starts it; Ed25519 and ECDSA host keys generated once |
+| password-login | alice by password (paramiko): uid 1000, `$HOME` |
+| wrong-password | bob: a wrong password, and the right one followed by `\0junk`, are refused; the right one then works |
+| root-password-refused | root with its correct password is refused (`root login rejected`) |
+| pubkey-login | `~/.ssh/authorized_keys` written over SSH; OpenSSH Ed25519 key login with passwords off (alice and bob) |
+| pty-session | `tty` without a pty: "not a tty" (1); on a pty: `/dev/tty`, `stty size` 24 80, window change to 40x100, `exit 3` gives 3; `ssh -tt ... tty` |
+| exit-status | `ssh alice@guest 'exit 7'` returns 7 |
+| cat-pipe-1MiB | 1 MiB of random bytes through `cat` and back, byte-identical; 60000 bytes stored with `cat >` and read back; `scp -O` upload |
+| concurrent-20 | 20 sessions open at once (10 per user: the 0.9h per-user process limit is 24), each echoes two tokens; `ps` shows 20 `cat` |
+| disconnect-no-zombies | a pty session running `sleep 300` dropped, an OpenSSH client running `cat` killed: no zombie, no leftover, the same listener |
+| guest-dbclient | `dbclient` from a guest session to the guest's own server (through the host's forward; Aurora's IPv4 has no loopback) and to network2's paramiko server on the host |
+| auth-fuzz | 40 garbage connections and 160 connections with 3 crafted USERAUTH_REQUESTs each (random names, methods, NUL passwords, 70000-byte fields): none authenticated, no crash, logins still work |
+| hostkey-stable-reboot | boot 2: the server starts from the kept setting, no key generated, both fingerprints equal; OpenSSH with `StrictHostKeyChecking=yes` logs in |
+| root-login-configurable | `permit_root_login yes` + `systemctl restart ssh`: root logs in |
+| hostkey-files | the data disk read on the host: `/home/.system/ssh` 0700, keys 0600, owner root |

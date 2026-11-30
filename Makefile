@@ -11,7 +11,7 @@ B := $(PYTHON) tools/build.py
 MEM ?= 256M
 SMP ?= 1
 
-.PHONY: all help deps run run-bios debug test conformance soak-long smoke integration storage network smp stress posix desktop hardware observability media fuzz-media soak check clean dist release release-test repro perf hardening fuzz fuzz-run crashcheck tls syscall-fuzz power fuzz-power network2 netfuzz storage2 users iommu aio bt osk btaudio btaudio-long update caps drivers
+.PHONY: all help deps run run-bios debug test conformance soak-long smoke integration storage network smp stress posix desktop hardware observability media fuzz-media soak check clean dist release release-test repro perf hardening fuzz fuzz-run crashcheck tls syscall-fuzz power fuzz-power network2 netfuzz storage2 users iommu aio bt osk btaudio btaudio-long update caps drivers ssh
 
 all:
 	$(B) build --variant release
@@ -54,6 +54,11 @@ network:
 network2:
 	$(B) build --variant test release
 	$(PYTHON) tools/network2_test.py
+
+# SSH server (Dropbear): host OpenSSH/paramiko against the guest's port 22
+ssh:
+	$(B) build --variant test
+	$(PYTHON) tools/ssh_test.py
 
 netfuzz:
 	$(PYTHON) tools/net_fuzz.py run --seconds 60

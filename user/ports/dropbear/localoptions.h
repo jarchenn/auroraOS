@@ -1,13 +1,26 @@
-/* 1.5: Dropbear options for Aurora (D-1.5-10). Overrides default_options.h.
- * Only the client (dbclient) and dropbearkey are built. */
+/* Dropbear options for Aurora (1.5: D-1.5-10; SSH server: D-SSH-1..6).
+ * Overrides default_options.h. Built: dropbear (server), dbclient,
+ * dropbearkey, scp, dbselftest. */
 #ifndef AURORA_DROPBEAR_LOCALOPTIONS_H
 #define AURORA_DROPBEAR_LOCALOPTIONS_H
 
-/* No server in this release: password login on the server side would need
- * crypt(). The public-key option must stay on for sysoptions.h's checks. */
-#define DROPBEAR_SVR_PASSWORD_AUTH 0
+/* Server. Passwords are checked by the kernel (SYS_AUTH login: Argon2id,
+ * rate limit, audit log) through aurora_ssh_check_password(), not crypt()
+ * (D-SSH-3). The session process drops to the user right after
+ * authentication (D-SSH-5). Host keys live in a root-only directory on the
+ * data disk; /system is read-only and there is no /etc. */
+#define DROPBEAR_SVR_PASSWORD_AUTH 1
 #define DROPBEAR_SVR_PUBKEY_AUTH 1
-#define DROPBEAR_SVR_DROP_PRIVS 0 /* would need setresgid() */
+#define DROPBEAR_SVR_DROP_PRIVS 1
+#define INETD_MODE 0
+#define DO_MOTD 0
+#define DROPBEAR_SFTPSERVER 0
+#define COMPAT_USER_SHELLS "/system/bin/sh"
+#define ED25519_PRIV_FILENAME "/home/.system/ssh/dropbear_ed25519_host_key"
+#define ECDSA_PRIV_FILENAME "/home/.system/ssh/dropbear_ecdsa_host_key"
+#define RSA_PRIV_FILENAME "/home/.system/ssh/dropbear_rsa_host_key"
+#define DSS_PRIV_FILENAME "/home/.system/ssh/dropbear_dss_host_key"
+#define DROPBEAR_PIDFILE "/home/.system/ssh/dropbear.pid"
 
 /* Features that need AF_UNIX sockets, helpers or files Aurora lacks. */
 #define DROPBEAR_CLI_AGENTFWD 0
