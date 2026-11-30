@@ -56,6 +56,22 @@ int aurora_account_delete(const char *name) { return (int)__ret(__sys4(SYS_ACCOU
 int aurora_account_policy(void) { return (int)__ret(__sys4(SYS_ACCOUNT, AURORA_ACCT_POLICY, 0, 0, 0)); }
 int aurora_sandbox_apply(const struct aurora_sandbox *sb) { return (int)__ret(__sys2(SYS_SANDBOX, AURORA_SB_APPLY, sb)); }
 int aurora_sandbox_get(struct aurora_sandbox *sb) { return (int)__ret(__sys2(SYS_SANDBOX, AURORA_SB_GET, sb)); }
+
+/* 2.0b */
+int aurora_handle_dup(int h, uint32_t rights, int flags) { return (int)__ret(__sys3(SYS_HANDLE_DUP, h, rights, flags)); }
+int aurora_handle_reduce(int h, uint32_t rights) { return (int)__ret(__sys2(SYS_HANDLE_REDUCE, h, rights)); }
+int aurora_handle_info(int h, struct aurora_handle_info *out) { return (int)__ret(__sys2(SYS_HANDLE_INFO, h, out)); }
+int aurora_handle_close(int h) { return (int)__ret(__sys1(SYS_HANDLE_CLOSE, h)); }
+int aurora_handle_send(int sock, struct aurora_hmsg *m) { return (int)__ret(__sys2(SYS_HANDLE_SEND, sock, m)); }
+int aurora_handle_recv(int sock, struct aurora_hmsg *m) { return (int)__ret(__sys2(SYS_HANDLE_RECV, sock, m)); }
+int aurora_handle_sandbox(const struct aurora_sandbox *sb, const struct aurora_handle_grant *g, unsigned n)
+{
+    return (int)__ret(__sys3(SYS_HANDLE_SANDBOX, sb, g, n));
+}
+int aurora_device_open(const char *name, int flags) { return (int)__ret(__sys2(SYS_DEVICE_OPEN, name, flags)); }
+int aurora_device_mmio(int dev, unsigned index, int flags) { return (int)__ret(__sys3(SYS_DEVICE_MMIO, dev, index, flags)); }
+int aurora_device_irq(int dev, unsigned index, int flags) { return (int)__ret(__sys3(SYS_DEVICE_IRQ, dev, index, flags)); }
+int aurora_device_dma(int dev, uint64_t bytes, int flags) { return (int)__ret(__sys3(SYS_DEVICE_DMA, dev, bytes, flags)); }
 int aurora_audit(const char *text)
 {
     size_t n = 0;

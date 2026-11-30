@@ -11,7 +11,7 @@ B := $(PYTHON) tools/build.py
 MEM ?= 256M
 SMP ?= 1
 
-.PHONY: all help deps run run-bios debug test conformance soak-long smoke integration storage network smp stress posix desktop hardware observability media fuzz-media soak check clean dist release release-test repro perf hardening fuzz fuzz-run crashcheck tls syscall-fuzz power fuzz-power network2 netfuzz storage2 users iommu aio bt osk btaudio btaudio-long
+.PHONY: all help deps run run-bios debug test conformance soak-long smoke integration storage network smp stress posix desktop hardware observability media fuzz-media soak check clean dist release release-test repro perf hardening fuzz fuzz-run crashcheck tls syscall-fuzz power fuzz-power network2 netfuzz storage2 users iommu aio bt osk btaudio btaudio-long caps
 
 all:
 	$(B) build --variant release
@@ -121,6 +121,14 @@ btaudio:
 btaudio-long:
 	$(B) build --variant test
 	$(PYTHON) tools/btaudio_test.py --long $(or $(SECONDS),1800)
+
+# 2.0b capability handles: forged/stale/foreign values, rights never raised
+# (dup, reduce, IPC, ring), device/IRQ/DMA handles on capstub, the sandbox on
+# handles, a model-checked garbage run; at -smp 1 and -smp 4
+caps:
+	$(B) build --variant test
+	$(PYTHON) tools/caps_test.py --smp 1
+	$(PYTHON) tools/caps_test.py --smp 4
 
 # 2.0d asynchronous I/O rings: acceptance, stress, leak checks, benchmarks
 aio:

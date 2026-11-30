@@ -1,60 +1,53 @@
-/* sandbox: start a program with only the access it is granted (1.3).
+/* sandbox: start a program with only the access it is granted (1.3; on
+ * capability handles since 2.0b).
  *   sandbox [--ro DIR]... [--rw DIR]... [--dev DEVICE]... [--net] [--display]
- *           [--ipc] [--no-system] PROGRAM [ARGS...]
+ *           [--ipc] [--keep FD]... [--no-system] PROGRAM [ARGS...]
  *   sandbox --show     the sandbox of this shell, if any
  * /system is granted read-only unless --no-system (programs, fonts and
  * keymaps live there). The kernel enforces the grants on open, stat,
  * directory listing, create/remove/rename, exec and sockets for the
  * program and everything it starts; nothing inside can widen them, and
  * every denial is written to the audit log. Relative directories are
- * taken from the current directory. */
+ * taken from the current directory. The program holds only standard
+ * input, output and error and the descriptors named by --keep: every
+ * other handle of this process is closed when the sandbox starts. */
 #include <aurora.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
-static int add_dir(struct aurora_sandbox *sb, const char *dir, uint32_t access)
+/* 2.0b: a directory grant is a directory handle; its rights (decided by
+ * the kernel from mode bits, uid and any current sandbox) bound the grant. */
+static struct aurora_handle_grant grants[AURORA_HG_MAX];
+static unsigned ngrants, ndirs;
+
+static int add_dir(const char *dir, uint32_t access)
 {
-    if (sb->ndirs >= AURORA_SB_DIRS) {
+    if (ndirs >= AURORA_SB_DIRS || ngrants >= AURORA_HG_MAX) {
         fprintf(stderr, "sandbox: at most %d directories\n", AURORA_SB_DIRS);
         return -1;
     }
-    char cwd[256], path[256];
-    if (dir[0] == '/')
-        snprintf(path, sizeof path, "%s", dir);
-    else
-        snprintf(path, sizeof path, "%s/%s", getcwd(cwd, sizeof cwd) ? cwd : "/", dir);
-    /* Normalise: drop "." and "x/.." components and trailing slashes. */
-    char out[256] = "";
-    size_t o = 0;
-    char *save = NULL;
-    for (char *c = strtok_r(path, "/", &save); c; c = strtok_r(NULL, "/", &save)) {
-        if (!strcmp(c, "."))
-            continue;
-        if (!strcmp(c, "..")) {
-            while (o > 0 && out[o - 1] != '/')
-                o--;
-            if (o > 0)
-                o--;
-            out[o] = 0;
-            continue;
-        }
-        o += (size_t)snprintf(out + o, sizeof out - o, "/%s", c);
-        if (o >= sizeof out)
-            return -1;
-    }
-    if (!o)
-        strcpy(out, "/");
-    if (strlen(out) >= sizeof sb->dirs[0].path) {
-        fprintf(stderr, "sandbox: %s: path too long\n", out);
+    int fd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0) {
+        fprintf(stderr, "sandbox: %s: %s\n", dir, strerror(errno));
         return -1;
     }
-    strcpy(sb->dirs[sb->ndirs].path, out);
-    sb->dirs[sb->ndirs].access = access;
-    sb->ndirs++;
+    grants[ngrants++] = (struct aurora_handle_grant){ fd, access, AURORA_HG_DIR, 0 };
+    ndirs++;
+    return 0;
+}
+
+static int keep(int fd)
+{
+    if (fcntl(fd, F_GETFD) < 0)
+        return 0; /* not open: nothing to keep */
+    if (ngrants >= AURORA_HG_MAX)
+        return -1;
+    grants[ngrants++] = (struct aurora_handle_grant){ fd, AURORA_RIGHTS_ALL, AURORA_HG_KEEP, 0 };
     return 0;
 }
 
@@ -89,8 +82,13 @@ int main(int argc, char **argv)
             show();
             return 0;
         } else if ((!strcmp(o, "--ro") || !strcmp(o, "--rw")) && i + 1 < argc) {
-            if (add_dir(&sb, argv[++i], o[3] == 'w' ? AURORA_SB_READ | AURORA_SB_WRITE : AURORA_SB_READ))
+            if (add_dir(argv[++i], o[3] == 'w' ? AURORA_RIGHT_READ | AURORA_RIGHT_WRITE : AURORA_RIGHT_READ))
                 return 2;
+        } else if (!strcmp(o, "--keep") && i + 1 < argc) {
+            if (keep(atoi(argv[++i]))) {
+                fprintf(stderr, "sandbox: too many grants\n");
+                return 2;
+            }
         } else if (!strcmp(o, "--dev") && i + 1 < argc) {
             if (sb.ndevs >= AURORA_SB_DEVS || strlen(argv[i + 1]) >= sizeof sb.devs[0]) {
                 fprintf(stderr, "sandbox: too many devices or name too long\n");
@@ -110,7 +108,7 @@ int main(int argc, char **argv)
             break;
         } else {
             fprintf(stderr, "usage: sandbox [--ro DIR] [--rw DIR] [--dev DEVICE] [--net] [--display] [--ipc] "
-                            "[--no-system] PROGRAM [ARGS...]\n");
+                            "[--keep FD] [--no-system] PROGRAM [ARGS...]\n");
             return 2;
         }
     }
@@ -118,19 +116,21 @@ int main(int argc, char **argv)
         fprintf(stderr, "sandbox: no program given\n");
         return 2;
     }
-    if (system && add_dir(&sb, "/system", AURORA_SB_READ))
+    if (system && add_dir("/system", AURORA_RIGHT_READ))
         return 2;
+    for (int fd = 0; fd < 3; fd++)
+        keep(fd);
     /* Find the program before the sandbox can hide it. */
     char prog[256];
     if (strchr(argv[i], '/'))
         snprintf(prog, sizeof prog, "%s", argv[i]);
     else
         snprintf(prog, sizeof prog, "/system/bin/%s", argv[i]);
-    if (aurora_sandbox_apply(&sb) != 0) {
+    if (aurora_handle_sandbox(&sb, grants, ngrants) != 0) {
         fprintf(stderr, "sandbox: %s\n", errno == EPERM ? "cannot widen the current sandbox" : strerror(errno));
         return 1;
     }
-    aurora_test_event("SANDBOX_START pid=%d prog=%s dirs=%u net=%d", (int)getpid(), prog, sb.ndirs,
+    aurora_test_event("SANDBOX_START pid=%d prog=%s dirs=%u net=%d", (int)getpid(), prog, ndirs,
                       (sb.flags & AURORA_SB_NET) ? 1 : 0);
     execv(prog, &argv[i]);
     fprintf(stderr, "sandbox: %s: %s\n", prog, strerror(errno));

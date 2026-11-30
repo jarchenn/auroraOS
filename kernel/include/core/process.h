@@ -4,6 +4,7 @@
 #include "abi/aurora_abi.h"
 #include "memory/uvm.h"
 #include "fs/vfs.h"
+#include "core/handle.h"
 
 /* User processes (0.6): one address space (struct mm), up to
  * PROC_MAX_THREADS threads (tasks), a descriptor table of shared open file
@@ -35,11 +36,6 @@ struct file;
 struct pty;
 struct task;
 struct interrupt_frame;
-
-struct fdesc {
-    struct file *f;
-    bool cloexec;
-};
 
 struct sigdisp {
     uint64_t handler, restorer, mask;
@@ -140,9 +136,21 @@ long proc_thread_create(struct process *p, uint64_t uattr);
 NORETURN void proc_exit(int status, const char *reason);   /* whole process */
 NORETURN void proc_thread_exit(void);                       /* calling thread */
 long proc_futex(struct process *p, uint64_t uaddr, int op, uint32_t val, int64_t timeout_ns);
+/* Descriptors are handle table entries (2.0b, core/handle.h): fd is a
+ * descriptor number or a handle value. proc_fd_install gives the entry the
+ * default rights of the object (handle_default_rights). */
 int proc_fd_install(struct process *p, struct file *f, int min, bool cloexec);
+int proc_fd_install_r(struct process *p, struct file *f, int min, bool cloexec, uint32_t rights);
 struct file *proc_fd_get(struct process *p, int fd);
+/* The entry's slot (-1: none). */
+int proc_fd_slot(struct process *p, int fd);
+/* proc_fd_get that also requires rights; *err is AE_BADF or AE_ACCES
+ * (AE_BADF also when a missing READ/WRITE is one the open file's access
+ * mode lacks too, as POSIX has it). */
+struct file *proc_handle_get(struct process *p, int fd, uint32_t need, int *err);
 int proc_fd_close(struct process *p, int fd);
+/* Puts f into the empty slot i (dup3) with a fresh tag. */
+void proc_fd_place(struct process *p, int i, struct file *f, bool cloexec, uint32_t rights);
 
 /* User memory access through the current process's address space. */
 bool user_range_ok(struct process *p, uint64_t addr, uint64_t len, bool write);

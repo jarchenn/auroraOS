@@ -108,6 +108,8 @@ void shm_put(struct shm_obj *o)
 {
     if (!o || --o->refs > 0)
         return;
+    if (o->release)
+        o->release(o); /* 2.0b: e.g. a DMA buffer leaves its device's domain first */
     for (uint64_t i = 0; i < o->npages; i++)
         pmm_page_release(o->pages[i]);
     kfree(o->pages);
@@ -254,7 +256,7 @@ int mm_map(struct mm *m, uint64_t start, uint64_t len, uint8_t prot, uint8_t kin
     int r = mm_unmap(m, start, end - start);
     if (r)
         return r;
-    struct vma v = { start, end, prot, kind, NULL, 0 };
+    struct vma v = { start, end, prot, kind, NULL, 0, 0 };
     return vma_insert(m, v) ? -2 : 0;
 }
 
@@ -268,11 +270,18 @@ int mm_map_shared(struct mm *m, uint64_t start, uint64_t len, uint8_t prot, stru
     int r = mm_unmap(m, start, end - start);
     if (r)
         return r;
-    struct vma v = { start, end, prot, VMA_SHARED, o, pgoff };
+    struct vma v = { start, end, prot, VMA_SHARED, o, pgoff, 0 };
     if (vma_insert(m, v))
         return -2;
     shm_ref(o);
     return 0;
+}
+
+void mm_deny_prot(struct mm *m, uint64_t start, uint8_t deny)
+{
+    struct vma *v = mm_find(m, start);
+    if (v)
+        v->deny = deny;
 }
 
 int mm_protect(struct mm *m, uint64_t start, uint64_t len, uint8_t prot)
@@ -285,6 +294,8 @@ int mm_protect(struct mm *m, uint64_t start, uint64_t len, uint8_t prot)
         struct vma *v = mm_find(m, va);
         if (!v)
             return -1;
+        if (v->deny & prot)
+            return -3; /* 2.0b: a mapping made through a handle without that right */
         va = v->end;
     }
     if (split_at(m, start) || split_at(m, end))
@@ -522,7 +533,7 @@ uint64_t mm_brk(struct mm *m, uint64_t want)
         if (h) {
             h->end = new_end;
         } else {
-            struct vma v = { m->brk_base, new_end, VMA_R | VMA_W, VMA_HEAP, NULL, 0 };
+            struct vma v = { m->brk_base, new_end, VMA_R | VMA_W, VMA_HEAP, NULL, 0, 0 };
             if (vma_insert(m, v))
                 return m->brk;
         }

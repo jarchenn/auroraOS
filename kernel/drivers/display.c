@@ -307,8 +307,11 @@ long display_ioctl(struct process *p, struct file *f, uint64_t req, uint64_t arg
             detach();
             return 0;
         }
-        struct file *sf = proc_fd_get(p, a.fd);
-        if (!sf || sf->kind != FK_SHM)
+        int herr; /* 2.0b: scan-out reads the buffer: it must be mappable */
+        struct file *sf = proc_handle_get(p, a.fd, AURORA_RIGHT_MAP | AURORA_RIGHT_READ, &herr);
+        if (!sf)
+            return herr;
+        if (sf->kind != FK_SHM)
             return AE_BADF;
         if (!a.width || !a.height || a.stride < a.width || a.width > 16384 || a.height > 16384 ||
             (uint64_t)a.stride * a.height * 4 > sf->shm->npages * PAGE_SIZE)

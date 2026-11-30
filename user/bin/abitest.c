@@ -712,6 +712,63 @@ static void t_abi_1_1(void)
     EQ(S1(SYS_CLOSE, fd), 0);
 }
 
+/* ---- ABI 1.2 additions: capability handles (2.0b) --------------------------------- */
+
+static void t_abi_1_2(void)
+{
+    if (kminor < 2)
+        return; /* a 1.1 kernel has no handle calls */
+    long h = S3(SYS_HANDLE_DUP, 1, AURORA_RIGHT_WRITE | AURORA_RIGHT_TRANSFER, 0);
+    CHECK(h > 0 && (h & AURORA_HANDLE_TAG), h);
+    EQ(S3(SYS_HANDLE_DUP, 1, AURORA_RIGHTS_ALL, 0x10000000), -AURORA_EINVAL);
+    struct aurora_handle_info in;
+    memset(&in, 0xAB, sizeof in);
+    EQ(S2(SYS_HANDLE_INFO, h, &in), 0);
+    EQ(in.handle, h);
+    EQ(in.rights, AURORA_RIGHT_WRITE | AURORA_RIGHT_TRANSFER);
+    EQ(in.spare[0] | in.spare[1], 0);
+    EQ(S2(SYS_HANDLE_REDUCE, h, AURORA_RIGHT_TRANSFER), 0);
+    EQ(S3(SYS_WRITE, h, "x", 1), -AURORA_EACCES);
+    EQ(S2(SYS_HANDLE_INFO, h ^ 0x100, &in), -AURORA_EBADF);
+    int sv[2];
+    EQ(S2(SYS_SOCKETPAIR, sv, 0), 0);
+    int32_t hs[1] = { (int32_t)h }, got[1] = { -1 };
+    uint32_t rr[1] = { 0 };
+    struct aurora_hmsg m;
+    memset(&m, 0, sizeof m);
+    m.buf = (uint64_t)(uintptr_t)"h";
+    m.len = 1;
+    m.handles = (uint64_t)(uintptr_t)hs;
+    m.nhandles = 1;
+    EQ(S2(SYS_HANDLE_SEND, sv[0], &m), 1);
+    char b[4];
+    memset(&m, 0, sizeof m);
+    m.buf = (uint64_t)(uintptr_t)b;
+    m.len = sizeof b;
+    m.handles = (uint64_t)(uintptr_t)got;
+    m.rights = (uint64_t)(uintptr_t)rr;
+    m.nhandles = 1;
+    EQ(S2(SYS_HANDLE_RECV, sv[1], &m), 1);
+    EQ(m.nhandles, 1);
+    EQ(rr[0], AURORA_RIGHT_TRANSFER);
+    m.spare[0] = 1;
+    EQ(S2(SYS_HANDLE_RECV, sv[1], &m), -AURORA_EINVAL); /* input spare words must be zero */
+    EQ(S1(SYS_HANDLE_CLOSE, got[0]), 0);
+    EQ(S1(SYS_HANDLE_CLOSE, h), 0);
+    EQ(S1(SYS_HANDLE_CLOSE, h), -AURORA_EBADF);
+    S1(SYS_CLOSE, sv[0]);
+    S1(SYS_CLOSE, sv[1]);
+    struct aurora_sandbox sb;
+    memset(&sb, 0, sizeof sb);
+    sb.ndirs = 1; /* refused before anything changes: directories come from handles */
+    EQ(S3(SYS_HANDLE_SANDBOX, &sb, 0, 0), -AURORA_EINVAL);
+    long d = S2(SYS_DEVICE_OPEN, "nosuchdev", 0);
+    CHECK(d == -AURORA_ENODEV || d == -AURORA_EPERM, d);
+    EQ(S3(SYS_DEVICE_MMIO, 1, 0, 0), -AURORA_EINVAL); /* a terminal is not a device */
+    EQ(S3(SYS_DEVICE_IRQ, 1, 0, 0), -AURORA_EINVAL);
+    EQ(S3(SYS_DEVICE_DMA, 1, 4096, 0), -AURORA_EINVAL);
+}
+
 static void t_later(void)
 {
     uint8_t r[16];
@@ -1181,6 +1238,7 @@ int main(int argc, char **argv)
     GROUP("network", t_network(tport, uport, dport, accept_test));
     GROUP("later", t_later());
     GROUP("1.1", t_abi_1_1());
+    GROUP("1.2", t_abi_1_2());
     if (gui)
         GROUP("display", t_display());
     if (audio)

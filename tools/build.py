@@ -156,6 +156,7 @@ HOST_TEST_SOURCES = [
     "kernel/drivers/iova.c",        # 2.0a
     "kernel/drivers/iopt.c",        # 2.0a
     "kernel/core/aio_ring.c",       # 2.0d
+    "kernel/core/handle.c",         # 2.0b
 ]
 
 

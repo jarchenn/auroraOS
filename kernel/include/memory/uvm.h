@@ -24,6 +24,11 @@ struct shm_obj {
     uint64_t npages;
     phys_addr_t *pages;
     bool nofork;         /* 2.0d: ring memory: fork leaves its regions out of the child */
+    /* 2.0b: device memory and DMA buffers (core/hdev.c) */
+    uint32_t hflags;     /* AURORA_HINFO_* */
+    uint64_t dma_addr;   /* AURORA_HINFO_DMA: device address of byte 0 */
+    void (*release)(struct shm_obj *o); /* called before the pages are freed */
+    void *priv;
 };
 
 struct vma {
@@ -32,6 +37,7 @@ struct vma {
     uint8_t kind;
     struct shm_obj *shm; /* VMA_SHARED: the object, one reference per region */
     uint64_t pgoff;      /* VMA_SHARED: object page mapped at `start` */
+    uint8_t deny;        /* 2.0b: VMA_* bits mprotect may never add (the handle lacked the right) */
 };
 
 struct mm {
@@ -88,6 +94,8 @@ void *shm_kptr(struct shm_obj *o, uint64_t off);
 /* Maps pages [pgoff, pgoff + len/PAGE) of `o` at start (replacing what was
  * there); the region takes a reference. */
 int mm_map_shared(struct mm *m, uint64_t start, uint64_t len, uint8_t prot, struct shm_obj *o, uint64_t pgoff);
+/* 2.0b: the region at start may never get the VMA_* bits in deny. */
+void mm_deny_prot(struct mm *m, uint64_t start, uint8_t deny);
 
 /* brk: returns the new break (the old one on failure). */
 uint64_t mm_brk(struct mm *m, uint64_t want);

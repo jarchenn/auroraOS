@@ -35,6 +35,8 @@ enum file_kind {
     FK_CONSOLE, /* /dev/console: writes go to the kernel log (0.7) */
     FK_DEV8,    /* registered device node (0.8, core/devnode.h) */
     FK_AIO,     /* asynchronous I/O ring (2.0d, core/aio.h) */
+    FK_DEVICE,  /* device handle (2.0b, core/hdev.h) */
+    FK_IRQ,     /* interrupt handle (2.0b, core/hdev.h) */
 };
 
 struct pipe {
@@ -49,6 +51,8 @@ struct shm_obj;
 struct local_end;
 struct local_listener;
 struct aio_ring;
+struct hdev;
+struct hirq;
 
 struct file {
     int refs;
@@ -65,6 +69,8 @@ struct file {
     uint64_t pos; /* FK_DEV8: byte position */
     void *dev8_priv; /* FK_DEV8: per-open state of the driver */
     struct aio_ring *aio; /* FK_AIO (2.0d) */
+    struct hdev *hdev;    /* FK_DEVICE (2.0b) */
+    struct hirq *hirq;    /* FK_IRQ (2.0b) */
     uint64_t ino;
     char path[VFS_PATH_MAX + 1]; /* directory path (FK_DIR) / file path */
 };
@@ -106,5 +112,9 @@ extern int g_poll_wq;
 void file_poll_wake(void);
 
 uint64_t file_random64(void);
+/* 2.0b: the rights a new handle to f starts with (core/handle.h). */
+uint32_t file_default_rights(const struct file *f);
+/* 2.0b: AURORA_HK_* for SYS_HANDLE_INFO, and an object identifier. */
+uint32_t file_handle_kind(const struct file *f);
 
 #endif
