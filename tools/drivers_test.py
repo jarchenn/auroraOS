@@ -150,7 +150,8 @@ def nvme_args(path, serial="AURORA0001"):
 
 
 def guest(name, script, cmdline="", extra=(), machine=(), network=True, **kw):
-    img = hwimage.build(WORK / f"boot-{name}.img", cmdline=cmdline, autorun_script=script)
+    # D-INT-9: vnetd is opt-in (netdrv=user); drivers=kernel still overrides it
+    img = hwimage.build(WORK / f"boot-{name}.img", cmdline=(cmdline + " netdrv=user").strip(), autorun_script=script)
     os.environ["AURORA_TEST_IOMMU"] = "0"  # each scenario says which machine it wants
     return Guest(img, extra=list(machine) + list(extra), keep_dir=OUT / f"drivers-{name}-smp{SMP}", name=name,
                  network=network, **kw)

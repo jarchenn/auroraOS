@@ -46,7 +46,7 @@ whether the in-kernel driver or a driver process serves the device. What
 
 | Interface / behaviour | Status | What 2.0e must do |
 |---|---|---|
-| NVMe and virtio-net served by processes (`nvmed`, `vnetd`) by default | new default (`drivers=kernel` restores 1.x) | nothing: same results; slower (STATUS.md 2.0c) |
+| NVMe served by a process (`nvmed`) by default; virtio-net by `vnetd` only with `netdrv=user` (D-INT-9) | new default (`drivers=kernel` restores 1.x) | nothing: same results; slower (STATUS.md 2.0c) |
 | a block request may pause the system while a driver restarts (the BKL gate, D-2.0c-2) | new behaviour | nothing (timing only) |
 | `/dev/usbraw<N>` (2.1 interim Bluetooth transport) | kept; **candidate** to become a device handle once xHCI moves to user space (D-2.0c-10) | keep the node for 1.x binaries if it is replaced |
 | `SYS_DEVICE_MMIO/IRQ/DMA` on a real device: derived handles have no `TRANSFER` and bind the device to the caller | new (2.0b offered only capstub) | nothing (2.x only) |

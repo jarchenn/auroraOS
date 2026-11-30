@@ -95,6 +95,16 @@ static bool offered(void)
     return user_mode;
 }
 
+/* D-INT-9: virtio-net stays with the in-kernel driver unless netdrv=user
+ * (vnetd receives ~95% slower under TCG); drivers=kernel still wins. */
+static bool net_offered(void)
+{
+    if (!offered()) /* first: boot_option() returns one static buffer */
+        return false;
+    const char *v = boot_option("netdrv");
+    return v && !strcmp(v, "user");
+}
+
 static const char *state_name(int s)
 {
     switch (s) {
@@ -713,7 +723,7 @@ void udrv_register_blk(const char *name, const struct pci_dev *pci, struct pci_i
 void udrv_register_net(const char *name, const struct pci_dev *pci, struct pci_irq *irq,
                        const struct udrv_kops *k, const struct netdev *kernel_dev, const uint8_t mac[6])
 {
-    struct udrv *u = add(name, AURORA_DRV_NET, pci, irq, k);
+    struct udrv *u = net_offered() ? add(name, AURORA_DRV_NET, pci, irq, k) : NULL;
     if (!u)
         return;
     u->kdev = *kernel_dev;
@@ -989,5 +999,6 @@ static const struct dev8_ops node_ops = { .read = node_read, .write = node_write
 void udrv_init_nodes(void)
 {
     dev8_register("/dev/drivers", &node_ops, NULL, DEV8_ROOT_ONLY);
-    klog("drv: %d device(s) offered to user-space drivers (drivers=%s)", ndevs, offered() ? "user" : "kernel");
+    klog("drv: %d device(s) offered to user-space drivers (drivers=%s netdrv=%s)", ndevs, offered() ? "user" : "kernel",
+         net_offered() ? "user" : "kernel");
 }

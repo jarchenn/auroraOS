@@ -21,7 +21,7 @@ suites `drvring`, `drvpolicy`, fuzz target `drvring`
 | Device | User-space driver | Kernel client | In-kernel driver (fallback) |
 |---|---|---|---|
 | NVMe (`nvme0`) | `nvmed` (`user/drv/nvmed.c`) | block layer (`blkdev` ops of `nvme0`, so PFS, partitions, `/dev/disk/nvme0*`) | `kernel/drivers/nvme.c` |
-| virtio-net (`vnet0`) | `vnetd` (`user/drv/vnetd.c`) | network stack (`struct netdev`) | `kernel/drivers/virtio_net.c` |
+| virtio-net (`vnet0`, only with `netdrv=user`) | `vnetd` (`user/drv/vnetd.c`) | network stack (`struct netdev`) | `kernel/drivers/virtio_net.c` |
 | QEMU edu (`edu0`, test builds) | `evildrv` (the malicious-driver test) | none | none |
 
 e1000e, AHCI, virtio-blk, xHCI and HDA stay in the kernel (the network
@@ -38,9 +38,15 @@ the device to it and the kernel's client switches from the in-kernel driver
 to the ring. Nothing is in flight at that moment (block requests are
 synchronous under the BKL; the network drops at most a frame).
 
-**Default: `drivers=user`.** The boot option `drivers=kernel` offers no
-device to user space: `drvsup` finds nothing to start and the in-kernel
-drivers keep every device (D-2.0c-6). Independently of the option the
+**Default: per device (D-INT-9).** NVMe goes to `nvmed` by default
+(`drivers=user`). virtio-net stays with the in-kernel driver unless the
+boot option `netdrv=user` is also given: `vnetd` receives about 95% slower
+than the in-kernel driver under QEMU TCG (226 vs 4,535 KiB/s) and fails
+`network2` tcp-throughput. `make drivers` boots with `netdrv=user` so the
+NIC scenarios still run. The boot option `drivers=kernel` offers no
+device to user space (it overrides `netdrv=user`): `drvsup` finds nothing
+to start and the in-kernel drivers keep every device (D-2.0c-6).
+`/dev/drivers` prints `drivers mode=user|kernel net=user|kernel`. Independently of the option the
 system boots and keeps working if a user-space driver fails to start or
 keeps crashing: the device stays with (or returns to) the in-kernel driver.
 
