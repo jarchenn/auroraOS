@@ -50,7 +50,7 @@ OUT = env.BUILD / "test-results"
 # Bookkeeping files that record absolute paths by design. They are compared
 # with the build directory replaced by "<ROOT>". Nothing that ends up in an
 # image or a release artifact is in this list.
-PATH_BEARING_SUFFIXES = (".d", ".rsp", "flags.txt", ".stamp")
+PATH_BEARING_SUFFIXES = (".d", ".rsp", "flags.txt", ".stamp", ".list")  # 1.1: abt input lists
 
 
 def git(*args, cwd=ROOT, **kw):

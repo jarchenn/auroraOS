@@ -7,7 +7,7 @@
  * do not overlap, are not both writable and executable, and whose entry
  * point is inside an executable segment. */
 #define ELF_MAX_SEGMENTS 8
-#define ELF_MAX_IMAGE_BYTES (16u * 1024u * 1024u)
+#define ELF_MAX_IMAGE_BYTES (1024u * 1024u * 1024u) /* 1.1: was 16 MiB (toolchains) */
 
 enum elf_err {
     ELF_OK = 0,

@@ -119,7 +119,7 @@ TEST(segment_rejections)
     CHECK_EQ(check(0x400000, wx, 1), ELF_E_WX);
     struct seg overlap[] = { { 1, 5, 4096, 0x400000, 100, 5000 }, { 1, 6, 4096, 0x401000, 10, 10 } };
     CHECK_EQ(check(0x400000, overlap, 2), ELF_E_OVERLAP);
-    struct seg big[] = { { 1, 6, 4096, 0x400000, 10, 32ull << 20 } };
+    struct seg big[] = { { 1, 6, 4096, 0x400000, 10, 2ull << 30 } }; /* 1.1: the limit is 1 GiB */
     CHECK_EQ(check(0x400000, big, 1), ELF_E_TOOBIG);
     struct seg interp[] = { { 3, 4, 4096, 0x400000, 10, 10 }, { 1, 5, 4096, 0x400000, 10, 10 } };
     CHECK_EQ(check(0x400000, interp, 2), ELF_E_NOLOAD);

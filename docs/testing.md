@@ -531,6 +531,23 @@ record walk). Fuzz targets: `btavdtp`, `btavrcp`, `btsdpsrv`. Results:
 `build/test-results/btaudio.json` (`btaudio-long.json`), serial log and
 simulator log under `build/test-results/btaudio*/`.
 
+## 11. Self-hosting (1.1): `make selfhost`, `make selfhost-host`, `make selfhost-compiler`, `make vcs`
+
+| Command | What it checks |
+|---|---|
+| `make selfhost-host` (`tools/selfhost_test.py --host`) | `tools/selfhost/build.mk` run with GNU make on the host in a copy of the tree (with only the third-party parts the guest gets) produces the same kernel.elf, initramfs.img, aurora.img and every program as `tools/build.py` (SHA-256 per file). Minutes; no QEMU |
+| `make selfhost` (`tools/selfhost_test.py`) | the same build inside Aurora: the release image boots with an autorun script, unpacks the tree, third-party sources and the Aurora toolchain from a raw NVMe disk into `/work`, runs `make -j4` (default `-smp 4 -m 4G`), writes the outputs back; every file is compared with the host build. `--target kernel` for a quick run |
+| `make selfhost-compiler` (`--compiler`) | on Aurora, the cross-built clang compiles and links llvm-tblgen and `--sample N` (default 120) of clang's objects with the host's exact commands; objects, the program, and a tablegen output of the rebuilt llvm-tblgen are compared with the host's. `make selfhost-clang` (`--sample 0`): all of `bin/clang` (2,363 objects, 96 libraries, the link), and the clang built on Aurora is compared with the clang that built it; `--resume DISK` continues a stopped run |
+| `make vcs` (`tools/vcs_test.py`) | the git client clones from `git http-backend` (smart HTTP, a delta pack), shows log/status/diff, commits; a fresh repository gets two commits; the host's git runs `fsck --strict` and checks history, content, modes |
+
+The toolchain must exist first: `python tools/toolchain.py all` (about an
+hour on 12 host cores; needs ~6 GB of disk). Results go to
+`build/test-results/selfhost*.json` and `vcs.json`.
+
+`make test` includes `workfs_large_files_holes_and_many_entries` (a 5 MiB
+file in odd-sized writes, holes and truncation, 2,000 entries in one
+directory, the loader's whole-file view, rename across mounts).
+
 ## Manual checks
 
 | Check | Procedure | Observed |

@@ -347,7 +347,7 @@ bool vmm_map_framebuffer(phys_addr_t pa, size_t bytes)
  * removed (device registers stay mapped for the kernel's lifetime). The
  * same physical page is only mapped once. */
 static uint64_t mmio_next = VMM_MMIO_BASE + PAGE_SIZE;
-static struct { phys_addr_t pa; uint64_t va; uint64_t pages; uint64_t flags; } mmio_maps[128];
+static struct mmio_map { phys_addr_t pa; uint64_t va; uint64_t pages; uint64_t flags; } mmio_maps[128];
 static int mmio_count;
 
 void *vmm_map_mmio(phys_addr_t pa, size_t bytes, bool writable) { return vmm_map_phys(pa, bytes, writable, false); }
@@ -390,4 +390,75 @@ void *vmm_map_phys(phys_addr_t pa, size_t bytes, bool writable, bool cached)
     mmio_count++;
     spin_unlock_irqrestore(&vmm_lock, f);
     return (void *)(uintptr_t)(va + (pa - base));
+}
+
+/* 1.1: read-only views of /work files for the ELF loader (fs/workfs.c). A
+ * window region of its own, first-fit, each view followed by an unmapped
+ * guard page. Holes map a shared zero page. */
+#define FMAP_SLOTS 16
+struct fmap {
+    uint64_t va, pages;
+    bool used;
+};
+static struct fmap fmaps[FMAP_SLOTS];
+static phys_addr_t fmap_zero;
+
+/* The first used view that [va, va + pages + guard) collides with, or NULL. */
+static struct fmap *fmap_collision(uint64_t va, uint64_t pages)
+{
+    for (int i = 0; i < FMAP_SLOTS; i++)
+        if (fmaps[i].used && va < fmaps[i].va + (fmaps[i].pages + 1) * PAGE_SIZE &&
+            fmaps[i].va < va + (pages + 1) * PAGE_SIZE)
+            return &fmaps[i];
+    return NULL;
+}
+
+const void *vmm_map_pages(const uint64_t *pages, uint32_t slots, uint32_t n, void **cookie)
+{
+    uint64_t f = spin_lock_irqsave(&vmm_lock);
+    if (!fmap_zero)
+        fmap_zero = pmm_alloc_page();
+    struct fmap *slot = NULL;
+    for (int i = 0; i < FMAP_SLOTS && !slot; i++)
+        if (!fmaps[i].used)
+            slot = &fmaps[i];
+    uint64_t want = n ? n : 1;
+    uint64_t va = VMM_FMAP_BASE;
+    struct fmap *c;
+    while ((c = fmap_collision(va, want)) != NULL)
+        va = c->va + (c->pages + 1) * PAGE_SIZE; /* views are disjoint, so this ends */
+    if (!slot || !fmap_zero || va + want * PAGE_SIZE > VMM_FMAP_BASE + VMM_FMAP_SIZE) {
+        spin_unlock_irqrestore(&vmm_lock, f);
+        return NULL;
+    }
+    for (uint64_t i = 0; i < want; i++) {
+        phys_addr_t pa = i < slots && pages[i] ? pages[i] : fmap_zero;
+        if (!paging_map_4k(kernel_pml4, va + i * PAGE_SIZE, pa, PTE_NX)) {
+            for (uint64_t u = 0; u < i; u++)
+                paging_unmap_4k(kernel_pml4, va + u * PAGE_SIZE);
+            spin_unlock_irqrestore(&vmm_lock, f);
+            return NULL;
+        }
+    }
+    slot->va = va;
+    slot->pages = want;
+    slot->used = true;
+    *cookie = slot;
+    spin_unlock_irqrestore(&vmm_lock, f);
+    return (const void *)(uintptr_t)va;
+}
+
+void vmm_unmap_pages(void *cookie)
+{
+    struct fmap *m = cookie;
+    if (!m)
+        return;
+    uint64_t f = spin_lock_irqsave(&vmm_lock);
+    for (uint64_t i = 0; i < m->pages; i++)
+        paging_unmap_4k(kernel_pml4, m->va + i * PAGE_SIZE); /* the pages stay the file's */
+    spin_unlock_irqrestore(&vmm_lock, f);
+    tlb_shootdown(m->va, m->pages, 0);
+    f = spin_lock_irqsave(&vmm_lock);
+    m->used = false;
+    spin_unlock_irqrestore(&vmm_lock, f);
 }

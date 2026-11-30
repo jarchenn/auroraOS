@@ -58,7 +58,7 @@ void net_wake(const void *obj)
 /* ---- Ethernet / ARP --------------------------------------------------------- */
 
 #define ARP_ENTRIES 16
-static struct {
+static struct arp_entry { /* named: see D-1.1-12 */
     uint32_t ip;
     uint8_t mac[6];
     uint64_t when;
