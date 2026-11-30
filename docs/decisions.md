@@ -735,7 +735,47 @@ the old one.
 * **Why:** `parked` is the AP's last store before halting with interrupts
   off, so it is the only signal that the AP is done.
 
-<!-- 1.0e/1.0f decisions (D-1.0-50 and up; D-1.0-1 and up belong to the
+## D-1.0-30: CLOCK_MONOTONIC stays on the PIT tick count in 1.0
+
+* **Finding:** `CLOCK_MONOTONIC` (and the kernel's `time_ms()`) counts
+  timer interrupts; under QEMU TCG on a loaded host interrupts are lost and
+  the clock ran at 0.27x (1.0g) to 1/3-1/4 (2.2) of real time, so
+  timeouts and sleeps stretch.
+* **Choice:** keep it for 1.0 and say so (KNOWN-ISSUES.md). The precise
+  clock 2.2 adds, `CLOCK_MONOTONIC_RAW` (id 5, HPET or TSC, roadmap-2.2
+  5e266c8), is a 1.x addition (raise `AURORA_ABI_MINOR`, add it to
+  `abitest` and a 1.x table). Post-1.0 (P-3): drive `time_ms()` from the
+  TSC when it is invariant, rebased across S3 like `time_ns_fine()`.
+* **Alternatives:** `time_ms()` from `time_ns_fine()` now. On the QEMU
+  model the tests use (`qemu64`, no invariant TSC) that reads the HPET,
+  an emulated MMIO device behind QEMU's big lock, and `time_ms()` runs
+  twice per spinlock acquisition (the hold-time watchdog) and in every
+  scheduler deadline check: a slowdown and a new contention point on every
+  suite at the release candidate, for a clock that is already right on
+  hardware that does not lose interrupts.
+* **Why:** the stretch is a property of the emulator under load, the fix
+  touches every timeout in the kernel, and the ABI can gain the precise
+  clock without changing the existing one.
+
+## D-1.0-31: long-hold reports under emulation are warnings below 2 s
+
+* **Finding:** "vmm held 308 ms / heap held 324 ms" at -smp 4 when the
+  mixer starts at boot (0.9.0 "Open observation"; 2.2, where it failed
+  integration `reboot-resets-ramfs` and `acpi-poweroff` once). Measured
+  with a test-build trace of every heap growth (`heap: grew`), three boots
+  at -smp 4 with HDA: the growths in that window are 528 KiB in 1.4-1.7 ms
+  and 436 KiB in 1.1-1.3 ms (HPET clock). The work done under the two locks
+  is about 1.5 ms; the reported 300 ms is the vCPU not running while it
+  held them (the host had 6-9 other QEMU guests). Not a real long hold.
+* **Choice:** holds over 200 ms are still logged and counted
+  (`lockdep_long_holds`), as `lockdep: long hold ...`; only holds over
+  `LOCK_HOLD_FAIL_MS` (2 s) are a `LOCKDEP:` report, which every suite
+  treats as a failure. Order violations are unchanged (always `LOCKDEP:`).
+* **Why:** a lock held for seconds is a bug even under emulation; a
+  third of a second matches host scheduling noise and made suites fail
+  with no kernel fault.
+
+; D-1.0-1 and up belong to the
      1.0d/1.0g work on another branch). -->
 
 ## D-1.0-50: upgrade in place on the ESP, two generations, menu as the commit point

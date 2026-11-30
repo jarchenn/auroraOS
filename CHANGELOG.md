@@ -7,12 +7,23 @@ results come from QEMU, none from real hardware.
 
 ## [Unreleased]
 
-### Fixed (after 1.0-rc1, found by its suite matrix)
+## [1.0.0-rc2] - 2026-11-30
+
+Second release candidate: 1.0-rc1 plus the fixes its suite matrix and the
+other release work found. Interfaces unchanged (ABI 1.0, protocol 1.0).
+
+### Fixed (after 1.0-rc1)
 - S3: the BSP could start suspend while an AP was still flushing its caches
   (`smp_park_aps` waited for the park request to be taken, not for the AP
   to be parked; power at -smp 4, "aps=3 parked=2"; T-14, D-1.0-29).
 - `bench settle` waited 120 guest-seconds for Welcome in release images,
   which show the login screen (network2 `tcp-throughput` at -smp 4).
+- Lock holds of 200 ms-2 s under a loaded emulator are logged as warnings,
+  not lock-validator failures: the work under the lock was measured at about
+  1.5 ms (T-15, D-1.0-31). Test builds log heap growths of 256 KiB or more.
+
+### Decided
+- `CLOCK_MONOTONIC` stays tick-based in 1.0 (T-16, D-1.0-30).
 
 ## [1.0.0-rc1] - 2026-11-08
 

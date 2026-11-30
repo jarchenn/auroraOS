@@ -56,7 +56,7 @@ title into each release's notes. Evidence for each item is in `STATUS.md`.
 ### Found by measurement
 - The guest's `CLOCK_MONOTONIC` counts PIT interrupts and runs slow when
   interrupts are lost: under QEMU TCG it advanced at 0.27x the host clock.
-  Timeouts and sleeps stretch accordingly.
+  Timeouts and sleeps stretch accordingly; 1.0 keeps this clock (D-1.0-30).
 - A pipe ping-pong between two processes costs 12 kernel context switches
   per round trip (about 109 us per switch in QEMU).
 - The kernel heap gives back only its free top (1.0a, D-1.0-25): memory
@@ -64,9 +64,10 @@ title into each release's notes. Evidence for each item is in `STATUS.md`.
   allocator, so a fragmented peak keeps some pages.
 
 ### Intermittent under heavy host load (each passed when re-run)
-- One page fewer after `fork-1000` at -smp 4 (1.8 run); `LOCKDEP` long-hold
-  reports of 224-300 ms right after boot with a fuzzer VM next to two suite
-  lanes (0.9.0); `nvme: command timed out` in `storage-irq-modes` with
+- Lock holds of 200 ms-2 s are logged as `lockdep: long hold` under a
+  loaded emulator: measured, the work under the lock takes about 1.5 ms and
+  the rest is the vCPU not running (D-1.0-31). One page fewer after
+  `fork-1000` at -smp 4 (1.8 run); `nvme: command timed out` in `storage-irq-modes` with
   `pci=nomsix` (1.5); `hda-wav-playback` frame mismatches at -smp 4 (1.4);
   `usb-hid-no-ps2` at -smp 4 (0.9.0); the Welcome/Terminal focus race in
   `boot-smp-2` (1.3). The most likely common cause is vCPUs descheduled by

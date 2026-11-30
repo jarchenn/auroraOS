@@ -120,7 +120,12 @@ static void pop_held(struct spinlock *l)
     uint64_t held = time_ms() - l->taken_ms;
     if (held > LOCK_HOLD_WARN_MS) {
         __atomic_add_fetch(&long_holds, 1, __ATOMIC_RELAXED);
-        klog("LOCKDEP: %s held for %llu ms (cpu %u)", l->cls->name, (unsigned long long)held, c->index);
+        /* D-1.0-31: under TCG on a loaded host a vCPU descheduled while it
+         * holds a lock looks like a long hold (heap growth measured at
+         * ~1.5 ms was reported as 300 ms). Holds up to LOCK_HOLD_FAIL_MS
+         * are logged and counted; longer ones are a LOCKDEP report. */
+        klog("%s: %s held for %llu ms (cpu %u)", held > LOCK_HOLD_FAIL_MS ? "LOCKDEP" : "lockdep: long hold",
+             l->cls->name, (unsigned long long)held, c->index);
     }
     for (int i = c->nheld - 1; i >= 0; i--)
         if (c->held[i] == l) {

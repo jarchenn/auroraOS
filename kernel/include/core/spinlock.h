@@ -47,6 +47,7 @@ uint32_t lockdep_classes(void);
 uint32_t lockdep_long_holds(void);
 
 #define LOCK_HOLD_WARN_MS 200
+#define LOCK_HOLD_FAIL_MS 2000 /* D-1.0-31: a LOCKDEP report (tests fail on it) */
 
 /* ---- Big kernel lock --------------------------------------------------------
  * Transitional (0.5): kernel code that predates SMP (VFS, drivers, network,

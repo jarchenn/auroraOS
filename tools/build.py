@@ -36,7 +36,7 @@ import media16  # noqa: E402  (1.6)
 
 ROOT = env.ROOT
 BUILD = env.BUILD
-VERSION = "1.0.0-rc1"
+VERSION = "1.0.0-rc2"
 # 1.0e: tools/upgrade_test.py builds a second system ("version B") into its
 # own AURORA_BUILD_DIR with a tag appended to the version string.
 VERSION += os.environ.get("AURORA_VERSION_TAG", "")
