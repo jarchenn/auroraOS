@@ -72,6 +72,12 @@ int aurora_device_open(const char *name, int flags) { return (int)__ret(__sys2(S
 int aurora_device_mmio(int dev, unsigned index, int flags) { return (int)__ret(__sys3(SYS_DEVICE_MMIO, dev, index, flags)); }
 int aurora_device_irq(int dev, unsigned index, int flags) { return (int)__ret(__sys3(SYS_DEVICE_IRQ, dev, index, flags)); }
 int aurora_device_dma(int dev, uint64_t bytes, int flags) { return (int)__ret(__sys3(SYS_DEVICE_DMA, dev, bytes, flags)); }
+/* 2.0c */
+int aurora_device_info(int dev, struct aurora_device_info *out) { return (int)__ret(__sys2(SYS_DEVICE_INFO, dev, out)); }
+int aurora_device_ring(int dev, int flags) { return (int)__ret(__sys2(SYS_DEVICE_RING, dev, flags)); }
+long aurora_device_pio(int dev, struct aurora_pio *io) { return __ret(__sys2(SYS_DEVICE_PIO, dev, io)); }
+int aurora_device_ctl(int dev, unsigned op, uint64_t arg) { return (int)__ret(__sys3(SYS_DEVICE_CTL, dev, op, arg)); }
+int aurora_drv_supervise(void) { return (int)__ret(__sys1(SYS_DRV_SUPERVISE, 0)); }
 int aurora_audit(const char *text)
 {
     size_t n = 0;

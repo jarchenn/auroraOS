@@ -39,9 +39,11 @@ struct service {
 };
 
 #define BTD "/system/bin/btd"
+#define DRVSUP "/system/bin/drvsup"
 static struct service services[] = {
     { DISPLAY, "display", "display server", true, -1, { 0 }, 0 },
     { BTD, "btd", "Bluetooth service (btd)", false, -1, { 0 }, 0 },
+    { DRVSUP, "drvsup", "driver supervisor (drvsup)", false, -1, { 0 }, 0 }, /* 2.0c */
 };
 #define NSERVICES ((int)(sizeof services / sizeof services[0]))
 
@@ -139,6 +141,10 @@ int main(void)
      * minute. */
     if (access(BTD, X_OK) == 0)
         services[1].wanted = true;
+    /* 2.0c: the driver supervisor starts the user-space drivers (NVMe,
+     * virtio-net) and restarts them (docs/drivers.md). */
+    if (access(DRVSUP, X_OK) == 0)
+        services[2].wanted = true;
     for (int i = 0; i < NSERVICES; i++)
         if (services[i].wanted)
             start_service(&services[i]);

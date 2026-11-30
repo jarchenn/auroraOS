@@ -71,6 +71,12 @@ int aurora_device_open(const char *name, int flags);
 int aurora_device_mmio(int dev, unsigned index, int flags);
 int aurora_device_irq(int dev, unsigned index, int flags);
 int aurora_device_dma(int dev, uint64_t bytes, int flags);
+/* 2.0c: user-space drivers (docs/drivers.md) */
+int aurora_device_info(int dev, struct aurora_device_info *out);
+int aurora_device_ring(int dev, int flags);
+long aurora_device_pio(int dev, struct aurora_pio *io);
+int aurora_device_ctl(int dev, unsigned op, uint64_t arg);
+int aurora_drv_supervise(void);
 int aurora_audit(const char *text);
 int aurora_audit_stats(struct aurora_audit_stats *out);
 /* Reads a password: from the controlling terminal with echo off, or from
