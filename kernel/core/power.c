@@ -335,8 +335,16 @@ static void do_reboot(void)
     klog("power: restart requested (sync %s; %s)", sr ? vfs_strerror(sr) : "ok",
          vfs_home_persistent() ? "/home is on the data disk" : "RAM files in /home will be lost");
     TEST_EVENT("REBOOT");
+    machine_reset(false);
+}
+
+/* 2.3: also the panic path of a trial boot (no ACPI there: it logs and
+ * may map memory). */
+NORETURN void machine_reset(bool from_panic)
+{
     /* 1. ACPI FADT reset register */
-    acpi_reset();
+    if (!from_panic)
+        acpi_reset();
     cpu_cli();
     /* 2. 8042 controller reset line pulse */
     for (int i = 0; i < 100000 && (inb(0x64) & 2); i++)
@@ -345,7 +353,8 @@ static void do_reboot(void)
     for (int i = 0; i < 1000000; i++)
         io_wait();
     /* 3. Fallback: triple fault via an empty IDT */
-    klog("power: 8042 reset failed; forcing triple fault");
+    if (!from_panic)
+        klog("power: 8042 reset failed; forcing triple fault");
     struct PACKED { uint16_t limit; uint64_t base; } idtr = { 0, 0 };
     __asm__ volatile("lidt %0; int3" : : "m"(idtr));
     for (;;)

@@ -11,7 +11,7 @@ B := $(PYTHON) tools/build.py
 MEM ?= 256M
 SMP ?= 1
 
-.PHONY: all help deps run run-bios debug test smoke integration storage network smp stress posix desktop hardware observability media fuzz-media soak check clean dist release release-test repro perf hardening fuzz fuzz-run crashcheck tls syscall-fuzz power fuzz-power network2 netfuzz storage2 users iommu aio bt osk
+.PHONY: all help deps run run-bios debug test smoke integration storage network smp stress posix desktop hardware observability media fuzz-media soak check clean dist release release-test repro perf hardening fuzz fuzz-run crashcheck tls syscall-fuzz power fuzz-power network2 netfuzz storage2 users iommu aio bt osk update
 
 all:
 	$(B) build --variant release
@@ -186,3 +186,9 @@ users:
 osk:
 	$(B) build --variant test release
 	$(PYTHON) tools/osk_test.py
+
+# 2.3: signed system updates: feed over HTTPS, download, install, boot
+# counting and automatic rollback (tools/update_test.py; test keys only)
+update:
+	$(B) build --variant test
+	$(PYTHON) tools/update_test.py

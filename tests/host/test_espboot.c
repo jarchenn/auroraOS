@@ -412,6 +412,51 @@ TEST(replace_is_atomic)
     CHECK(old > 0 && nw > 0);
 }
 
+/* 2.3: the automatic rollback switches the default to entry 2 with one
+ * sector write; the next upgrade keeps the default (the system that
+ * works) as the fallback and drops the failed generation. */
+TEST(rollback_default_then_upgrade)
+{
+    fresh(&A);
+    struct fat32 fs;
+    CHECK_EQ(fat32_mount(&fs, &dev), FAT_OK);
+    struct espb_report rep;
+    CHECK_EQ(espb_upgrade(&fs, &B, scratch, sizeof scratch, NULL, NULL, &rep), ESPB_OK); /* gen 2 = B */
+    CHECK_EQ(fat32_mount(&fs, &dev), FAT_OK);
+    struct espb_conf c;
+    CHECK_EQ(espb_read_conf(&fs, &c), ESPB_OK);
+    CHECK_EQ(c.def, 0);
+    CHECK_EQ(espb_next_gen(&c), 3);
+    static char text[ESPB_CONF_MAX];
+    uint32_t len;
+    CHECK_EQ(fat32_read_file(&fs, ESPB_CONF_PATH, text, sizeof text - 1, &len), FAT_OK);
+    text[len] = 0;
+    CHECK(strstr(text, "cmdline: aurora.gen=2\n") && strstr(text, "cmdline: aurora.gen=1\n"));
+    long before = writes;
+    CHECK_EQ(espb_set_default(&fs, 2), ESPB_OK);
+    CHECK_EQ(writes - before, 1); /* exactly one sector */
+    CHECK_EQ(espb_set_default(&fs, 3), ESPB_E_NOCONF);
+    CHECK_EQ(fat32_mount(&fs, &dev), FAT_OK);
+    CHECK_EQ(espb_read_conf(&fs, &c), ESPB_OK);
+    CHECK_EQ(c.def, 1);
+    CHECK_EQ(c.e[c.def].gen, 1);
+    uint32_t freed = 99;
+    CHECK_EQ(fat32_reclaim(&fs, scratch, sizeof scratch, &freed), FAT_OK);
+    CHECK_EQ(freed, 0); /* nothing but the digit changed */
+    /* upgrade from the rolled-back state: gen 3, fallback gen 1 (A), gen 2 gone */
+    CHECK_EQ(espb_upgrade(&fs, &B, scratch, sizeof scratch, NULL, NULL, &rep), ESPB_OK);
+    CHECK_EQ(rep.new_gen, 3);
+    CHECK_EQ(rep.prev_gen, 1);
+    CHECK_EQ(fat32_mount(&fs, &dev), FAT_OK);
+    CHECK_EQ(espb_read_conf(&fs, &c), ESPB_OK);
+    CHECK_EQ(c.def, 0);
+    CHECK_EQ(c.e[0].gen, 3);
+    CHECK_EQ(c.e[1].gen, 1);
+    CHECK(file_is(&fs, c.e[1].kernel, ka, sizeof ka));
+    CHECK(file_is(&fs, c.e[0].kernel, kb, sizeof kb));
+    CHECK_EQ(sys_files(&fs), 4);
+}
+
 void run_tests(void)
 {
     img = calloc(SECTORS, 512);
@@ -425,6 +470,7 @@ void run_tests(void)
     RUN(install_then_upgrades);
     RUN(upgrade_from_08_layout);
     RUN(refuses_without_menu);
+    RUN(rollback_default_then_upgrade);
     RUN(replace_is_atomic);
     RUN(power_cut_after_every_write);
     free(img);

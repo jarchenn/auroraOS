@@ -76,6 +76,8 @@ int fat32_stat(struct fat32 *fs, const char *path, uint32_t *size, uint32_t *clu
  * first (one sector write), then its long-name slots; with free_data the
  * cluster chain is released afterwards. */
 int fat32_remove(struct fat32 *fs, const char *path, bool free_data);
+/* 2.3: partition-relative LBA of the sector holding byte pos of a file. */
+int fat32_file_sector(struct fat32 *fs, const char *path, uint32_t pos, uint64_t *lba);
 /* Calls cb for every file and directory in `dir` (not "." / ".."). A
  * non-zero return from cb stops the walk and is returned. */
 typedef int (*fat32_list_fn)(void *arg, const char *name, bool is_dir, uint32_t size);

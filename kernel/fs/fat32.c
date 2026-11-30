@@ -1202,6 +1202,27 @@ int fat32_stat(struct fat32 *fs, const char *path, uint32_t *size, uint32_t *clu
     return 0;
 }
 
+/* 2.3: the partition-relative sector holding byte `pos` of a file, for an
+ * in-place one-sector edit (core/bootcount.c flips limine.conf's default). */
+int fat32_file_sector(struct fat32 *fs, const char *path, uint32_t pos, uint64_t *lba)
+{
+    struct found f;
+    int r = lookup_path(fs, path, &f);
+    if (r)
+        return r;
+    if ((f.attr & ATTR_DIR) || pos >= f.size)
+        return FAT_E_NOENT;
+    uint32_t c = f.cluster, csize = fs->spc * 512;
+    for (uint32_t i = pos / csize; i; i--) {
+        if (!valid_clus(fs, c) || (r = fat_get(fs, c, &c)))
+            return r ? r : FAT_E_IO;
+    }
+    if (!valid_clus(fs, c))
+        return FAT_E_IO;
+    *lba = clus_lba(fs, c) + (pos % csize) / 512;
+    return 0;
+}
+
 static int mark_deleted(struct fat32 *fs, uint64_t lba, uint32_t off)
 {
     uint8_t sec[512];

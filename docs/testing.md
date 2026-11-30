@@ -560,3 +560,37 @@ Golden images: `tests/golden/osk-login-light.png` and
 and checked by eye. Run at `-smp 1` and `-smp 4` (`AURORA_TEST_SMP=4`).
 Results: `build/test-results/osk-smpN.json`, screenshots in
 `build/test-results/osk-smpN/`.
+
+## 19. Signed system updates (2.3): `make update` (`tools/update_test.py`)
+
+Builds two more candidates of this tree next to `build/test` (version A,
+release 900): `build/update-b` (`+upd-b`, release 901) and `build/update-c`
+(`+upd-panic`, release 902, a kernel that panics right after the boot
+counter: `AURORA_TEST_BOOT_PANIC=1`). A runs from an NVMe disk installed by
+the 1.0e installer; the guest reaches a local HTTPS feed server (Python
+`ssl`, a certificate for `updates.aurora.test` from the test CA) as
+10.0.2.2. Feeds are signed with `ssh-keygen -Y sign` and the public test
+key (`tools/update_keys.py`, written to `build/update-test/`); the release
+key is never read. Run it at `AURORA_TEST_SMP=1` and `4`. Scenarios:
+
+* `update-a-to-b`: check, download, install on A; B boots on trial and is
+  confirmed when the desktop is up; the user files in /home (every path but
+  the system's `.aurora`/`.system` state) hash the same before and after.
+* `tampered`: one changed byte in the kernel (download refused, nothing
+  stored), a feed changed after signing, a feed signed with another key, a
+  genuine feed offering an older release, a genuine feed with an older
+  serial (replay), an expired feed, a download cut by the server (refused,
+  then resumed with a Range request). The ESP's menu and system files stay
+  byte-identical.
+* `rollback`: B installs C; one QEMU run with no input: C panics twice,
+  the third start switches the menu and resets, B boots, reports the
+  rollback (`update status`, Settings opens) and refuses C again.
+* `interrupted`: the power cut during a download, after the install's kernel
+  step, after its commit and at a timed point; each disk boots, /home is
+  unchanged, a re-run finishes.
+
+Host side: `make test` runs `tests/host/test_update.c` (SHA-512, Ed25519 RFC
+8032 vectors, an `ssh-keygen` signature, the feed parser and policy, the
+boot-state record) and `test_espboot.c` (the rollback switch, upgrading from
+a rolled-back menu). `make fuzz` includes the `feed` target
+(`tools/fuzz/harness/fuzz_feed.c`).

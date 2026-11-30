@@ -2,6 +2,7 @@
 #include "core/boot.h"
 #include "core/log.h"
 #include "core/panic.h"
+#include "core/bootcount.h"
 #include "core/time.h"
 #include "core/event_queue.h"
 #include "arch/cpu.h"
@@ -241,6 +242,12 @@ static NORETURN void kmain_stage2(void)
     sysnodes_init();
     dma_init_nodes(); /* /dev/iommu, fault logging */
     hw_init_storage(); /* 0.8d: AHCI, NVMe (and partitions) */
+    bootcount_nodes();
+    bootcount_init(); /* 2.3: count a trial start or roll back (may reset the machine) */
+#ifdef AURORA_TEST_BOOT_PANIC
+    /* 2.3 test candidate (tools/update_test.py): a kernel that fails at boot */
+    panic("update test: deliberate boot panic (AURORA_TEST_BOOT_PANIC)");
+#endif
     crashdump_init(); /* 1.8 */
     kdebug_init();
     if (vblk_init() && crypt_boot_pending(vblk_blockdev(), "vblk")) {

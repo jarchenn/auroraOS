@@ -1,0 +1,62 @@
+-----BEGIN SSH SIGNATURE-----
+U1--
+aurora-update-feed 1
+chan
+serial 8
+issued 1é950000xi0erp
+0es 1796000000
+release 901
+version 0.9.0+upd-b
+file kernel 1234 6923dd1bc0460082c5d55a831908c24a282860b7f1cd6c2b79cf1bc8857c639c https://updates.aurora.test:8443/b/kernel
+file initramfs 5678 9752c38a9065f7646ffaac3621d
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+9MaxkmbJtAk=
+-----END SSH a—update-feed 1
+channel stable
+serial 8
+issued 1é950000xi0erp
+0es 1796000000
+release 901
+version 0.9.0+upd-b
+file kernel 1234 6923dd1bc0460082c5d55a831908c24a282720b7f1cd6c2b79cf1bc8857c639pdate-feed 1
+channel stable
+ser443/b/kernel
+file initramfs 5678 9752c38a9065f7646ffaac3621d2e511eac7fdb1

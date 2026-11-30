@@ -11,6 +11,9 @@
 #include "core/pstore.h"
 #include "lib.h"
 #include "core/crashdump.h"
+#include "core/bootcount.h"
+#include "core/power.h"
+#include "drivers/hpet.h"
 
 static volatile int panicking;
 static char panic_buf[512];
@@ -32,6 +35,23 @@ static void outf(const char *fmt, ...)
     k_vsnprintf(panic_buf, sizeof panic_buf, fmt, ap);
     va_end(ap);
     out(panic_buf);
+}
+
+static NORETURN void halt_forever(void);
+
+/* 2.3: a trial boot of a new system restarts instead of halting, so the
+ * boot counter can roll back without anyone at the machine. */
+static NORETURN void finish(void)
+{
+    if (bootcount_reboot_on_panic()) {
+        out("Trial boot of an update: restarting in 3 seconds.\n");
+        uint64_t t0 = rdtsc();
+        while (rdtsc() - t0 < 3ull * tsc_frequency())
+            cpu_pause();
+        machine_reset(true);
+    }
+    out("System halted.\n");
+    halt_forever();
 }
 
 static NORETURN void halt_forever(void)
@@ -110,8 +130,7 @@ void panic(const char *fmt, ...)
     str_copy(panic_msg, panic_buf, sizeof panic_msg);
     backtrace((uint64_t)(uintptr_t)__builtin_frame_address(0));
     crashdump_write(&regs, panic_msg);
-    out("System halted.\n");
-    halt_forever();
+    finish();
 }
 
 static const char *exception_names[32] = {
@@ -162,6 +181,5 @@ void panic_exception(const struct interrupt_frame *f)
     k_snprintf(panic_msg, sizeof panic_msg, "CPU exception %llu at rip %016llx", (unsigned long long)v,
                (unsigned long long)f->rip);
     crashdump_write(f, panic_msg);
-    out("System halted.\n");
-    halt_forever();
+    finish();
 }

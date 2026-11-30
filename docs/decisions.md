@@ -2764,3 +2764,162 @@ passphrase) has to work with a pointing device alone.
   server reports (`@@OSK_KEY`, test builds). Files written by typed
   commands and Notes are read back from the data disk with the host PFS
   reader. Golden images (`tests/golden/osk-*.png`) were checked by eye.
+
+## 2.3 Signed system updates
+
+Design and procedures: `docs/updates.md`. Evidence: STATUS.md "2.3".
+
+## D-2.3-1: the feed is a strict text file signed with OpenSSH signatures
+
+* **Choice:** a line-based feed (format, channel, serial, issued, expires,
+  release, version, then kernel, initramfs and loader with size, SHA-256
+  and an https URL), every key exactly once and in a fixed order, at most
+  4 KiB. `feed.sig` is `ssh-keygen -Y sign -n aurora-update-feed` with the
+  1.0d release key (Ed25519, SSHSIG, SHA-512). The guest verifies it with
+  its own SHA-512 + Ed25519 (`user/update/ed25519.c`, the TweetNaCl
+  arithmetic, RFC 8032 vectors and an `ssh-keygen` signature in the host
+  tests); BearSSL 0.6 has no Ed25519.
+* **Why:** the same key and tool as the 1.0d release signature, so the
+  release process signs feeds with what it already has; a separate
+  namespace so a `SHA256SUMS.sig` can never be taken for a feed signature
+  or the other way round. A strict format leaves the fuzzed parser small and
+  gives every feed one spelling.
+
+## D-2.3-2: freshness: a monotonic serial and a bounded validity window
+
+* **Choice:** a feed is refused if its serial is lower than the highest
+  serial accepted on this machine (replay), if the clock is past `expires`,
+  if `expires - issued` exceeds 31 days, if `issued` is more than a day in
+  the future, or if the clock reads before 2026. The same serial is
+  accepted again (re-fetching the same feed). The highest serial is kept in
+  the boot-state record (D-2.3-5), not on /home.
+* **Why:** the serial stops an attacker from serving an older genuine feed;
+  the expiry bounds a freeze (serving the newest feed forever, hiding newer
+  releases) to the validity window. The cost: the release server must
+  re-sign at least monthly (two weeks by default), and a machine needs a
+  roughly correct clock.
+
+## D-2.3-3: anti-rollback by release number and floor
+
+* **Choice:** each release has a sequence number (`release`, from the
+  version: major*10000 + minor*100 + patch; `AURORA_UPDATE_RELEASE` for test
+  candidates), compiled into the updater. An update must be newer than the
+  running release and not older than the floor, the newest release that
+  reached the desktop on this machine. A release that was rolled back here
+  is refused until a newer one is published.
+* **Why:** even a fresh, genuine feed cannot downgrade (the signature says
+  who, not that it is new); the floor keeps a rolled-back machine from being
+  offered anything older than what it had. Refusing the failed release stops
+  an install-fail-rollback loop.
+
+## D-2.3-4: test keys are derived from public seeds; the release build trusts only the release key
+
+* **Choice:** `tools/update_keys.py` derives the test signing key
+  (Ed25519) and the test CA key (EC P-256) from fixed seeds and writes them
+  to `build/update-test/` when a test needs them; the test CA certificate
+  (public) is committed as `tests/update/test-ca.pem`. Every build variant
+  but `release` ships the test key and CA in `/system/etc/update/`; the
+  release build ships `release/aurora-release-signing.pub` and the public
+  CA bundle only. The tests refuse any key under `~/.aurora`.
+* **Why:** randomly generated test keys would make two checkouts build
+  different `test` images and break `make repro` (D-1.0-1). A key anyone
+  can derive is honest about what it is: test builds already log in as root
+  without a password and must never be used for real. Nothing secret is
+  committed; the release key is never touched by tests.
+
+## D-2.3-5: the boot state lives in two raw sectors of the boot disk
+
+* **Choice:** a 512-byte record (magic, CRC-32, sequence number) written
+  alternately to LBA 40 and 41 of the disk the system booted from: the gap
+  between the GPT partition array (LBA 2-33) and the first partition (LBA
+  2048 on every Aurora install). Used only if that gap is free and blank or
+  already ours. The kernel is the only writer (`core/bootcount.c`); user
+  space reads and sends commands through `/dev/bootstate` (world-readable,
+  writable by root). No new system call.
+* **Why:** a write must be atomic and must not depend on a filesystem the
+  updater is rewriting at the same moment: one sector in place changes
+  nothing else, and with two copies a torn write leaves the previous one.
+  On the ESP it would be a FAT file shared between the kernel and the
+  user-space FAT code of `update install`. Not on /home: the updater never
+  writes there. One writer means the "ok" from the display server and the
+  serial from `update check` cannot race.
+
+## D-2.3-6: the kernel counts trial starts; the rollback flips one byte of limine.conf
+
+* **Choice:** each menu entry passes `aurora.gen=<gen>`; `update install`
+  records a trial (new generation, fallback = the running one) before the
+  ESP changes. Early in boot, after the disk drivers, a start of the trial
+  generation is counted; the display server's `ok` ends the trial. A start
+  that finds 2 failed starts recorded switches `default_entry: 1` to `2`
+  in place (`espb_set_default`: one sector, no FAT change), records the
+  rollback and resets. `espb_upgrade` now keeps the default entry (not
+  always entry 1) as the fallback.
+* **Why:** Limine 12.9.3 has no boot counting or one-shot entries (its
+  configuration keys were checked), so the OS has to count. Counting at
+  the start rather than on failure handles any failure after that point
+  (panic, hang, power cut, a desktop that never comes up). The in-place
+  digit is the same technique the 1.0e tests used to drive the menu
+  (D-1.0-53), and the next upgrade then drops the failed generation and
+  keeps the working one.
+* **Limits:** a kernel that fails before the disk drivers start is not
+  counted and needs a person to choose "(previous)". A boot from a USB
+  disk is counted only if its controller is up by then (NVMe and AHCI are;
+  xHCI starts later).
+
+## D-2.3-7: a trial boot restarts by itself
+
+* **Choice:** during a counted trial start a panic prints its report and
+  resets the machine after 3 s instead of halting (`machine_reset`, the
+  8042 and a triple fault; no ACPI from the panic path), and a kernel
+  watchdog task restarts the machine if the desktop is not up within
+  900 s (`aurora.trial_timeout=`). Outside a trial a panic halts, as before.
+* **Why:** "without user action" means a failed boot must end in a
+  restart. 900 s leaves room for a slow first boot under TCG; the watchdog
+  path is not exercised by the tests (the panic path is).
+
+## D-2.3-8: downloads are staged on the ESP and resumed with HTTP Range
+
+* **Choice:** each file is downloaded into the updater's memory and stored
+  in `/boot/update/` on the ESP: `<name>.part` when the connection breaks,
+  `<name>` once size and SHA-256 match the signed feed (a mismatch deletes
+  it). The next `update download` resumes a part with `Range: bytes=N-`; a
+  200 answer restarts the file. A power cut during a download loses only
+  the bytes in memory, so that file starts again. The signed feed itself
+  is kept in `/tmp/update` (RAM) and re-verified at each step; after a
+  restart `update check` fetches it again. `install` reads the staged files
+  into memory, checks them again, deletes them, then writes.
+* **Why:** RAM files (/tmp) and PFS files (/home, which the updater never
+  writes anyway) are limited to 64 KiB (`RAMFS_MAX_FILE`, `PFS_MAX_FILE`),
+  so a 10 MiB initramfs cannot be staged there; the first version tried
+  /tmp and failed with EFBIG in QEMU. The ESP holds three generations
+  (D-INT-3): current, previous and the staged one during a download; the
+  staged copy is gone before `espb_upgrade` writes the new generation, so
+  the peak stays at three. No menu entry names `/boot/update`, and FAT
+  writes keep their 1.0e ordering, so a cut there cannot hurt a bootable
+  entry. Checking the bytes in memory right before writing closes the gap
+  between verification and use.
+
+## D-2.3-9: the updater installs onto its own boot disk with the 1.0e code
+
+* **Choice:** `update install` finds the partition the kernel was loaded
+  from, refuses unless the running generation is the menu's default, and
+  calls `espb_upgrade` on that ESP through the raw disk node, writing only
+  ESP sectors. `install` (the live-image installer) still refuses the boot
+  disk.
+* **Why:** the 1.0e ordering is the part that keeps a bootable entry at
+  every sector write (host-tested at 230 cut points); the running system
+  never reads its ESP after boot, so rewriting it is safe. Requiring the
+  default to be running makes the fallback a system that just worked.
+
+## D-2.3-10: TLS is defence in depth; the test feed server is local
+
+* **Choice:** downloads use BearSSL with `/system/etc/update/ca.pem` when
+  present (test builds: the test CA) or the system bundle; the tests run a
+  Python HTTPS server on 127.0.0.1 with a certificate for
+  `updates.aurora.test` from the test CA, reached as 10.0.2.2 through QEMU
+  user networking (`--connect`, the name is still checked). No hostfwd or
+  guestfwd is needed.
+* **Why:** trust comes from the feed signature and the hashes it covers;
+  TLS hides what a machine downloads and stops trivial tampering on the way.
+  Python's `ssl` module and slirp's host address are what the 0.9g TLS
+  tests already use.

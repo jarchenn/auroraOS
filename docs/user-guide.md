@@ -220,6 +220,38 @@ To erase an installed disk and start again (this deletes `/home`):
 `install --yes --erase nvme0`. Without `--erase`, a disk with an Aurora
 partition is never erased.
 
+### 4a. Updates over the network (2.3)
+
+An installed system can update itself. In the Terminal (as root, or with
+`sudo`):
+
+```
+update check       # is there a newer release? (verifies the signed feed)
+update download    # fetch it (run it again to resume an interrupted download)
+update install     # install it; your files in /home are not touched
+```
+
+then restart. `update status` shows what is running, what the boot menu
+holds and whether the last update was confirmed; Settings > About shows a
+"Software update" line.
+
+* Everything downloaded is checked against the Aurora release key built
+  into your system. A changed, old or expired feed, a file that does not
+  match, a download that stopped half way, or an older release than the
+  one you run is refused, and nothing on the disk changes.
+* The new system starts **on trial**. When it reaches the desktop (or the
+  login screen), it is confirmed. If it fails to get there twice, the
+  machine goes back to the previous system **by itself** on the next
+  start, and Settings opens to tell you. That release is not offered
+  again; a newer one is.
+* Switching the power off during a download or an install is safe: the
+  machine still starts, and running the same command again finishes.
+* Without a working network or with a clock that is far off, `update check`
+  says so and nothing happens.
+
+There is no public update server yet (the release build's feed address is
+a placeholder); the updates have been tested in QEMU only.
+
 ## 5. The desktop
 
 **Logging in (1.3).** The first time Aurora starts it asks for an account:

@@ -109,10 +109,18 @@ int espb_parse(const char *text, uint32_t len, struct espb_conf *out)
             menu_value(line, nl, "path", lpath, sizeof lpath);
         if (!lmod[0])
             menu_value(line, nl, "module_path", lmod, sizeof lmod);
+        char dv[8];
+        uint32_t d;
+        if (menu_value(line, nl, "default_entry", dv, sizeof dv) && parse_u32(dv, &d) && d >= 1)
+            out->def = (int)d - 1;
         line = nl < end ? nl + 1 : nl;
     }
-    if (out->n)
+    if (out->n) {
+        if (out->def >= out->n)
+            out->def = 0; /* Limine boots entry 1 then too */
         return ESPB_OK;
+    }
+    out->def = 0;
     /* The 0.8 installer's menu: one entry, fixed file names. */
     if (!aurora || !lpath[0] || !lmod[0] || !valid_path(lpath) || !valid_path(lmod))
         return ESPB_E_NOCONF;
@@ -145,12 +153,21 @@ uint32_t espb_render(const struct espb_conf *c, char *out, uint32_t cap)
     for (int i = 0; i < c->n; i++) {
         EMIT("\n/Aurora OS %s%s\n", c->e[i].version, i ? " (previous)" : "");
         EMIT("    comment: generation %u (%s)\n", c->e[i].gen, i ? "fallback" : "current system");
-        EMIT("    protocol: limine\n    path: boot():%s\n    module_path: boot():%s\n"
+        EMIT("    protocol: limine\n    path: boot():%s\n    cmdline: aurora.gen=%u\n    module_path: boot():%s\n"
              "    module_string: initramfs\n    resolution: 1024x768x32\n",
-             c->e[i].kernel, c->e[i].initrd);
+             c->e[i].kernel, c->e[i].gen, c->e[i].initrd);
     }
 #undef EMIT
     return (uint32_t)at;
+}
+
+uint32_t espb_next_gen(const struct espb_conf *c)
+{
+    uint32_t gen = 0;
+    for (int i = 0; i < c->n; i++)
+        if (c->e[i].gen > gen)
+            gen = c->e[i].gen;
+    return gen + 1;
 }
 
 int espb_read_conf(struct fat32 *fs, struct espb_conf *out)
@@ -161,6 +178,41 @@ int espb_read_conf(struct fat32 *fs, struct espb_conf *out)
     if (r)
         return ESPB_E_NOCONF;
     return espb_parse(text, len, out);
+}
+
+/* 2.3: makes entry `entry` (1-based, one digit) the default by rewriting
+ * the digit of "default_entry: N" in place: one sector write, no FAT or
+ * directory change, so a power cut leaves either menu (both boot). */
+int espb_set_default(struct fat32 *fs, int entry)
+{
+    static char text[ESPB_CONF_MAX];
+    uint32_t len = 0;
+    struct espb_conf c;
+    if (entry < 1 || entry > 9 || fat32_read_file(fs, ESPB_CONF_PATH, text, sizeof text, &len) ||
+        espb_parse(text, len, &c) || entry > c.n)
+        return ESPB_E_NOCONF;
+    static const char key[] = "\ndefault_entry: ";
+    uint32_t kl = sizeof key - 1, pos = 0;
+    for (uint32_t i = 0; i + kl + 1 < len; i++)
+        if (!memcmp(text + i, key, kl)) {
+            pos = i + kl;
+            break;
+        }
+    if (!pos || text[pos] < '1' || text[pos] > '9' || (pos + 1 < len && text[pos + 1] != '\n'))
+        return ESPB_E_NOCONF;
+    if (text[pos] == '0' + entry)
+        return ESPB_OK;
+    uint64_t lba;
+    uint8_t sec[512];
+    if (fat32_file_sector(fs, ESPB_CONF_PATH, pos, &lba) || fs->dev.read(fs->dev.ctx, lba, 1, sec))
+        return ESPB_E_IO;
+    uint32_t off = pos % 512; /* clusters are whole sectors */
+    if (sec[off] != (uint8_t)text[pos])
+        return ESPB_E_VERIFY;
+    sec[off] = (uint8_t)('0' + entry);
+    if (fs->dev.write(fs->dev.ctx, lba, 1, sec) || (fs->dev.flush && fs->dev.flush(fs->dev.ctx)))
+        return ESPB_E_IO;
+    return ESPB_OK;
 }
 
 /* ---- helpers ------------------------------------------------------------------ */
@@ -307,13 +359,14 @@ int espb_upgrade(struct fat32 *fs, const struct espb_image *img, uint8_t *scratc
     int r = espb_read_conf(fs, &cur);
     if (r)
         return r;
-    /* The current entry must really be there: it becomes the fallback. */
+    /* The current (default) entry must really be there: it becomes the
+     * fallback. After a 2.3 rollback that is entry 2, not entry 1. */
+    const struct espb_entry *now = &cur.e[cur.def];
     uint32_t sz;
-    if (fat32_stat(fs, cur.e[0].kernel, &sz, NULL, NULL) || !sz || fat32_stat(fs, cur.e[0].initrd, &sz, NULL, NULL) ||
-        !sz)
+    if (fat32_stat(fs, now->kernel, &sz, NULL, NULL) || !sz || fat32_stat(fs, now->initrd, &sz, NULL, NULL) || !sz)
         return ESPB_E_MISSING;
-    rep->prev_gen = cur.e[0].gen;
-    str_copy(rep->prev_version, cur.e[0].version, sizeof rep->prev_version);
+    rep->prev_gen = now->gen;
+    str_copy(rep->prev_version, now->version, sizeof rep->prev_version);
 
     /* 1. Leftovers of an interrupted upgrade: unreferenced system files
      * (prune against the menu on disk), then clusters nothing references. */
@@ -326,16 +379,12 @@ int espb_upgrade(struct fat32 *fs, const struct espb_image *img, uint8_t *scratc
     step_cb(step, arg, ESPB_STEP_CLEAN);
 
     /* 2. The new generation, under names the menu does not use. */
-    uint32_t gen = 0;
-    for (int i = 0; i < cur.n; i++)
-        if (cur.e[i].gen > gen)
-            gen = cur.e[i].gen;
-    gen++;
+    uint32_t gen = espb_next_gen(&cur);
     struct espb_conf next;
     memset(&next, 0, sizeof next);
     next.n = 2;
     gen_paths(&next.e[0], gen, img->version);
-    next.e[1] = cur.e[0];
+    next.e[1] = *now;
     rep->new_gen = gen;
     if ((r = fat32_write_file(fs, next.e[0].kernel, img->kernel, img->klen)) || (r = fat32_barrier(fs)))
         return fat(rep, r);
@@ -374,15 +423,14 @@ int espb_upgrade(struct fat32 *fs, const struct espb_image *img, uint8_t *scratc
         return fat(rep, r);
     if ((r = espb_read_conf(&v, &back)))
         return r;
-    if (back.n != 2 || back.e[0].gen != gen || strcmp(back.e[0].kernel, next.e[0].kernel) ||
-        strcmp(back.e[1].kernel, cur.e[0].kernel) || strcmp(back.e[1].initrd, cur.e[0].initrd))
+    if (back.n != 2 || back.def != 0 || back.e[0].gen != gen || strcmp(back.e[0].kernel, next.e[0].kernel) ||
+        strcmp(back.e[1].kernel, now->kernel) || strcmp(back.e[1].initrd, now->initrd))
         return ESPB_E_VERIFY;
     if ((r = read_back(&v, next.e[0].kernel, img->kernel, img->klen, scratch, scratch_len, rep)) ||
         (r = read_back(&v, next.e[0].initrd, img->initrd, img->ilen, scratch, scratch_len, rep)) ||
         (r = read_back(&v, ESPB_EFI_PATH, img->efi, img->elen, scratch, scratch_len, rep)))
         return r;
-    if (fat32_stat(&v, cur.e[0].kernel, &sz, NULL, NULL) || !sz || fat32_stat(&v, cur.e[0].initrd, &sz, NULL, NULL) ||
-        !sz)
+    if (fat32_stat(&v, now->kernel, &sz, NULL, NULL) || !sz || fat32_stat(&v, now->initrd, &sz, NULL, NULL) || !sz)
         return ESPB_E_MISSING;
     step_cb(step, arg, ESPB_STEP_VERIFY);
     return ESPB_OK;
