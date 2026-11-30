@@ -806,6 +806,37 @@ def s_print_ipp(d):
         pr.stop()
 
 
+def s_crash_report(d):
+    # 1. a program faults three calls deep
+    since = d.g.mark()
+    term(d, "crash deep", r"@@TERM \[crash \(pid \d+\) killed by signal 11\]", timeout=60)
+    m = d.g.wait_for(r"@@CRASH_REPORT seq=(\d+) name=crash sig=11 frames=(\d+) top=(\S+) path=(\S+)", timeout=30,
+                     since=since)
+    seq, path = m.group(1), m.group(4)
+    fns = re.findall(rf"@@CRASH_FRAME seq={seq} i=(\d+) fn=(\S+)", d.g.serial()[since:])
+    names = [f for _, f in fns]
+    check(names[:4] == ["crash_level3", "crash_level2", "crash_level1", "main"], f"backtrace {names}")
+    d.g.wait_for(r'@@NOTIFY n=\d+ app=CrashReporter title="crash quit unexpectedly"', timeout=20, since=since)
+    s2 = d.g.mark()
+    d.terminal(f"cat {path}", r"@@TERM\s+#2\s+0x[0-9a-f]+\s+crash_level1\+0x[0-9a-f]+", timeout=30)
+    report = "\n".join(re.findall(r"@@TERM (.*)", d.g.serial()[s2:]))
+    check("Signal:   11 (SIGSEGV)" in report and "write unmapped at 0" in report, f"report text:\n{report[:600]}")
+    # 2. a GUI app dies of SIGABRT while it waits for input
+    since = d.g.mark()
+    launch_menu(d, "Calculator", "Calculator")
+    pid = re.findall(r"@@LAUNCH program=calculator arg= result=0 pid=(\d+)", d.g.serial()[since:])[-1]
+    term(d, f"/system/bin/kill -ABRT {pid}")
+    m2 = d.g.wait_for(r"@@CRASH_REPORT seq=(\d+) name=calculator sig=6 frames=(\d+) top=(\S+) path=(\S+)", timeout=30,
+                      since=since)
+    fns2 = [f for _, f in re.findall(rf"@@CRASH_FRAME seq={m2.group(1)} i=(\d+) fn=(\S+)", d.g.serial()[since:])]
+    # main() and app_main() end in tail calls (-O2), so ui_run sits right above the C start-up code
+    check("ui_run" in fns2 and fns2[-1] == "_start", f"the calculator's backtrace {fns2}")
+    close_all(d)
+    return (f"`crash deep` (SIGSEGV): report {path} with the backtrace {' <- '.join(names[:4])} symbolized from "
+            f"/system/symbols/crash.sym, a notification; the Calculator killed with SIGABRT: "
+            f"{' <- '.join(fns2[:6])}")
+
+
 def mail_fill_account(d, imap_port, smtp_port):
     import mail_test_server as ms
     since = d.g.mark()
@@ -908,6 +939,7 @@ DESKTOP = [
     ("terminal-tabs", s_terminal_tabs),
     ("i18n", s_i18n),
     ("print-ipp", s_print_ipp),
+    ("crash-report", s_crash_report),
 ]
 
 

@@ -413,7 +413,7 @@ GUI_SHARED = ["kernel/graphics/rect.c", "kernel/graphics/surface.c", "kernel/gra
               "kernel/lib/format.c", "kernel/fs/path.c",
               "kernel/lib/string.c"]
 GUI_APPS = ["terminal", "notes", "files", "settings", "welcome", "greeter", "viewer", "a11y", "login",  # greeter: 1.0f developer-guide example; 1.6: viewer, a11y; 1.3: login
-            "notify", "search", "calculator", "monitor", "music", "code", "mail"]  # 2.4
+            "notify", "search", "calculator", "monitor", "music", "code", "mail", "crashreport"]  # 2.4
 
 
 def build_gui(variant: str, cc, base_flags, udir: Path, force: bool) -> dict:
@@ -509,10 +509,37 @@ def pinned_binaries() -> dict:
     return out
 
 
+def symbol_files(variant: str, programs: dict) -> dict:
+    """2.4: /system/symbols/<program>.sym for the crash reporter
+    (user/gui/apps/crashreport): the code symbols of each program, sorted by
+    address, one "hex-offset name" line each (the programs are static PIEs
+    linked at 0, so an address minus the load bias is the offset). Made
+    from the unstripped ELF files with llvm-nm, cached in build/."""
+    nm = env.llvm_tool("llvm-nm")
+    sdir = BUILD / variant / "symbols"
+    sdir.mkdir(parents=True, exist_ok=True)
+    out = {}
+    for name, path in programs.items():
+        dst = sdir / (name + ".sym")
+        if not dst.exists() or dst.stat().st_mtime < path.stat().st_mtime:
+            r = subprocess.run([nm, "-n", "--defined-only", str(path)], capture_output=True, text=True, check=True)
+            lines, seen = [], set()
+            for ln in r.stdout.splitlines():
+                parts = ln.split()
+                if len(parts) == 3 and parts[1] in "tTwW" and parts[0] not in seen:
+                    seen.add(parts[0])
+                    lines.append(f"{int(parts[0], 16):x} {parts[2]}")
+            dst.write_text("\n".join(lines) + "\n", newline="\n")
+        out[f"system/symbols/{name}.sym"] = dst.read_bytes()
+    return out
+
+
 def build_initramfs(variant: str, programs: dict) -> Path:
     out = BUILD / variant / "initramfs.img"
+    symbols = symbol_files(variant, programs)  # 2.4: before stripping
     programs = stripped(variant, programs)
     extra = {f"system/bin/{name}": path.read_bytes() for name, path in programs.items()}
+    extra.update(symbols)
     extra.update(userland.port_data(with_tests=(variant == "test")))
     extra["system/share/sounds/test.wav"] = sounds.test_wav()  # 0.8h
     extra.update(sounds.music_files())  # 2.4: the Music app's sample tunes

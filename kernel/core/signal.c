@@ -9,6 +9,7 @@
 #include "core/log.h"
 #include "core/time.h"
 #include "core/oom.h"
+#include "core/crashlog.h"
 #include "arch/cpu.h"
 #include "arch/x86_64/io.h"
 #include "lib.h"
@@ -233,6 +234,8 @@ void signal_return_to_user(struct interrupt_frame *f)
         if (sig == AURORA_SIGKILL || h == AURORA_SIG_DFL) {
             if (sig != AURORA_SIGKILL && default_ignores(sig))
                 continue;
+            if (crashlog_signal(sig))
+                crashlog_record(p, f, sig); /* 2.4: for the crash reporter */
             kill_by_signal(p, sig);
         }
         if (h == AURORA_SIG_IGN)

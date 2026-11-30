@@ -829,6 +829,7 @@ static void start_session(const struct aurora_account *a, const char *method)
     compositor_damage_all(); /* the dock appears */
     osk_session(true, !strcmp(method, "autologin")); /* OSK: above the dock now */
     launch("indexd", NULL); /* 2.4: the search index of this session (user/bin/indexd.c) */
+    launch("crashreport", NULL); /* 2.4: crash reports (apps/crashreport) */
     launch_app(APP_WELCOME, NULL);
     if (update_notice) { /* 2.3: tell the user about the automatic rollback, once */
         launch_app(APP_SETTINGS, "update");
