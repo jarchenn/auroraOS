@@ -28,6 +28,7 @@
 #include "arch/smp.h"
 #include "memory/tlb.h"
 #include "core/power.h"
+#include "core/fsevents.h"
 #include "lib/inflate.h"
 #include "core/pstore.h"
 #include "drivers/hpet.h"
@@ -250,6 +251,7 @@ static NORETURN void kmain_stage2(void)
 #endif
     crashdump_init(); /* 1.8 */
     kdebug_init();
+    fsevents_init(); /* 2.4: /dev/fsevents */
     if (vblk_init() && crypt_boot_pending(vblk_blockdev(), "vblk")) {
         /* 1.7: encrypted /home: attached after the passphrase (below) */
     } else if (vblk_present()) {

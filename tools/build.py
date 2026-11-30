@@ -412,7 +412,7 @@ GUI_SHARED = ["kernel/graphics/rect.c", "kernel/graphics/surface.c", "kernel/gra
               "kernel/lib/format.c", "kernel/fs/path.c",
               "kernel/lib/string.c"]
 GUI_APPS = ["terminal", "notes", "files", "settings", "welcome", "greeter", "viewer", "a11y", "login",  # greeter: 1.0f developer-guide example; 1.6: viewer, a11y; 1.3: login
-            "notify"]  # 2.4
+            "notify", "search"]  # 2.4
 
 
 def build_gui(variant: str, cc, base_flags, udir: Path, force: bool) -> dict:

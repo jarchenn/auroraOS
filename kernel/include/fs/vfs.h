@@ -136,6 +136,11 @@ int vfs_read_file(const char *path, void *buf, size_t cap, size_t *len);
 int vfs_write_file(const char *path, const void *data, size_t len);
 
 uint32_t vfs_generation(void); /* increments on every mutation */
+/* 2.4: every change is also reported to one listener (core/fsevents.c):
+ * op, the absolute path, and for a rename the new path (else ""). */
+enum vfs_event { VFS_EV_CREATE = 1, VFS_EV_MKDIR, VFS_EV_WRITE, VFS_EV_REMOVE, VFS_EV_RENAME, VFS_EV_RESCAN };
+typedef void (*vfs_notify_fn)(int op, const char *path, const char *path2);
+void vfs_set_notify(vfs_notify_fn fn);
 
 /* Persistent /home (0.3). When a data disk is attached, /home is stored on
  * it with the PFS format; every completed mutation is committed before the

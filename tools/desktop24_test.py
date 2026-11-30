@@ -348,10 +348,184 @@ def s_notifications(d):
     return "; ".join(r) + "; Down, Delete, Shift+Delete and Escape worked; the menu-bar bell opened the centre"
 
 
+# ---------------------------------------------------------------------------
+# search
+
+TCG_SLOWDOWN = 3.9  # QEMU TCG on the test host, measured (STATUS.md 2.4)
+
+
+def s_search_index(d):
+    m = term(d, "indexd stats", r"@@TERM entries=(\d+) scans=(\d+) events=(\d+) rescans=(\d+)")
+    entries = int(m.group(1))
+    check(entries > 100, f"only {entries} entries indexed")
+    # acceptance: a new file is found within 2 s of its creation (guest time)
+    probes = []
+    for i in range(3):
+        name = f"/home/probe{i}-a24.txt"  # fixed: the Search golden shows it (fresh disk per run)
+        since = d.g.mark()
+        d.g.type_text(f"indexd probe {name}\n")
+        t0 = time.time()
+        m = d.g.wait_for(r"@@TERM indexd: probe found (\S+) after (\d+) ms guest time \((\d+) queries\)", timeout=60,
+                         since=since)
+        host_ms = int((time.time() - t0) * 1000)
+        check(m.group(1) == name, f"probe found {m.group(1)}")
+        probes.append((int(m.group(2)), host_ms, int(m.group(3))))
+    worst = max(p[0] for p in probes)
+    check(worst < 2000, f"a new file took {worst} ms of guest time to be found")
+    # rename and remove follow too
+    d.terminal(f"mv {name} /home/renamed-probe.txt")
+    m = term(d, "indexd query renamed-probe", r"@@TERM (/home/renamed-probe\.txt)")
+    d.terminal("rm /home/renamed-probe.txt")
+    since = d.g.mark()
+    d.terminal("indexd query renamed-probe")
+    d.terminal("echo query-done", r"@@TERM query-done")
+    check("@@TERM /home/renamed-probe.txt" not in d.g.serial()[since:], "a removed file is still found")
+    # the Search window, keyboard only
+    since = d.g.mark()
+    d.g.key("ctrl", "alt", "spc")
+    wait_focus(d, "Search", since, timeout=60)
+    d.g.type_text("probe1-")
+    m = d.g.wait_for(r'@@SEARCH query="probe1-" hits=(\d+) first=(\S+)', timeout=20, since=since)
+    check(m.group(1) == "1" and m.group(2).startswith("/home/probe1-"), f"search window: {m.group(0)}")
+    r = win_golden_masked(d, "search-results", "Search")
+    since = d.g.mark()
+    d.g.key("down")
+    d.g.key("ret")
+    m = d.g.wait_for(r"@@SEARCH_OPEN path=(\S+) app=(\w+)", timeout=20, since=since)
+    check(m.group(2) == "notes", f"opened with {m.group(2)}")
+    wait_focus(d, "Notes", since)
+    d.g.wait_for(r"@@NOTES_LOAD path=/home/probe1-\S+ result=0", timeout=20, since=since)
+    close_all(d)
+    gs = ", ".join(f"{g} ms" for g, _, _ in probes)
+    hs = ", ".join(f"{h} ms" for _, h, _ in probes)
+    return (f"{entries} entries indexed at login; 3 new files found after {gs} of guest time (CLOCK_MONOTONIC_RAW; "
+            f"host wall clock from the Enter key to the answer {hs}; TCG runs ~{TCG_SLOWDOWN}x slower than real time, so the guest "
+            f"figure is the real-time estimate); rename and remove followed; Search window found and opened the "
+            f"file with the keyboard; {r}")
+
+
+def win_golden_masked(d, name, wname):
+    """The window's content below the title bar (the title and shadow depend on focus)."""
+    w = window(d, wname)
+    return golden(d, name, (w["x"], w["y"] + TITLE_H, w["w"], w["h"] - TITLE_H))
+
+
+# ---------------------------------------------------------------------------
+# Files
+
+def preview_golden(d, name):
+    """Only the preview panel (files.c preview_rect): the list behind it depends on earlier scenarios."""
+    w = window(d, "Files")
+    cx, cy, cw, ch = w["x"], w["y"] + TITLE_H, w["w"], w["h"] - TITLE_H
+    return golden(d, name, (cx + 150 + 24, cy + 44 + 16, cw - 150 - 48, ch - 44 - 26 - 28))
+
+
+def files_goto(d, place_index, path):
+    ctrl(d, "2", "Files")
+    since = d.g.mark()
+    d.g.key("tab")
+    d.g.wait_for(r"@@FILES_FOCUS locations", timeout=10, since=since)
+    keys(d, "up", n=6)  # back to Home (wraps: 5 places)
+    keys(d, "down", n=place_index)
+    s2 = d.g.mark()
+    d.g.key("ret")
+    d.g.wait_for(rf"@@FILES path={re.escape(path)} entries=\d+", timeout=10, since=s2)
+    return s2
+
+
+def files_select(d, since, name):
+    ents = re.findall(r"@@FILES_ENTRY i=(\d+) name=(\S+)", d.g.serial()[since:])
+    idx = [int(i) for i, n in ents if n == name]
+    check(idx, f"{name} not listed: {ents}")
+    s = d.g.mark()
+    keys(d, "down", n=idx[-1] + 1, pause=0.08)
+    d.g.wait_for(rf"@@FILES_SELECT name={re.escape(name)} clicks=0", timeout=10, since=s)
+
+
+def s_files_preview(d):
+    term(d, "echo hello preview > /home/pv.txt")
+    # Home (place 0): fold the place list back first (Tab to Locations, up to the top)
+    ctrl(d, "2", "Files")
+    since = d.g.mark()
+    d.g.key("tab")
+    d.g.wait_for(r"@@FILES_FOCUS locations", timeout=10, since=since)
+    keys(d, "down", n=2)
+    s2 = d.g.mark()
+    d.g.key("ret")
+    d.g.wait_for(r"@@FILES path=/system entries=\d+", timeout=10, since=s2)
+    for folder in ("share", "images"):
+        files_select(d, s2, folder)
+        s3 = d.g.mark()
+        d.g.key("ret")
+        d.g.wait_for(rf"@@FILES path=\S*/{folder} entries=\d+", timeout=10, since=s3)
+        s2 = s3
+    files_select(d, s2, "aurora-alpha.png")
+    since = d.g.mark()
+    d.g.key("spc")
+    m = d.g.wait_for(r"@@FILES_PREVIEW path=(\S+) kind=image result=(\d+) w=(\d+) h=(\d+)", timeout=20, since=since)
+    check(m.group(2) == "0", f"image preview failed: {m.group(0)}")
+    r = [win_golden_masked(d, "files-preview-image", "Files")]
+    since = d.g.mark()
+    d.g.key("esc")
+    d.g.wait_for(r"@@FILES_PREVIEW_OPEN 0", timeout=10, since=since)
+    # a text file in /home
+    since = d.g.mark()
+    d.g.key("tab")
+    keys(d, "up", n=2)  # System (2) -> Home (0)
+    s2 = d.g.mark()
+    d.g.key("ret")
+    d.g.wait_for(r"@@FILES path=/home entries=\d+", timeout=10, since=s2)
+    files_select(d, s2, "pv.txt")
+    since = d.g.mark()
+    d.g.key("spc")
+    m = d.g.wait_for(r"@@FILES_PREVIEW path=/home/pv.txt kind=text bytes=(\d+) binary=0", timeout=20, since=since)
+    check(m.group(1) == str(len("hello preview\n")), f"text preview read {m.group(1)} bytes")
+    r.append(preview_golden(d, "files-preview-text"))
+    d.g.key("spc")
+    close_all(d)
+    return "; ".join(r) + f"; image {m.group(0) and 'aurora-alpha.png'} and pv.txt previewed with Space, closed with Escape"
+
+
+def s_files_snapshots(d):
+    term(d, "echo before snapshot > /home/snapfile.txt")
+    d.terminal("snapshot create before24", r"@@TERM snapshot before24: create done")
+    d.terminal("echo after the snapshot, longer > /home/snapfile.txt")
+    s2 = None
+    ctrl(d, "2", "Files")
+    since = d.g.mark()
+    d.g.key("tab")
+    d.g.wait_for(r"@@FILES_FOCUS locations", timeout=10, since=since)
+    keys(d, "down", n=4)
+    s2 = d.g.mark()
+    d.g.key("ret")
+    d.g.wait_for(r"@@FILES path=/snapshots entries=(\d+) err=0", timeout=10, since=s2)
+    files_select(d, s2, "before24")
+    since = d.g.mark()
+    d.g.key("ret")
+    d.g.wait_for(r"@@FILES_SNAPSHOT name=before24 mounted=1", timeout=20, since=since)
+    d.g.wait_for(r"@@FILES path=/snapshots/before24 entries=\d+", timeout=20, since=since)
+    files_select(d, since, "snapfile.txt")
+    s3 = d.g.mark()
+    d.g.key("spc")
+    m = d.g.wait_for(r"@@FILES_PREVIEW path=/snapshots/before24/snapfile.txt kind=text bytes=(\d+)", timeout=20, since=s3)
+    check(m.group(1) == str(len("before snapshot\n")), f"the snapshot's file has {m.group(1)} bytes")
+    r = preview_golden(d, "files-snapshot")
+    d.g.key("esc")
+    close_all(d)
+    term(d, "snapshot unmount before24")
+    term(d, "snapshot delete before24")
+    close_all(d)
+    return (f"Locations > Snapshots listed the snapshot; Enter mounted it read-only and opened it; the preview shows "
+            f"the old content ({m.group(1)} bytes, the file now holds the newer text); {r}")
+
+
 DESKTOP = [
     ("wm-desktops", s_wm_desktops),
     ("wm-snap-tile", s_wm_snap_tile),
     ("notifications", s_notifications),
+    ("search-index", s_search_index),
+    ("files-preview", s_files_preview),
+    ("files-snapshots", s_files_snapshots),
 ]
 
 
@@ -384,7 +558,11 @@ def main():
 
     wanted = [n for n, _ in DESKTOP if not args.only or n in args.only]
     if wanted:
-        g = Guest(IMG, memory="512M", name="desktop24", keep_dir=OUT / "desktop24-guest", smp=args.smp)
+        disk = SHOTS / "data.img"  # a fresh 32 MiB data disk: /home on PFS (snapshots need it)
+        with open(disk, "wb") as fh:
+            fh.truncate(32 << 20)
+        g = Guest(IMG, memory="512M", name="desktop24", keep_dir=OUT / "desktop24-guest", smp=args.smp,
+                  data_disk=str(disk))
         try:
             g.start()
             d = Desktop(g)
