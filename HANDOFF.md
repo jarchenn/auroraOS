@@ -89,7 +89,7 @@ in STATUS.md).
 
 Aurora builds its own kernel and image: `make selfhost` (QEMU `-smp 4 -m 4G`,
 about 15 minutes of build on Aurora) compares every output with the host
-build; the last run was 169/169 identical. Pieces: `tools/selfhost/build.mk`
+build; the last run was 171/171 identical. Pieces: `tools/selfhost/build.mk`
 (the build without Python), `tools/native/abt.c` (every non-compiler step,
 also used by build.py), `/work` (page-backed RAM file system), GNU make,
 tar, a git client (`make vcs`), and the toolchain from
