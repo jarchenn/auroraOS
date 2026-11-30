@@ -484,9 +484,25 @@ static void t_network(int tport, int uport, int dport, int accept_test)
     memset(&dst6, 0, sizeof dst6);
     dst6.family = AURORA_AF_INET6;
     dst6.addr[0] = 0xfe, dst6.addr[1] = 0xc0, dst6.addr[15] = 2; /* fec0::2, slirp's IPv6 host */
-    if (n6.ipv6_up && n6.has_router)
-        CHECK(S3(SYS_PING6, &dst6, 1, 10000) >= 0, 0);
-    else
+    /* fec0::2 needs a source address: a SLAAC or temporary address that
+     * passed DAD (flags 1 link-local, 8 tentative). Right after boot the
+     * router can be known while they are still tentative (ENETUNREACH), so
+     * wait up to 10 s for DAD (a precondition, not a retry of the ping). */
+    int global6 = 0;
+    for (int t = 0; n6.ipv6_up && n6.has_router && !global6 && t < 100; t++) {
+        for (int i = 0; i < n6.naddr && i < 6; i++)
+            if (!(n6.addr[i].flags & 9))
+                global6 = 1;
+        if (!global6) {
+            usleep(100000);
+            S1(SYS_NETINFO6, &n6);
+        }
+    }
+    if (n6.ipv6_up && n6.has_router) {
+        CHECK(global6, n6.naddr);
+        long pr = S3(SYS_PING6, &dst6, 1, 10000);
+        CHECK(pr >= 0, pr); /* got: rtt or -errno */
+    } else
         S3(SYS_PING6, &dst6, 1, 1000);
     /* SYS_PF: status and rules; a rule with spare words set is refused */
     struct aurora_pf_status ps;
@@ -525,7 +541,8 @@ static void t_network(int tport, int uport, int dport, int accept_test)
         }
         S1(SYS_CLOSE, l);
     }
-    CHECK(S3(SYS_PING, host_be(), 1, 10000) >= 0, 0);
+    long pr4 = S3(SYS_PING, host_be(), 1, 10000);
+    CHECK(pr4 >= 0, pr4);
 }
 
 /* ---- system, devices, 0.7 IPC ------------------------------------------------------ */

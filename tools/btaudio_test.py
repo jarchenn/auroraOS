@@ -371,7 +371,10 @@ def settings_shows_output():
 def fallback_on_drop():
     s = session()
     since = s.g.mark()
-    s.g.type_text("play -t 12 /system/share/sounds/long.wav\n")
+    # 45 s: the drop, the fallback check, a failed page (btd pages every 5 s,
+    # guest time, which runs slow under TCG load) and the reconnection must all
+    # happen while it plays, or reconnect-after-drop finds nothing to route
+    s.g.type_text("play -t 45 /system/share/sounds/long.wav\n")
     s.wait(r"@@BTAUDIO_STREAM", timeout=30, since=since)
     time.sleep(1.5)
     cap0 = len(capture_pcm(s.capture))
