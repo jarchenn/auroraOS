@@ -2144,6 +2144,48 @@ D-0.9-N so the two sets never collide.
 * **Documents:** testing.md section 25; STATUS keeps one heading for the
   integrated tree, the 2.3 section after 2.2's.
 
+## D-INT-9: merging the 1.0 freeze (rc2) and 2.0b/2.0c; per-device driver default
+
+* **Driver default per device:** the 2.0c perf comparison (STATUS.md 2.0c,
+  and again in this merge's `make drivers` perf at -smp 1: TCP receive
+  5,051 -> 228 KiB/s, -95.5 %) shows `vnetd` receiving about 95 % slower
+  than the in-kernel virtio-net driver under TCG, and with it `network2`
+  `tcp-throughput` fails its 504 KiB/s receive baseline. NVMe in user space
+  costs about half of raw throughput but passes every suite. So NVMe keeps
+  the 2.0c default (`drivers=user`: `nvmed`), and virtio-net stays with the
+  in-kernel driver unless the boot option `netdrv=user` is also given
+  (`vnetd`). `drivers=kernel` still keeps everything in the kernel and
+  overrides `netdrv=user`. Mechanism: one check in `udrv_register_net()`
+  (`net_offered()` in `kernel/core/udrv.c`); `/dev/drivers` and the boot
+  message print `net=user|kernel`. No ABI change. `make drivers` boots
+  every scenario with `netdrv=user`, so `bind`, `nic-kill`,
+  `iommu-drivers` and `perf` still exercise `vnetd`. Revisit when vnetd has
+  an interrupt-driven receive path (modern virtio, MSI-X).
+* **Suites that measure the in-kernel NVMe driver** boot with
+  `drivers=kernel`: `hardware` `storage-irq-modes` checks the kernel
+  driver's interrupt modes and counters, and with `nvmed` binding in the
+  middle of the test the flush went through `nvmed` (kernel flushes=0;
+  failed at -smp 1 and 4 in this merge's matrix).
+* **ABI:** 2.0b (minor 2) and 2.0c (minor 3) were built on the integrated
+  tree, so their minor numbers stack on D-INT-7's minor 1:
+  `AURORA_ABI_MINOR` 3. `abi_freeze.py --check` still holds every frozen
+  1.0 line (1021/1021 and 270/270). `--holes` found implicit padding in two
+  new 2.0c structures (`aurora_device_info` before `mmio_size`,
+  `aurora_drv_ring` before `generation`); both now have explicit spare
+  words at those places (sizes unchanged). `abitest` gains a 1.3 group
+  that issues 311-315 on their error paths (conformance `abi-current`
+  failed with "calls never issued: 311..315" before).
+* **Pinned 1.0 binaries on ABI 1.3:** conformance `pinned-1.0` passes at
+  -smp 1 and 4 (the six binaries match SHA256SUMS; abitest 338/338 checks,
+  120 calls; posixtest, sigtest, proctest, tlsalign, hello).
+* **Conflicts:** the 1.0 freeze's S3 AP-park fix was already in the
+  integrated tree (one copy in `smp.c`); its three new commits (fuzzer T-17,
+  power_test `s3-desktop-entry-points` race, rc2 STATUS) merged with
+  conflicts only in STATUS/CHANGELOG. 2.0c carried its own fix of the same
+  power_test race; the 1.0 copy was kept (same effect). The fuzzer's T-17
+  start gate and setrlimit mask merged cleanly with 2.0b's handle-call
+  drawing; host-test and fuzz target lists take both sides.
+
 <!-- 1.7 decisions (storage expansion, branch roadmap-1.7) -->
 
 ## D-1.7-1: removable media in the VFS
