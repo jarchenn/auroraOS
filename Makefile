@@ -190,5 +190,5 @@ osk:
 # 2.3: signed system updates: feed over HTTPS, download, install, boot
 # counting and automatic rollback (tools/update_test.py; test keys only)
 update:
-	$(B) build --variant test
+	$(B) build --variant test release
 	$(PYTHON) tools/update_test.py

@@ -520,6 +520,7 @@ def rollback():
         after = log[log.find("@@BOOTCOUNT rollback=1"):]
         check("AURORA_PANIC" not in after, "a panic after the rollback:\n" + after[after.find("AURORA_PANIC") - 200:][:2000])
         c_starts = len(re.findall(r"Aurora OS \S+\+upd-panic \(test build", log))
+        time.sleep(3)  # the window is drawn; let the compositor show it
         g.screendump(OUT / f"update-rollback-notice-smp{SMP}.png")
         upg.open_terminal(g)
         expect(g, "update status", r"@@UPDATE status state=rolled-back booted=2 trial=3 good=2 failures=2 rollbacks=1 "
@@ -624,7 +625,24 @@ def interrupted():
     return "; ".join(out) + "; /home unchanged in every case"
 
 
-ALL = [update_a_to_b, tampered, rollback, interrupted]
+@scenario
+def release_trust():
+    """The release image trusts the release key only; the test image the test key and CA."""
+    pub_test = update_keys.pub_line(update_keys.public_key(update_keys.SIGNING_SEED)).split()[1].encode()
+    pub_rel = (env.ROOT / "release/aurora-release-signing.pub").read_text().split()[1].encode()
+    ca = update_keys.TEST_CA_PEM.read_bytes().splitlines()[2]
+    seen = {}
+    for v in ("release", "test"):
+        img = env.BUILD / v / "initramfs.img"
+        check(img.exists(), f"{img} missing (make update builds both)")
+        raw = zlib.decompress(img.read_bytes()[12:])
+        seen[v] = (pub_rel in raw, pub_test in raw, ca in raw)
+    check(seen["release"] == (True, False, False), f"release image trust: {seen['release']}")
+    check(seen["test"] == (False, True, True), f"test image trust: {seen['test']}")
+    return "release initramfs: release key only, no test key or test CA; test initramfs: test key and CA only"
+
+
+ALL = [release_trust, update_a_to_b, tampered, rollback, interrupted]
 
 
 def main():

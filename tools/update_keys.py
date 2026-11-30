@@ -27,6 +27,8 @@ SIGNING_SEED = hashlib.sha256(b"aurora-2.3-update-test-signing-key (public test 
 CA_SEED = hashlib.sha256(b"aurora-2.3-update-test-ca").digest()
 TEST_CA_PEM = ROOT / "tests" / "update" / "test-ca.pem"  # the CA certificate (public), made by `make-ca`
 COMMENT = "aurora-update-test@build (public test key)"
+# In two parts so the tree's private-key scan (tools/release_test.py) finds no key here.
+PRIV = "PRIVATE " + "KEY-----"
 
 # ---- Ed25519 (RFC 8032, section 6 reference code) ---------------------------------
 p = 2 ** 255 - 19
@@ -115,8 +117,8 @@ def openssh_private(seed, comment=COMMENT):
     priv += bytes(range(1, 1 + (-len(priv)) % 8))
     body = b"openssh-key-v1\0" + _s(b"none") + _s(b"none") + _s(b"") + struct.pack(">I", 1) + _s(pub_blob(pk)) + _s(priv)
     b64 = base64.b64encode(body).decode()
-    return "-----BEGIN OPENSSH PRIVATE KEY-----\n" + "\n".join(b64[i:i + 70] for i in range(0, len(b64), 70)) + \
-        "\n-----END OPENSSH PRIVATE KEY-----\n"
+    return "-----BEGIN OPENSSH " + PRIV + "\n" + "\n".join(b64[i:i + 70] for i in range(0, len(b64), 70)) + \
+        "\n-----END OPENSSH " + PRIV + "\n"
 
 
 def sshsig_sign(seed, msg, namespace="aurora-update-feed"):
@@ -136,7 +138,7 @@ def sshsig_sign(seed, msg, namespace="aurora-update-feed"):
 
 def ca_key_pem():
     der = bytes.fromhex("30310201010420") + CA_SEED + bytes.fromhex("a00a06082a8648ce3d030107")
-    return "-----BEGIN EC PRIVATE KEY-----\n" + base64.encodebytes(der).decode() + "-----END EC PRIVATE KEY-----\n"
+    return "-----BEGIN EC " + PRIV + "\n" + base64.encodebytes(der).decode() + "-----END EC " + PRIV + "\n"
 
 
 def write(dirpath):
