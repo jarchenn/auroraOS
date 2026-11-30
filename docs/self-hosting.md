@@ -10,8 +10,8 @@ what runs where, and what was measured. The evidence (hashes, timings) is in
 
 | Piece | Where | What it is |
 |---|---|---|
-| `tools/selfhost/build.mk` | runs on Aurora and on any host with GNU make | The release build without Python: kernel, sysroot (newlib, libaurora, BearSSL), every program, the ports, the desktop, initramfs, boot image |
-| `tools/native/abt.c` | compiled first by `build.mk tools` (and by `build.py` on the host) | Every build step that is not a compiler, linker or archiver run: font tables, test tone, initramfs packing (zlib 1.3.1), the FAT image, licence extracts, newlib header installation and source lists, sorted file lists, small file utilities |
+| `tools/selfhost/build.mk` | runs on Aurora and on any host with GNU make | The release build without Python: kernel (with uACPI), sysroot (newlib, libaurora, BearSSL), every program (incl. `btd`, `pfctl`, `update`), the ports (Lua, GNU make, Dropbear), the desktop (with HarfBuzz as C++), the stripped programs, initramfs, boot image |
+| `tools/native/abt.c` | compiled first by `build.mk tools` (and by `build.py` on the host) | Every build step that is not a compiler, linker or archiver run: font tables, test tone, initramfs packing (zlib 1.3.1), the FAT image, licence extracts (Lua, stb_truetype, stb_image, Dropbear), newlib header installation and source lists, the bidi tables (`abt unicode`, `tools/gen_unicode.py` in C), Dropbear's `default_options_guard.h` and Makefile.in object lists, `llvm-strip --strip-all` for user programs (`abt strip`), sorted file lists, small file utilities |
 | Aurora toolchain | `/work/toolchain` on Aurora; built by `tools/toolchain.py` on the host | clang 23.1.5, ld.lld, llvm-ar as static Aurora programs (cross-compiled against newlib + libc++), clang's headers, a native sysroot, `config.mk` for `build.mk` |
 | `/system/bin/make` | in the image | GNU make 4.4.1 (`user/ports/make/config.h` replaces configure) |
 | `/system/bin/tar` | in the image | ustar/GNU/pax reader, ustar writer; works directly on a raw disk |
@@ -21,13 +21,13 @@ what runs where, and what was measured. The evidence (hashes, timings) is in
 ## Building on Aurora
 
 ```sh
-# a tar archive with src/ (the tree + third_party) and toolchain/ on a raw disk:
+# a tar archive with src/ (the tree, third_party, pregen/), libcxx/ and toolchain/ on a raw disk:
 tar -x -f /dev/disk/nvme0 -C /work
 cd /work/src
 mkdir -p build/host-tools /work/tmp
 export TMPDIR=/work/tmp SOURCE_DATE_EPOCH=1762560000
 make -f tools/selfhost/build.mk CONFIG=/work/toolchain/config.mk ROOT=/work/src BUILD_ID=selfhost tools
-make -f tools/selfhost/build.mk CONFIG=/work/toolchain/config.mk ROOT=/work/src BUILD_ID=selfhost -j4
+make -f tools/selfhost/build.mk CONFIG=/work/toolchain/config.mk ROOT=/work/src BUILD_ID=selfhost      LIBCXX=/work/libcxx -j4
 # build/release/aurora.img is the system image
 ```
 
@@ -40,6 +40,56 @@ into one tar archive on a raw NVMe disk, boots the release image with an
 archive. `python tools/selfhost_test.py --host` runs `build.mk` on the host
 instead and compares the same way (a quick check that the two build
 descriptions agree).
+
+## What is made on the host and shipped (integration of 1.1 with 1.3-2.3)
+
+Most of what the integration added is built on Aurora like everything
+else: uACPI in the kernel, Dropbear (its object lists are read from its
+`Makefile.in` by `abt makeobjs`, its option guard written by `abt
+ifndef-wrap`), HarfBuzz (compiled by Aurora's `clang` as C++; `clang` and
+`clang++` give the same object), the bidi tables (`abt unicode`), the
+licence texts, the update trust files, the linux-firmware files (copied,
+pinned by SHA-256) and the stripped copies of the programs (`abt strip`
+writes what `llvm-strip --strip-all` writes; checked on all 109 programs).
+
+Two kinds of input are **not** made on Aurora; `tools/selfhost_test.py`
+ships them in the input archive:
+
+* **Files made by Python generators** (`selfhost_test.PREGEN`, the same
+  list as `PREGEN_FILES` in `build.mk`, under `src/pregen/`):
+  `system/fonts/DejaVuSans.ttf`, `DejaVuSans-Bold.ttf`, `DejaVuSansMono.ttf`
+  (hints dropped) and `NotoSansCJKjp-Aurora.otf` (the JIS X 0208 subset),
+  made by `tools/cjkfont.py` with HarfBuzz's subsetter (a host C++ tool,
+  `tools/host/cjksubset.c` + `harfbuzz-subset.cc`) and Python's `euc_jp`
+  codec; `system/share/sounds/mix.wav`, the five `system/share/images/*`
+  samples and `system/share/samples/languages.txt`, made by
+  `tools/mediagen.py` (its own PNG and JPEG encoders on Python's `zlib` and
+  `math`). These generators are large or lean on Python's libraries, so
+  their output is shipped instead of being ported to abt. The bytes that go
+  into the image are therefore the host's for these 11 files; the
+  comparison checks that Aurora packs them the same way, not that Aurora
+  can regenerate them.
+* **libc++'s headers** (`/work/libcxx`, build.mk's `LIBCXX`): HarfBuzz is
+  compiled header-only against the libc++ headers the host build uses
+  (`aurora_env.libcxx_include()`, on the Windows host llvm-mingw's
+  `include/c++/v1`), so the guest gets the same headers.
+
+### The toolchain package after the integration
+
+The 1.1 toolchain package (clang, ld.lld, llvm-ar linked against 1.1's
+libaurora) does not run on the merged kernel: every one of the three dies
+at its first instruction with a jump to address 0 (`exec unmapped at 0`),
+while programs built from the merged tree run. Linked again, unchanged
+objects, against the merged sysroot's `crt0.o`, `libaurora.a`, `libc.a`
+and `libm.a`, they run. `tools/selfhost/relink_toolchain.py` does that
+from an existing `aurora-llvm` build (read only) and writes a new package
+(also with the merged sysroot's libraries and headers for native tools);
+`selfhost_test.py` uses whatever is in `build/toolchain/package`:
+
+    python tools/build.py build --variant release          # the merged sysroot
+    python tools/selfhost/relink_toolchain.py <aurora-llvm> <old package> <old sysroot> build/toolchain/package
+
+The cause of the crash in the old binaries was not investigated.
 
 ## Why the bytes are the same
 

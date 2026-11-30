@@ -26,7 +26,9 @@ def hb_src() -> Path:
 
 
 def gui_flags():
-    return ["-I", str(hb_src()), "-I", str(fetch_deps.file_dir("stb_image"))]
+    # forward slashes: the header paths in the objects' debug information match
+    # tools/selfhost/build.mk's on Aurora (1.1)
+    return ["-I", hb_src().as_posix(), "-I", fetch_deps.file_dir("stb_image").as_posix()]
 
 
 def unicode_tables(outdir: Path) -> Path:
@@ -59,9 +61,10 @@ def cxx_flags():
     base = userland.target_flags(["-std=c++17", "-fno-exceptions", "-fno-rtti", "-fno-threadsafe-statics", "-w"])
     # -isystem order: Aurora's __config_site, libc++, then the C headers.
     i = base.index("-isystem")
-    base[i:i] = ["-isystem", str(ROOT / "user" / "gui" / "shape" / "cxx"), "-isystem", inc]
+    base[i:i] = ["-isystem", (ROOT / "user" / "gui" / "shape" / "cxx").as_posix(), "-isystem", Path(inc).as_posix()]
     base = [f for f in base if f != "-O2"] + ["-Os"]
-    return base + HB_DEFINES
+    # libc++'s headers live outside the tree: recorded as /libcxx (as build.mk does)
+    return base + HB_DEFINES + [f"-ffile-prefix-map={f}=/libcxx" for f in env._path_forms(Path(inc))]
 
 
 def gui_cxx_objects(objdir: Path, force: bool):
@@ -75,7 +78,7 @@ def gui_cxx_objects(objdir: Path, force: bool):
     if force or not obj.exists() or not stamp.exists() or stamp.read_text() != line:
         objdir.mkdir(parents=True, exist_ok=True)
         print("  UCXX harfbuzz.cc (HarfBuzz 15.0.0, HB_TINY)")
-        r = subprocess.run([cxx] + flags + ["-c", str(src), "-o", str(obj)], capture_output=True, text=True)
+        r = subprocess.run([cxx] + flags + ["-c", src.as_posix(), "-o", str(obj)], capture_output=True, text=True)
         if r.returncode != 0:
             sys.exit(f"error: HarfBuzz failed to compile:\n{r.stderr[:4000]}")
         stamp.write_text(line)

@@ -2024,6 +2024,26 @@ decisions D-1.1-1..13.
 | Version control on the machine | **implemented+tested** | `tools/vcs_test.py`: **21/21** — clone over smart HTTP from `git http-backend` (a delta pack: 3 commits, 5 files), log/status/diff, commit on Aurora, a fresh repository with 2 commits; the host's git: `fsck --strict` clean on both, history, authors, dates, content and modes as the guest wrote them |
 | A compiler built on the OS rebuilds itself to an identical binary | **implemented+tested** | `make selfhost-clang` (`tools/selfhost_test.py --compiler --sample 0`, QEMU TCG `-smp 4 -m 4G`, `make -j4`): on Aurora, the clang from the toolchain package (the host's cross build) compiled all 2,452 objects of `bin/clang`'s closure, made its 97 libraries and linked it with ld.lld. **`bin/clang` built on Aurora: SHA-256 `1a2d350011ef07050a30dce10302b24b7bfa5b0716d1a1e294f0cbe0b1d0129e`, byte-identical to the clang that built it**; 2,452/2,452 objects and 97/97 libraries identical to the host's; the rebuilt `llvm-tblgen` (`959392c5…`) identical and its `IntrinsicEnums.inc` identical. Time on Aurora: 6 h 40 min (llvm-tblgen 1,176 s, the rest of clang 22,771 s, the last archive and the link 10 s). One run plus a resume, see below |
 
+### After the merge into the integration line (branch a12-buildmk)
+
+`tools/selfhost/build.mk` was brought up to the integration's release build
+(uACPI, Dropbear, HarfBuzz, the 1.6 desktop, Bluetooth, the updater,
+stripped programs, firmware), commit 9156ada on 19adcdc. Results:
+
+| Check | Result |
+|---|---|
+| `selfhost_test.py --host` (build.mk on the Windows host) | **112/112 identical** (kernel, initramfs, image, 109 programs); build.py 61-101 s, build.mk 72-87 s at `-j8` |
+| `selfhost_test.py` (Aurora, QEMU TCG `-smp 4 -m 4G`, `make -j4`) | **285/285 identical**: `kernel.elf` `d3ea833f36d95f0bd62d9a2c4c16611087876904db1b33d7a16c552c9dabcff5`, `initramfs.img` `ebaa2fc1b468d2396fd53bddaeaa9362eded903eb1cc79ff81ecd65130456238`, `aurora.img` `149e9e3840162424a7584138b57da8b323822da1956389d401d470addc905f42`, 109 programs, 173 user objects. Build on Aurora **1822 s** (30 min; tools 40 s before it); 0 make retries, 0 compiler crashes |
+
+Not built on Aurora (shipped from the host, see
+[docs/self-hosting.md](docs/self-hosting.md)): the unhinted DejaVu fonts
+and the CJK subset (tools/cjkfont.py), mediagen's sample media (11 files),
+and libc++'s headers for HarfBuzz. The 1.1 toolchain package does not run
+on the merged kernel (clang, ld.lld and llvm-ar jump to address 0 at
+start); the run used it relinked against the merged sysroot
+(`tools/selfhost/relink_toolchain.py`, no recompile). Not run: the clang
+self-rebuild (`--compiler`) on the merged tree.
+
 ### The compiler rebuild in detail
 
 `tools/selfhost/llvm_rebuild.py` turns the host's CMake/Ninja build of the

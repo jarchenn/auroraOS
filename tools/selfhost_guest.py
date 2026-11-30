@@ -35,13 +35,13 @@ cd /work/src
 mkdir -p build/host-tools /work/tmp
 export TMPDIR=/work/tmp
 export SOURCE_DATE_EPOCH={epoch}
-make -f tools/selfhost/build.mk CONFIG={tc}/config.mk ROOT=/work/src BUILD_ID={build_id} tools
+make -f tools/selfhost/build.mk CONFIG={tc}/config.mk ROOT=/work/src BUILD_ID={build_id} LIBCXX=/work/libcxx tools
 echo @@SELFHOST phase=tools status=$?
-make -f tools/selfhost/build.mk CONFIG={tc}/config.mk ROOT=/work/src BUILD_ID={build_id} -j{jobs} {target}
+make -f tools/selfhost/build.mk CONFIG={tc}/config.mk ROOT=/work/src BUILD_ID={build_id} LIBCXX=/work/libcxx -j{jobs} {target}
 echo @@SELFHOST attempt=1 status=$?
-make -f tools/selfhost/build.mk CONFIG={tc}/config.mk ROOT=/work/src BUILD_ID={build_id} -j{jobs} {target}
+make -f tools/selfhost/build.mk CONFIG={tc}/config.mk ROOT=/work/src BUILD_ID={build_id} LIBCXX=/work/libcxx -j{jobs} {target}
 echo @@SELFHOST attempt=2 status=$?
-make -f tools/selfhost/build.mk CONFIG={tc}/config.mk ROOT=/work/src BUILD_ID={build_id} -j{jobs} {target}
+make -f tools/selfhost/build.mk CONFIG={tc}/config.mk ROOT=/work/src BUILD_ID={build_id} LIBCXX=/work/libcxx -j{jobs} {target}
 echo @@SELFHOST phase=built status=$?
 tar -c -f /dev/disk/nvme0 -C /work/src/build {outputs}
 echo @@SELFHOST phase=exported status=$?
@@ -91,6 +91,16 @@ def make_input(st, path: Path, log):
             add(st.ROOT / rel, "src/" + rel, 0o644)
         for f in st.third_party_files():
             add(f, "src/" + f.relative_to(st.ROOT).as_posix(), 0o644)
+        # made by Python on the host (selfhost_test.PREGEN) and libc++'s headers
+        # for HarfBuzz: see docs/self-hosting.md
+        pre = path.parent / "pregen"
+        for rel, data in st.pregenerated().items():
+            f = pre / rel
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_bytes(data)
+            add(f, "src/pregen/" + rel, 0o644)
+        for rel, f in st.libcxx_files().items():
+            add(f, "libcxx/" + rel, 0o644)
         pkg = toolchain.PACKAGE
         for f in sorted(pkg.rglob("*")):
             if f.is_file():
