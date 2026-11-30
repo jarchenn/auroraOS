@@ -19,6 +19,16 @@ post-1.0.
 - The interactive QEMU window (`make run`) is not exercised by automation.
 - Kernel stack guard pages are mapped, but no test triggers an overflow.
 
+### Signed updates (2.3)
+- No update has run on real hardware, and no real feed server exists: the
+  release build's feed URL is a placeholder (docs/updates.md).
+- A kernel that fails before the disk drivers start is not counted by the
+  boot counter; choosing "(previous)" in the boot menu is then manual.
+- The watchdog restart of a trial boot that hangs without a panic (900 s)
+  is implemented but not exercised by a test.
+- A download cut by a power loss starts that file again (only a broken
+  connection resumes); `update check` must be run again after a restart.
+
 ### Found by the 1.0g baseline
 - The guest's `CLOCK_MONOTONIC` counts PIT interrupts and runs slow when
   interrupts are lost: under QEMU TCG it advanced at 0.27x the host clock
