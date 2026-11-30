@@ -13,7 +13,14 @@
  *   abt initramfs OUT.img SRCDIR LIST                AURFS archive, AZIP compressed
  *   abt mkfat OUT.img LIST                           MBR + FAT16 boot image
  *   abt license-lua LUA_H OUT                        Lua's licence text
- *   abt license-stb STB_H OUT                        stb_truetype's licence text
+ *   abt license-stb STB_H OUT [NAME VERSION]         stb_truetype's (stb_image's) licence text
+ *   abt license-dropbear DROPBEAR_DIR OUT            Dropbear's licence texts (1.5)
+ *   abt unicode CLASS BRACKETS MIRRORING OUT.c       bidi tables (tools/gen_unicode.py, 1.6)
+ *   abt ifndef-wrap IN OUT                           Dropbear's default_options_guard.h
+ *   abt makeobjs MAKEFILE.IN                         a Makefile.in's OBJECTS list (Dropbear)
+ *   abt echo OUT WORD...                             a one-line text file
+ *   abt release-number VERSION                       build.py's RELEASE (2.3)
+ *   abt strip IN OUT                                 llvm-strip --strip-all for user programs
  *   abt newlib-headers NEWLIB CFG LIBCINC ABI_H OUT  sysroot headers (+ Aurora patches)
  *   abt newlib-mk NEWLIB CFG OBJDIR OUT.mk           make rules for newlib's sources
  *   abt ls DIR SUFFIX [EXCLUDE-COMPONENT]            sorted recursive file list
@@ -1215,8 +1222,8 @@ static int cmd_license_lua(int argc, char **argv)
 
 static int cmd_license_stb(int argc, char **argv)
 {
-    if (argc != 4)
-        die("usage: abt license-stb STB_H OUT");
+    if (argc != 4 && argc != 6)
+        die("usage: abt license-stb STB_H OUT [NAME VERSION]");
     struct buf b = read_file(argv[2]);
     buf_add(&b, "", 1);
     const char *key = "This software is available under 2 licenses";
@@ -1228,7 +1235,12 @@ static int cmd_license_stb(int argc, char **argv)
     if (!p)
         die("licence text not found in %s", argv[2]);
     struct buf o = { 0 };
-    buf_str(&o, "stb_truetype.h v1.26 (https://github.com/nothings/stb), used under the public-domain\n"
+    /* NAME VERSION: stb_image's extract (tools/media16.py licence_texts) */
+    if (argc == 6)
+        buf_printf(&o, "%s %s", argv[4], argv[5]);
+    else
+        buf_str(&o, "stb_truetype.h v1.26");
+    buf_str(&o, " (https://github.com/nothings/stb), used under the public-domain\n"
                 "(Unlicense) alternative below:\n\n");
     buf_str(&o, p);
     update_file(argv[3], o.p, o.len);
@@ -1852,6 +1864,466 @@ static int cmd_pyconst(int argc, char **argv)
     return 0;
 }
 
+/* ---- integration additions (1.5, 1.6, 2.3 in the self-hosted build) ----------------- */
+
+/* Splits a buffer (NUL-terminated) into lines, dropping "\r" before "\n". */
+static void lines_of(char *text, struct strlist *out)
+{
+    char *s = text;
+    while (*s) {
+        char *e = strchr(s, '\n');
+        if (e)
+            *e = 0;
+        size_t n = strlen(s);
+        if (n && s[n - 1] == '\r')
+            s[n - 1] = 0;
+        sl_add(out, s);
+        if (!e)
+            break;
+        s = e + 1;
+    }
+}
+
+static char *trim(char *s)
+{
+    while (py_space(*s))
+        s++;
+    size_t n = strlen(s);
+    while (n && py_space(s[n - 1]))
+        s[--n] = 0;
+    return s;
+}
+
+/* "XXXX" or "XXXX..YYYY" (hex) */
+static void ucd_range(const char *f, uint32_t *lo, uint32_t *hi)
+{
+    char *end;
+    *lo = *hi = (uint32_t)strtoul(f, &end, 16);
+    if (end[0] == '.' && end[1] == '.')
+        *hi = (uint32_t)strtoul(end + 2, &end, 16);
+}
+
+/* Up to `max` ";"-separated, trimmed fields of a data line (comment removed); returns the count. */
+static int ucd_fields(char *line, char **f, int max)
+{
+    char *h = strchr(line, '#');
+    if (h)
+        *h = 0;
+    char *s = trim(line);
+    if (!*s)
+        return 0;
+    int n = 0;
+    while (n < max) {
+        char *e = strchr(s, ';');
+        if (e)
+            *e = 0;
+        f[n++] = trim(s);
+        if (!e)
+            break;
+        s = e + 1;
+    }
+    return n;
+}
+
+static const char *const BIDI_CLASSES[] = { "L", "R", "AL", "EN", "ES", "ET", "AN", "CS", "NSM", "BN", "B", "S",
+                                           "WS", "ON", "LRE", "LRO", "RLE", "RLO", "PDF", "LRI", "RLI", "FSI",
+                                           "PDI" };
+static const char *const BIDI_LONG[][2] = {
+    { "Left_To_Right", "L" }, { "Right_To_Left", "R" }, { "Arabic_Letter", "AL" }, { "European_Number", "EN" },
+    { "European_Separator", "ES" }, { "European_Terminator", "ET" }, { "Arabic_Number", "AN" },
+    { "Common_Separator", "CS" }, { "Nonspacing_Mark", "NSM" }, { "Boundary_Neutral", "BN" },
+    { "Paragraph_Separator", "B" }, { "Segment_Separator", "S" }, { "White_Space", "WS" },
+    { "Other_Neutral", "ON" }, { "Left_To_Right_Embedding", "LRE" }, { "Left_To_Right_Override", "LRO" },
+    { "Right_To_Left_Embedding", "RLE" }, { "Right_To_Left_Override", "RLO" },
+    { "Pop_Directional_Format", "PDF" }, { "Left_To_Right_Isolate", "LRI" }, { "Right_To_Left_Isolate", "RLI" },
+    { "First_Strong_Isolate", "FSI" }, { "Pop_Directional_Isolate", "PDI" },
+};
+
+static uint8_t bidi_index(const char *v)
+{
+    for (size_t i = 0; i < sizeof BIDI_LONG / sizeof BIDI_LONG[0]; i++)
+        if (!strcmp(v, BIDI_LONG[i][0]))
+            v = BIDI_LONG[i][1];
+    for (size_t i = 0; i < sizeof BIDI_CLASSES / sizeof BIDI_CLASSES[0]; i++)
+        if (!strcmp(v, BIDI_CLASSES[i]))
+            return (uint8_t)i;
+    die("unknown bidi class %s", v);
+    return 0;
+}
+
+struct u3 { uint32_t a, b, c; };
+static int u3_cmp(const void *x, const void *y)
+{
+    const struct u3 *p = x, *q = y;
+    if (p->a != q->a) return p->a < q->a ? -1 : 1;
+    if (p->b != q->b) return p->b < q->b ? -1 : 1;
+    return (p->c > q->c) - (p->c < q->c);
+}
+
+/* Pairs (or triples) from BidiBrackets.txt / BidiMirroring.txt, sorted. */
+static struct u3 *ucd_pairs(const char *path, bool brackets, size_t *count)
+{
+    struct buf b = read_file(path);
+    buf_add(&b, "", 1);
+    struct strlist ls = { 0 };
+    lines_of((char *)b.p, &ls);
+    struct u3 *v = xmalloc((ls.n + 1) * sizeof *v);
+    size_t n = 0;
+    for (size_t i = 0; i < ls.n; i++) {
+        char *f[3];
+        int k = ucd_fields(ls.v[i], f, 3);
+        if (!k)
+            continue;
+        if (k < (brackets ? 3 : 2))
+            die("%s: bad line", path);
+        v[n].a = (uint32_t)strtoul(f[0], NULL, 16);
+        v[n].b = (uint32_t)strtoul(f[1], NULL, 16);
+        v[n].c = brackets && !strcmp(f[2], "o");
+        n++;
+    }
+    qsort(v, n, sizeof *v, u3_cmp);
+    *count = n;
+    return v;
+}
+
+/* abt unicode: tools/gen_unicode.py in C (same text, byte for byte). */
+static int cmd_unicode(int argc, char **argv)
+{
+    if (argc != 6)
+        die("usage: abt unicode DerivedBidiClass.txt BidiBrackets.txt BidiMirroring.txt OUT.c");
+    uint8_t *cls = xmalloc(0x110001);
+    memset(cls, bidi_index("L"), 0x110001);
+    struct buf b = read_file(argv[2]);
+    buf_add(&b, "", 1);
+    struct strlist ls = { 0 };
+    lines_of((char *)b.p, &ls);
+    /* @missing defaults first, then the data lines */
+    for (size_t i = 0; i < ls.n; i++) {
+        const char *s = ls.v[i];
+        if (*s++ != '#')
+            continue;
+        while (py_space(*s))
+            s++;
+        if (strncmp(s, "@missing:", 9))
+            continue;
+        s += 9;
+        while (py_space(*s))
+            s++;
+        const char *r = s;
+        while ((*s >= '0' && *s <= '9') || (*s >= 'A' && *s <= 'F') || *s == '.')
+            s++;
+        if (s == r)
+            continue;
+        char rng[64];
+        snprintf(rng, sizeof rng, "%.*s", (int)(s - r), r);
+        while (py_space(*s))
+            s++;
+        if (*s++ != ';')
+            continue;
+        while (py_space(*s))
+            s++;
+        const char *w = s;
+        while (isalnum((unsigned char)*s) || *s == '_')
+            s++;
+        if (s == w)
+            continue;
+        char val[64];
+        snprintf(val, sizeof val, "%.*s", (int)(s - w), w);
+        uint32_t lo, hi;
+        ucd_range(rng, &lo, &hi);
+        memset(cls + lo, bidi_index(val), hi - lo + 1);
+    }
+    for (size_t i = 0; i < ls.n; i++) {
+        char *f[2];
+        char *line = xstrdup(ls.v[i]);
+        if (ucd_fields(line, f, 2) == 2) {
+            uint32_t lo, hi;
+            ucd_range(f[0], &lo, &hi);
+            memset(cls + lo, bidi_index(f[1]), hi - lo + 1);
+        }
+        free(line);
+    }
+    struct buf o = { 0 };
+    buf_str(&o, "/* Generated by tools/gen_unicode.py from Unicode 17.0.0 data. Do not edit. */\n"
+                "#include <stdint.h>\n"
+                "const struct { uint32_t lo, hi; uint8_t cls; } bidi_ranges[] = {\n");
+    unsigned nr = 0;
+    uint32_t start = 0;
+    for (uint32_t cp = 1; cp <= 0x110000; cp++) {
+        if (cp == 0x110000 || cls[cp] != cls[start]) {
+            buf_printf(&o, "    { 0x%X, 0x%X, %u },\n", start, cp - 1, cls[start]);
+            nr++;
+            start = cp;
+        }
+    }
+    size_t nb, nm;
+    struct u3 *br = ucd_pairs(argv[3], true, &nb), *mi = ucd_pairs(argv[4], false, &nm);
+    buf_printf(&o, "};\nconst unsigned bidi_nranges = %u;\n"
+                   "const struct { uint32_t cp, pair; uint8_t open; } bidi_brackets[] = {\n", nr);
+    for (size_t i = 0; i < nb; i++)
+        buf_printf(&o, "    { 0x%X, 0x%X, %u },\n", br[i].a, br[i].b, br[i].c);
+    buf_printf(&o, "};\nconst unsigned bidi_nbrackets = %u;\n"
+                   "const struct { uint32_t cp, mirror; } bidi_mirrors[] = {\n", (unsigned)nb);
+    for (size_t i = 0; i < nm; i++)
+        buf_printf(&o, "    { 0x%X, 0x%X },\n", mi[i].a, mi[i].b);
+    buf_printf(&o, "};\nconst unsigned bidi_nmirrors = %u;\n", (unsigned)nm);
+    update_file(argv[5], o.p, o.len);
+    return 0;
+}
+
+/* abt license-dropbear: tools/dropbear_port.py license_text(). */
+static int cmd_license_dropbear(int argc, char **argv)
+{
+    if (argc != 4)
+        die("usage: abt license-dropbear DROPBEAR_DIR OUT");
+    struct buf o = { 0 };
+    char path[4096];
+    buf_str(&o, "Dropbear SSH 2026.94 (https://matt.ucc.asn.au/dropbear/dropbear.html): dbclient, dropbearkey,\n"
+                "dbselftest, with its bundled libtomcrypt and libtommath.\n\n");
+    const char *parts[] = { "", "libtomcrypt", "libtommath" };
+    for (int i = 0; i < 3; i++) {
+        if (i)
+            buf_printf(&o, "\n\n----- %s/LICENSE -----\n\n", parts[i]);
+        snprintf(path, sizeof path, "%s/%s%sLICENSE", argv[2], parts[i], i ? "/" : "");
+        struct buf b = read_file(path);
+        buf_add(&o, b.p, b.len);
+        free(b.p);
+    }
+    update_file(argv[3], o.p, o.len);
+    return 0;
+}
+
+/* abt ifndef-wrap: every "#define X Y" line wrapped in #ifndef X (Dropbear's
+ * src/ifndef_wrapper.sh; tools/dropbear_port.py guard_header()). */
+static int cmd_ifndef_wrap(int argc, char **argv)
+{
+    if (argc != 4)
+        die("usage: abt ifndef-wrap DEFAULT_OPTIONS_H OUT");
+    struct buf b = read_file(argv[2]);
+    buf_add(&b, "", 1);
+    struct strlist ls = { 0 };
+    lines_of((char *)b.p, &ls);
+    if (ls.n && !*ls.v[ls.n - 1])
+        ls.n--; /* splitlines(): no empty line after the last newline */
+    struct buf o = { 0 };
+    for (size_t i = 0; i < ls.n; i++) {
+        const char *s = ls.v[i], *p = s;
+        while (*p == ' ')
+            p++;
+        const char *name = NULL, *ne = NULL;
+        if (!strncmp(p, "#define ", 8)) {
+            name = ne = p + 8;
+            while (*ne && *ne != ' ')
+                ne++;
+            if (ne == name || *ne != ' ')
+                name = NULL;
+        }
+        if (name)
+            buf_printf(&o, "#ifndef %.*s\n%s\n#endif\n", (int)(ne - name), name, s);
+        else
+            buf_printf(&o, "%s\n", s);
+    }
+    update_file(argv[3], o.p, o.len);
+    return 0;
+}
+
+/* abt makeobjs: the objects of the first "OBJECTS =" line (continuations joined). */
+static int cmd_makeobjs(int argc, char **argv)
+{
+    if (argc != 3)
+        die("usage: abt makeobjs MAKEFILE.IN");
+    struct buf b = read_file(argv[2]);
+    buf_add(&b, "", 1);
+    char *t = (char *)b.p, *w = t;
+    for (char *r = t; *r; r++) {
+        if (r[0] == '\\' && r[1] == '\n') {
+            *w++ = ' ';
+            r++;
+        } else {
+            *w++ = *r;
+        }
+    }
+    *w = 0;
+    struct strlist ls = { 0 };
+    lines_of(t, &ls);
+    for (size_t i = 0; i < ls.n; i++) {
+        char *s = ls.v[i];
+        if (strncmp(s, "OBJECTS", 7))
+            continue;
+        s += 7;
+        while (py_space(*s))
+            s++;
+        if (*s != '=')
+            continue;
+        for (char *tok = strtok(s + 1, " \t\r\f\v"); tok; tok = strtok(NULL, " \t\r\f\v")) {
+            size_t n = strlen(tok);
+            if (n > 2 && !strcmp(tok + n - 2, ".o"))
+                printf("%s\n", tok);
+        }
+        return 0;
+    }
+    die("no OBJECTS in %s", argv[2]);
+    return 1;
+}
+
+/* abt echo OUT WORD...: the words, space-separated, and a newline (binary: make's
+ * $(file) writes CRLF on Windows). */
+static int cmd_echo(int argc, char **argv)
+{
+    if (argc < 3)
+        die("usage: abt echo OUT WORD...");
+    struct buf o = { 0 };
+    for (int i = 3; i < argc; i++) {
+        if (i > 3)
+            buf_str(&o, " ");
+        buf_str(&o, argv[i]);
+    }
+    buf_str(&o, "\n");
+    update_file(argv[2], o.p, o.len);
+    return 0;
+}
+
+/* abt release-number VERSION: major*10000 + minor*100 + patch (build.py RELEASE). */
+static int cmd_release_number(int argc, char **argv)
+{
+    if (argc != 3)
+        die("usage: abt release-number VERSION");
+    long m[3] = { 0, 0, 0 };
+    const char *s = argv[2];
+    for (int i = 0; i < 3; i++) {
+        char *e;
+        m[i] = strtol(s, &e, 10);
+        if (e == s)
+            die("bad version %s", argv[2]);
+        if (*e != '.')
+            break;
+        s = e + 1;
+    }
+    printf("%ld\n", m[0] * 10000 + m[1] * 100 + m[2]);
+    return 0;
+}
+
+/* ---- abt strip: llvm-strip --strip-all for user programs ----------------------------- */
+
+static uint16_t get16(const uint8_t *p) { return (uint16_t)(p[0] | p[1] << 8); }
+static uint32_t get32(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
+static uint64_t get64(const uint8_t *p) { return get32(p) | (uint64_t)get32(p + 4) << 32; }
+
+/* llvm's StringTableBuilder order: strings compared from their last byte
+ * backwards, larger first, a string that runs out of bytes smallest (the
+ * order multikeySort produces), so a string follows the strings it is a
+ * suffix of. */
+static int tail_cmp_q(const void *x, const void *y)
+{
+    const char *a = *(char *const *)x, *b = *(char *const *)y;
+    size_t la = strlen(a), lb = strlen(b);
+    for (size_t i = 0;; i++) {
+        int ca = i < la ? (unsigned char)a[la - 1 - i] : -1, cb = i < lb ? (unsigned char)b[lb - 1 - i] : -1;
+        if (ca != cb)
+            return ca > cb ? -1 : 1;
+        if (ca < 0)
+            return 0;
+    }
+}
+
+/* What `llvm-strip --strip-all` (LLVM 23) writes for a static PIE linked by
+ * build.mk/build.py: the bytes up to the end of the last segment unchanged,
+ * then a new section-name table (tail-merged, StringTableBuilder's ELF
+ * layout), then the section headers (8-byte aligned) of every section that
+ * is allocated, plus the name table.
+ * shortcut: non-allocated sections inside a segment and links to removed
+ * sections are refused, not handled; user programs have neither. */
+static int cmd_strip(int argc, char **argv)
+{
+    if (argc != 4)
+        die("usage: abt strip IN OUT");
+    struct buf in = read_file(argv[2]);
+    const uint8_t *d = in.p;
+    if (in.len < 64 || memcmp(d, "\177ELF\2\1", 6))
+        die("%s: not a little-endian ELF64 file", argv[2]);
+    uint64_t phoff = get64(d + 0x20), shoff = get64(d + 0x28);
+    unsigned phentsize = get16(d + 0x36), phnum = get16(d + 0x38), shentsize = get16(d + 0x3a);
+    unsigned shnum = get16(d + 0x3c), shstrndx = get16(d + 0x3e);
+    if (shentsize != 64 || shoff + (uint64_t)shnum * 64 > in.len || shstrndx >= shnum || !shnum)
+        die("%s: bad section headers", argv[2]);
+    uint64_t end = phoff + (uint64_t)phnum * phentsize;
+    for (unsigned i = 0; i < phnum; i++) {
+        const uint8_t *ph = d + phoff + (uint64_t)i * phentsize;
+        uint64_t e = get64(ph + 8) + get64(ph + 32);
+        if (e > end)
+            end = e;
+    }
+    if (end > in.len)
+        die("%s: segment beyond the end of the file", argv[2]);
+    const uint8_t *sh = d + shoff;
+    const char *names = (const char *)d + get64(sh + shstrndx * 64 + 24);
+    unsigned *newidx = xmalloc(shnum * sizeof *newidx);
+    unsigned nkeep = 0;
+    for (unsigned i = 0; i < shnum; i++) {
+        const uint8_t *s = sh + i * 64;
+        bool keep = i == 0 || i == shstrndx || (get64(s + 8) & 2 /* SHF_ALLOC */);
+        if (!keep && get32(s + 4) != 8 /* NOBITS */ && get64(s + 24) < end)
+            die("%s: section %u (non-allocated) lies inside the segments", argv[2], i);
+        newidx[i] = keep ? nkeep++ : 0;
+        if (!keep)
+            newidx[i] = ~0u;
+    }
+    for (unsigned i = 0; i < shnum; i++)
+        if (newidx[i] != ~0u && get32(sh + i * 64 + 40) && newidx[get32(sh + i * 64 + 40)] == ~0u)
+            die("%s: section %u links to a removed section", argv[2], i);
+    /* the new name table */
+    struct strlist sl = { 0 };
+    for (unsigned i = 1; i < shnum; i++)
+        if (newidx[i] != ~0u)
+            sl_add(&sl, (char *)names + get32(sh + i * 64));
+    qsort(sl.v, sl.n, sizeof *sl.v, tail_cmp_q);
+    struct buf tab = { 0 };
+    buf_add(&tab, "", 1);
+    size_t *offs = xmalloc((sl.n + 1) * sizeof *offs);
+    const char *prev = NULL;
+    for (size_t i = 0; i < sl.n; i++) {
+        size_t n = strlen(sl.v[i]);
+        if (prev && strlen(prev) >= n && !strcmp(prev + strlen(prev) - n, sl.v[i])) {
+            offs[i] = tab.len - n - 1;
+            continue;
+        }
+        offs[i] = tab.len;
+        buf_add(&tab, sl.v[i], n + 1);
+        prev = sl.v[i];
+    }
+    struct buf o = { 0 };
+    buf_add(&o, d, end);
+    uint64_t tab_off = o.len;
+    buf_add(&o, tab.p, tab.len);
+    while (o.len % 8)
+        buf_zero(&o, 1);
+    uint64_t new_shoff = o.len;
+    for (unsigned i = 0; i < shnum; i++) {
+        if (newidx[i] == ~0u)
+            continue;
+        uint8_t h[64];
+        memcpy(h, sh + i * 64, 64);
+        if (i) {
+            const char *nm = names + get32(h);
+            for (size_t k = 0; k < sl.n; k++)
+                if (sl.v[k] == nm)
+                    put32(h, (uint32_t)offs[k]);
+            if (get32(h + 40))
+                put32(h + 40, newidx[get32(h + 40)]);
+        }
+        if (i == shstrndx) {
+            put64(h + 24, tab_off);
+            put64(h + 32, tab.len);
+        }
+        buf_add(&o, h, 64);
+    }
+    put64(o.p + 0x28, new_shoff);
+    put16(o.p + 0x3c, nkeep);
+    put16(o.p + 0x3e, newidx[shstrndx]);
+    update_file(argv[3], o.p, o.len);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 2)
@@ -1874,6 +2346,13 @@ int main(int argc, char **argv)
     if (!strcmp(c, "touch")) return cmd_touch(argc, argv);
     if (!strcmp(c, "rm")) return cmd_rm(argc, argv);
     if (!strcmp(c, "pyconst")) return cmd_pyconst(argc, argv);
+    if (!strcmp(c, "license-dropbear")) return cmd_license_dropbear(argc, argv);
+    if (!strcmp(c, "unicode")) return cmd_unicode(argc, argv);
+    if (!strcmp(c, "ifndef-wrap")) return cmd_ifndef_wrap(argc, argv);
+    if (!strcmp(c, "makeobjs")) return cmd_makeobjs(argc, argv);
+    if (!strcmp(c, "release-number")) return cmd_release_number(argc, argv);
+    if (!strcmp(c, "strip")) return cmd_strip(argc, argv);
+    if (!strcmp(c, "echo")) return cmd_echo(argc, argv);
     die("unknown command %s", c);
     return 2;
 }

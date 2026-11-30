@@ -60,7 +60,30 @@ THIRD_PARTY = {
     fetch_deps.LIMINE_DIR.name: ["BOOTX64.EFI", "limine-bios.sys", "LICENSE", "limine.c", "*.h"],
     fetch_deps.file_dir("stb_truetype").name: ["stb_truetype.h"],
     fetch_deps.file_dir("cacert").name: ["cacert.pem"],
+    fetch_deps.source_dir("uacpi").name: ["include/**/*", "source/**/*", "LICENSE"],  # 1.4
+    fetch_deps.source_dir("dropbear").name: ["src/**/*", "libtomcrypt/**/*", "libtommath/**/*", "LICENSE"],  # 1.5
+    fetch_deps.source_dir("harfbuzz").name: ["src/**/*", "COPYING"],  # 1.6
+    fetch_deps.file_dir("stb_image").name: ["stb_image.h"],
+    fetch_deps.file_dir("noto_cjk_license").name: ["LICENSE"],
+    fetch_deps.file_dir("ucd_bidi_class").name: ["DerivedBidiClass.txt"],
+    fetch_deps.file_dir("ucd_bidi_brackets").name: ["BidiBrackets.txt"],
+    fetch_deps.file_dir("ucd_bidi_mirroring").name: ["BidiMirroring.txt"],
 }
+# 2.1a: the pinned linux-firmware files (no .verified stamp: each is checked
+# against its SHA-256 in fetch_deps.FIRMWARE).
+FIRMWARE = list(fetch_deps.FIRMWARE)
+
+# Initramfs files that pure-Python generators make on the host, shipped to
+# the guest as inputs (build.mk PREGEN_FILES, same list): the DejaVu fonts
+# without hints and the CJK subset (tools/cjkfont.py: HarfBuzz's subsetter,
+# a host C++ tool, and Python's euc_jp codec) and the sample media
+# (tools/mediagen.py: PNG/JPEG encoders on Python's zlib and math). See
+# docs/self-hosting.md.
+PREGEN = ["system/fonts/DejaVuSans.ttf", "system/fonts/DejaVuSans-Bold.ttf", "system/fonts/DejaVuSansMono.ttf",
+          "system/fonts/NotoSansCJKjp-Aurora.otf", "system/share/sounds/mix.wav",
+          "system/share/images/aurora-test.png", "system/share/images/aurora-alpha.png",
+          "system/share/images/aurora-palette.png", "system/share/images/aurora-test.jpg",
+          "system/share/images/aurora-photo.jpg", "system/share/samples/languages.txt"]
 NAME_OK = re.compile(r"^[A-Za-z0-9._+-]{1,63}$")  # Aurora path components (fs/path.c)
 
 
@@ -90,12 +113,38 @@ def third_party_files():
             for p in base.glob(g):
                 if p.is_file():
                     files.add(p)
+    for name in FIRMWARE:
+        f = fetch_deps.firmware_path(name)
+        if not f:
+            sys.exit(f"error: firmware {name} is missing or does not match its pin; run `make deps`")
+        files.add(f)
     out = sorted(files)
     for f in out:
         for part in f.relative_to(ROOT).parts:
             if not NAME_OK.match(part):
                 sys.exit(f"error: {f}: '{part}' is not a valid Aurora file name")
     return out
+
+
+def pregenerated() -> dict:
+    """{PREGEN path: bytes}, from the same Python generators build.py runs."""
+    import cjkfont
+    import mediagen
+    dejavu = fetch_deps.source_dir("dejavu") / "ttf"
+    out = {f"system/fonts/{n}": cjkfont.unhinted(dejavu / n).read_bytes()
+           for n in ("DejaVuSans.ttf", "DejaVuSans-Bold.ttf", "DejaVuSansMono.ttf")}
+    out["system/fonts/" + cjkfont.OUT_NAME] = cjkfont.build().read_bytes()
+    out.update(mediagen.samples())
+    if sorted(out) != sorted(PREGEN):
+        sys.exit(f"error: PREGEN is out of date: {sorted(out)}")
+    return out
+
+
+def libcxx_files():
+    """The libc++ headers the host build compiles HarfBuzz with ({relative path: file})."""
+    inc = env.libcxx_include() or sys.exit("error: libc++ headers not found (AURORA_LIBCXX)")
+    base = Path(inc)
+    return {p.relative_to(base).as_posix(): p for p in sorted(base.rglob("*")) if p.is_file()}
 
 
 def reference_build():
@@ -141,13 +190,18 @@ def host_mode(args):
         dst = tree / f.relative_to(ROOT)
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(f, dst)
+    for rel, data in pregenerated().items():
+        dst = tree / "pregen" / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_bytes(data)
     make = shutil.which("make") or sys.exit("error: GNU make not found")
     llvm = env.HOST_LLVM_BIN
     hostcc = env.require("host-cc", env.host_cc())
     root = tree.as_posix()
     common = [make, "-f", "tools/selfhost/build.mk", f"ROOT={root}", f"CLANG={(llvm / ('clang' + env.EXE)).as_posix()}",
               f"LLD={(llvm / ('ld.lld' + env.EXE)).as_posix()}", f"LLVM_AR={(llvm / ('llvm-ar' + env.EXE)).as_posix()}",
-              f"HOSTCC={Path(hostcc).as_posix()}", f"EXE={env.EXE}", f"BUILD_ID={BUILD_ID}"]
+              f"HOSTCC={Path(hostcc).as_posix()}", f"EXE={env.EXE}", f"BUILD_ID={BUILD_ID}",
+              f"LIBCXX={Path(env.libcxx_include()).as_posix()}"]
     e = dict(os.environ, SOURCE_DATE_EPOCH=EPOCH)
     t = time.time()
     log = WORK / "host-make.log"
