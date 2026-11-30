@@ -220,6 +220,7 @@ void bootpad_open(void)
         char id[2] = { k->c, 0 };
         const char *name = k->kind == K_SHIFT ? "shift" : k->kind == K_BKSP ? "backspace" : k->kind == K_ENTER ? "enter"
                          : k->kind == K_SPACE ? "space" : id;
+        UNUSED(name); /* only the test event uses it */
         TEST_EVENT("BOOTPAD_KEY id=%s x=%d y=%d", name, P.cell[i].x + P.cell[i].w / 2, P.cell[i].y + P.cell[i].h / 2);
     }
     TEST_EVENT("BOOTPAD_CURSOR x=%d y=%d", P.cx, P.cy);
