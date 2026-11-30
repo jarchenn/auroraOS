@@ -22,7 +22,7 @@ their layouts are in `kernel/include/abi/aurora_abi.h`, are checked
 against the libc at compile time (`user/libc/src/abi_check.c`) and against
 the frozen 1.0 table in the kernel, libc and host builds.
 
-## Calls (134)
+## Calls (139)
 
 Arguments and results are as written in the ABI header. "libc" lists the
 functions in Aurora's libc layer (`user/libc/src`) that issue the call. A "-"
@@ -224,6 +224,16 @@ takes and return 0 (actions) or the value asked for (getters), or -errno.
 | 308 | `SYS_DEVICE_MMIO` | (device h, index, flags) | memory-region handle (mmap it MAP_SHARED) |  | `aurora_device_mmio` |
 | 309 | `SYS_DEVICE_IRQ` | (device h, index, flags) | IRQ handle (read waits, write acknowledges) |  | `aurora_device_irq` |
 | 310 | `SYS_DEVICE_DMA` | (device h, uint64 bytes, flags) | DMA buffer handle (memory region + device address) |  | `aurora_device_dma` |
+
+### 2.0c: user-space drivers (see the 2.0c section and docs/drivers.md)
+
+| No. | Call | Arguments | Result | Notes | libc |
+|---:|---|---|---|---|---|
+| 311 | `SYS_DEVICE_INFO` | (device h, struct aurora_device_info *) | - |  | `aurora_device_info` |
+| 312 | `SYS_DEVICE_RING` | (device h, flags O_CLOEXEC) | memory-region handle of the request ring | binds the driver | `aurora_device_ring` |
+| 313 | `SYS_DEVICE_PIO` | (device h, struct aurora_pio *) | value read (port I/O inside the device's I/O BAR) |  | `aurora_device_pio` |
+| 314 | `SYS_DEVICE_CTL` | (device h, AURORA_DCTL_* op, arg) | - |  | `aurora_device_ctl` |
+| 315 | `SYS_DRV_SUPERVISE` | (flags 0) | - | the caller and what it spawns from now on are the driver supervisor | `aurora_drv_supervise` |
 
 ### 2.0d: asynchronous I/O rings (numbers 320-329; see the 2.0d section)
 

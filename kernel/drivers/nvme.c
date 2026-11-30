@@ -16,6 +16,7 @@
 #include "core/log.h"
 #include "arch/x86_64/io.h"
 #include "core/devpm.h"
+#include "core/udrv.h"
 #include "lib.h"
 
 #define REG_CAP 0x00
@@ -250,9 +251,8 @@ static dma_addr_t pbuf_dma;
 static uint64_t *pprp;
 static dma_addr_t pprp_dma;
 
-static int panic_submit(struct sqe *c)
+static int poll_submit(struct queue *q, struct sqe *c)
 {
-    struct queue *q = &ioq[0];
     c->cdw0 = (c->cdw0 & 0xFFFF) | (uint32_t)0xFEED << 16;
     q->sq[q->sq_tail] = *c;
     q->sq_tail = (uint16_t)((q->sq_tail + 1) % QDEPTH);
@@ -273,6 +273,48 @@ static int panic_submit(struct sqe *c)
             return status ? -1 : 0;
     }
     return -1;
+}
+
+static int panic_submit(struct sqe *c) { return poll_submit(&ioq[0], c); }
+
+static void queue_reset(struct queue *q);
+
+/* 2.0c: the crash dump while a user-space driver had the controller
+ * (core/udrv.c, from the panic path: interrupts off, other CPUs stopped).
+ * Reset, then the admin queue and I/O queue pair 1 again in the kernel's
+ * own memory, polled (no interrupt on the completion queue). */
+static int nvme_panic_takeover(void)
+{
+    if (!nioq || !pbuf)
+        return -1;
+    w32(REG_CC, 0);
+    for (uint64_t i = 0; i < 2000000000ull && (r32(REG_CSTS) & 1); i++)
+        cpu_pause();
+    queue_reset(&adminq);
+    queue_reset(&ioq[0]);
+    w32(REG_AQA, (QDEPTH - 1) << 16 | (QDEPTH - 1));
+    w64(REG_ASQ, adminq.sq_dma);
+    w64(REG_ACQ, adminq.cq_dma);
+    w32(REG_CC, (6u << 16) | (4u << 20) | 1u);
+    for (uint64_t i = 0; i < 2000000000ull && !(r32(REG_CSTS) & 1); i++)
+        cpu_pause();
+    if (!(r32(REG_CSTS) & 1))
+        return -1;
+    struct queue *q = &ioq[0];
+    struct sqe c;
+    memset(&c, 0, sizeof c);
+    c.cdw0 = 0x05; /* create I/O CQ, physically contiguous, no interrupts */
+    c.prp1 = q->cq_dma;
+    c.cdw10 = (QDEPTH - 1) << 16 | (uint32_t)q->id;
+    c.cdw11 = 1;
+    if (poll_submit(&adminq, &c))
+        return -1;
+    memset(&c, 0, sizeof c);
+    c.cdw0 = 0x01; /* create I/O SQ on it */
+    c.prp1 = q->sq_dma;
+    c.cdw10 = (QDEPTH - 1) << 16 | (uint32_t)q->id;
+    c.cdw11 = (uint32_t)q->id << 16 | 1;
+    return poll_submit(&adminq, &c);
 }
 
 static int nvme_panic_write(struct blkdev *d, uint64_t lba, uint32_t count, const void *in)
@@ -510,6 +552,9 @@ void nvme_init(void)
     blkdev_register(&bd);
     static const struct devpm_ops pm = { "nvme", 20, nvme_suspend, nvme_resume };
     devpm_register(&pm);
+    /* 2.0c: offered to a user-space driver; taking it back is the resume path. */
+    static const struct udrv_kops kops = { nvme_resume, nvme_panic_takeover };
+    udrv_register_blk("nvme0", d, &irq, &kops, &bd);
 }
 
 bool nvme_present(void) { return nioq > 0; }

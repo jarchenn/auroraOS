@@ -71,6 +71,7 @@ struct file {
     struct aio_ring *aio; /* FK_AIO (2.0d) */
     struct hdev *hdev;    /* FK_DEVICE (2.0b) */
     struct hirq *hirq;    /* FK_IRQ (2.0b) */
+    bool bound;           /* 2.0c: derived from a device bound to this process: never leaves it */
     uint64_t ino;
     char path[VFS_PATH_MAX + 1]; /* directory path (FK_DIR) / file path */
 };

@@ -32,6 +32,7 @@
 #include "drivers/hpet.h"
 #include "drivers/hw.h"
 #include "drivers/iommu.h"
+#include "core/udrv.h"
 #include "core/harden.h"
 #include "core/random.h"
 #include "fs/wlog.h"
@@ -240,6 +241,7 @@ static NORETURN void kmain_stage2(void)
     display_init();
     sysnodes_init();
     dma_init_nodes(); /* /dev/iommu, fault logging */
+    udrv_register_test_devices(); /* 2.0c: edu0 in test builds */
     hw_init_storage(); /* 0.8d: AHCI, NVMe (and partitions) */
     crashdump_init(); /* 1.8 */
     kdebug_init();
@@ -264,6 +266,7 @@ static NORETURN void kmain_stage2(void)
     klog("AURORA_MILESTONE vfs");
     net_init();
     hw_init_late(); /* 0.8e/h: USB, audio */
+    udrv_init_nodes(); /* 2.0c: /dev/drivers */
     crypt_boot_unlock(); /* 1.7: asks for the passphrase of an encrypted /home */
     process_start_init();
 

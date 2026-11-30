@@ -24,6 +24,7 @@ struct shm_obj {
     uint64_t npages;
     phys_addr_t *pages;
     bool nofork;         /* 2.0d: ring memory: fork leaves its regions out of the child */
+    bool devmem;         /* 2.0c: pages are device memory (a BAR): never freed, mapped uncached */
     /* 2.0b: device memory and DMA buffers (core/hdev.c) */
     uint32_t hflags;     /* AURORA_HINFO_* */
     uint64_t dma_addr;   /* AURORA_HINFO_DMA: device address of byte 0 */

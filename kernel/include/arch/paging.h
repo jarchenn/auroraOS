@@ -10,6 +10,7 @@
 #define PTE_PS (1ull << 7)    /* large page in PDPT/PD entries */
 #define PTE_PAT4K (1ull << 7) /* PAT bit in 4 KiB PTEs */
 #define PTE_NX (1ull << 63)
+#define PTE_DEV (1ull << 9)   /* 2.0c, software bit: device memory (a BAR), never a RAM page to release */
 #define PTE_ADDR 0x000ffffffffff000ull
 
 /* Flags for page table operations; NX is dropped automatically if the CPU

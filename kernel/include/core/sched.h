@@ -57,6 +57,7 @@ struct task {
     uint64_t saved_mask; /* sigsuspend: mask to restore after the handler */
     uint32_t sys_restart; /* system call number + 1 if it may be restarted (SA_RESTART) */
     bool aio_nowait;     /* 2.0d: running a ring operation: blocking points return AE_AGAIN */
+    bool bkl_parked;     /* 2.0c: kept off the BKL by the gate (holds no ticket; core/spinlock.c) */
     uint8_t fpu[512] __attribute__((aligned(16))); /* FXSAVE image of a user task */
 };
 
@@ -102,6 +103,8 @@ int sched_wake_n(const void *obj, int n);
 /* If t is running on another CPU, interrupts that CPU so t passes through
  * the kernel (signal delivery) soon. */
 void sched_kick(struct task *t);
+/* 2.0c: asks every CPU to pick again (idle ones by IPI). */
+void sched_reschedule_all(void);
 
 /* Called from the timer IRQ. */
 void sched_tick(void);

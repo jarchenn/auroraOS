@@ -3,6 +3,7 @@
  * tree and futexes. Signals live in core/signal.c. Everything runs under
  * the BKL. */
 #include "core/process.h"
+#include "core/udrv.h"
 #include "core/users.h"
 #include "core/file.h"
 #include "core/pty.h"
@@ -694,6 +695,7 @@ static int create_process(const char *path, const struct argblock *a, struct pro
     p->uid = uid;
     p->gid = gid;
     p->umask = parent ? parent->umask : 022;
+    p->drv_gate = parent && parent->drv_gate; /* 2.0c: the supervisor's drivers */
     p->start_ms = time_ms();
     if (parent) {
         p->parent = parent->pid;
@@ -858,6 +860,7 @@ long proc_fork(struct process *p, const struct interrupt_frame *f)
     c->uid = p->uid;
     c->gid = p->gid;
     c->umask = p->umask;
+    c->drv_gate = p->drv_gate;
     memcpy(c->sig, p->sig, sizeof c->sig);
     set_tty(c, p->tty);
     c->start_ms = time_ms();
@@ -1002,6 +1005,7 @@ static bool sigchld_ignored(const struct process *parent)
 static void teardown(struct process *p)
 {
     struct task *t = sched_current();
+    udrv_process_exit(p); /* 2.0c: a driver's device is revoked before its handles go */
     close_all(p);
     users_release(p);
     write_cr3(vmm_kernel_space());

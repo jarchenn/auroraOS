@@ -138,7 +138,7 @@ bool file_nonblock(const struct file *f)
     return t && t->aio_nowait;
 }
 
-bool file_inheritable(const struct file *f) { return f && f->kind != FK_AIO; }
+bool file_inheritable(const struct file *f) { return f && f->kind != FK_AIO && !f->bound; }
 
 struct file *file_shm_create(uint64_t bytes, int *err)
 {

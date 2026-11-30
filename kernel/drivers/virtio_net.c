@@ -6,6 +6,7 @@
 #include "arch/x86_64/io.h"
 #include "core/log.h"
 #include "core/devpm.h"
+#include "core/udrv.h"
 #include "lib.h"
 
 #define VIRTIO_NET_F_MAC (1u << 5)
@@ -88,6 +89,10 @@ bool vnet_init(uint8_t mac[6])
     present = true;
     static const struct devpm_ops pm = { "virtio-net", 61, vnet_suspend, vnet_resume };
     devpm_register(&pm);
+    /* 2.0c: offered to a user-space driver; taking it back is the resume path. */
+    static const struct udrv_kops kops = { .rebind = vnet_resume };
+    static const struct netdev kdev = { "virtio-net", vnet_send, vnet_poll, NULL };
+    udrv_register_net("vnet0", p, NULL, &kops, &kdev, mac);
     return true;
 }
 

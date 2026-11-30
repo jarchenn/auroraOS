@@ -47,6 +47,7 @@
 /* 2.0d */
 #include "core/sysio.h"
 #include "core/hdev.h"
+#include "core/udrv.h"
 #include "core/aio.h"
 
 #ifndef AURORA_VERSION
@@ -571,6 +572,10 @@ static long sys_poll(struct process *p, uint64_t ufds, uint64_t n, int64_t timeo
     for (;;) {
         int ready = 0;
         bool sockets = false;
+        /* 2.0c: registered before the checks, so a wake-up on another CPU
+         * between a check and the block below is not lost (IRQ handles of
+         * user-space drivers are raised from interrupt context). */
+        sched_set_wait(&g_poll_wq);
         for (uint64_t i = 0; i < n; i++) {
             fds[i].revents = 0;
             if (fds[i].fd < 0)
@@ -586,18 +591,21 @@ static long sys_poll(struct process *p, uint64_t ufds, uint64_t n, int64_t timeo
         }
         uint64_t now = time_ms();
         if (ready || timeout_ms == 0 || (timeout_ms > 0 && now >= deadline)) {
+            sched_set_wait(NULL);
             if (n && copy_to_user(p, ufds, fds, n * sizeof fds[0]))
                 return AE_FAULT;
             return ready;
         }
-        if (task_interrupted(sched_current()))
+        if (task_interrupted(sched_current())) {
+            sched_set_wait(NULL);
             return AE_INTR;
+        }
         /* Sockets have no poll wakeup: re-check them every 10 ms. */
         uint64_t wait = timeout_ms < 0 ? 0 : deadline - now;
         if (sockets && (wait == 0 || wait > 10))
             wait = 10;
         uint64_t fl = irq_save();
-        sched_wait_on(&g_poll_wq, wait);
+        sched_block(wait);
         irq_restore(fl);
     }
 }
@@ -2216,6 +2224,11 @@ void syscall_dispatch(struct interrupt_frame *f)
     case SYS_DEVICE_MMIO: r = sys_device_mmio(p, (int)a, b, c); break;
     case SYS_DEVICE_IRQ: r = sys_device_irq(p, (int)a, b, c); break;
     case SYS_DEVICE_DMA: r = sys_device_dma(p, (int)a, b, c); break;
+    case SYS_DEVICE_INFO: r = sys_device_info(p, (int)a, b); break;    /* 2.0c */
+    case SYS_DEVICE_RING: r = sys_device_ring(p, (int)a, b); break;
+    case SYS_DEVICE_PIO: r = sys_device_pio(p, (int)a, b); break;
+    case SYS_DEVICE_CTL: r = sys_device_ctl(p, (int)a, b, c); break;
+    case SYS_DRV_SUPERVISE: r = sys_drv_supervise(p, a); break;
     default: r = AE_NOSYS; break;
     }
     TRACE(AURORA_TRC_SYSCALL, AURORA_TR_SYS_EXIT, nr, r);

@@ -43,6 +43,7 @@
 #include "memory/physical.h"
 #include "memory/virtual.h"
 #include "net/net.h"
+#include "core/udrv.h"
 #include "lib.h"
 
 struct wake_ctx {
@@ -111,6 +112,7 @@ int suspend_enter(void)
         return AE_INVAL;
     }
     uint64_t t0 = time_ms();
+    udrv_suspend(); /* 2.0c: devices go back to their in-kernel drivers first */
     klog("suspend: cycle %u: freezing tasks", stats.cycles + 1);
     TEST_EVENT("SUSPEND_BEGIN cycle=%u", stats.cycles + 1);
     if (!freeze_tasks(10000)) {

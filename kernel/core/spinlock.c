@@ -2,6 +2,7 @@
  * core/spinlock.h). */
 #include "core/spinlock.h"
 #include "core/sched.h"
+#include "core/process.h"
 #include "core/log.h"
 #include "core/panic.h"
 #include "core/time.h"
@@ -231,11 +232,70 @@ static void bkl_take(void)
 
 static void bkl_give(void) { raw_release(&bkl); }
 
+/* ---- 2.0c: the BKL gate (D-2.0c-2) ------------------------------------------
+ * A block request served by a user-space driver must wait for that process
+ * while its caller (PFS, the VFS) is in the middle of something the BKL
+ * protects. The waiter closes the gate and sleeps (the ticket is released
+ * as on any sleep); until it opens the gate again only the waiter itself and
+ * processes marked drv_gate (the supervisor and the drivers it starts) may
+ * take the BKL. Everyone else waits without holding anything: a task taking
+ * the BKL fresh sleeps on the gate, and a task that slept inside the kernel
+ * is not scheduled (bkl_may_run) and, if it raced past that check, gives
+ * the ticket back and yields (bkl_parked). So nothing but the driver path
+ * runs inside the kernel while the waiter's caller is mid-operation, and
+ * the driver can still make system calls, fault and be restarted. */
+static struct task *volatile gate_owner;
+static int gate_wq;
+uint64_t g_bkl_gate_waits; /* tasks that had to wait at the gate (statistics) */
+
+static bool gate_allows(const struct task *t)
+{
+    const struct task *g = __atomic_load_n(&gate_owner, __ATOMIC_ACQUIRE);
+    return !g || g == t || (t->proc && t->proc->drv_gate);
+}
+
+bool bkl_may_run(const struct task *t) { return t->bkl_depth == 0 || gate_allows(t); }
+
+bool bkl_gate_begin(void)
+{
+    if (__atomic_load_n(&gate_owner, __ATOMIC_ACQUIRE))
+        return false; /* already closed (we are the owner or allowed through it) */
+    __atomic_store_n(&gate_owner, sched_current(), __ATOMIC_RELEASE);
+    return true;
+}
+
+void bkl_gate_end(void)
+{
+    __atomic_store_n(&gate_owner, NULL, __ATOMIC_RELEASE);
+    sched_wake_all(&gate_wq);
+    sched_reschedule_all(); /* tasks the filter held back may run again */
+}
+
+bool bkl_gate_closed(void) { return __atomic_load_n(&gate_owner, __ATOMIC_ACQUIRE) != NULL; }
+
+/* The ticket for a task holding nothing (depth 0): sleeps while the gate
+ * keeps it out. */
+static void bkl_take_gated(struct task *t)
+{
+    for (;;) {
+        bkl_take();
+        if (gate_allows(t))
+            return;
+        bkl_give();
+        __atomic_add_fetch(&g_bkl_gate_waits, 1, __ATOMIC_RELAXED);
+        uint64_t f = irq_save();
+        if (!gate_allows(t))
+            sched_wait_on(&gate_wq, 10); /* 10 ms bound: no lost-wakeup worries */
+        irq_restore(f);
+    }
+}
+
 void bkl_lock(void)
 {
     struct task *t = sched_current();
-    if (t->bkl_depth++ == 0)
-        bkl_take();
+    if (t->bkl_depth == 0)
+        bkl_take_gated(t);
+    t->bkl_depth++;
 }
 
 void bkl_unlock(void)
@@ -264,19 +324,33 @@ void bkl_reacquire(int depth)
 {
     if (depth <= 0)
         return;
-    bkl_take();
+    bkl_take_gated(sched_current());
     sched_current()->bkl_depth = depth;
 }
 
 /* Scheduler hooks: the BKL is not held across a context switch. */
 void bkl_sched_out(struct task *prev)
 {
-    if (prev->bkl_depth > 0)
+    if (prev->bkl_depth > 0 && !prev->bkl_parked)
         bkl_give();
 }
 
 void bkl_sched_in(struct task *t)
 {
-    if (t->bkl_depth > 0)
+    /* Parked: the yield below re-enters schedule(), whose tail calls us
+     * again when the task comes back; the loop below takes the ticket. */
+    if (t->bkl_depth <= 0 || t->bkl_parked)
+        return;
+    for (;;) {
         bkl_take();
+        if (gate_allows(t))
+            return;
+        /* Scheduled just before the gate closed: give the ticket back and
+         * stay off the CPU until it opens (not holding it meanwhile). */
+        bkl_give();
+        __atomic_add_fetch(&g_bkl_gate_waits, 1, __ATOMIC_RELAXED);
+        t->bkl_parked = true;
+        schedule(); /* the scheduler's filter keeps us out until the gate opens */
+        t->bkl_parked = false;
+    }
 }

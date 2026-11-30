@@ -96,6 +96,7 @@ static const struct { uint16_t nr; uint8_t arg; uint8_t rights; } sys_table[] = 
     { SYS_ACCEPT2, 0, R },     { SYS_CONNECT2, 0, C },   { SYS_SENDTO2, 0, W },   { SYS_RECVFROM2, 0, R },
     { SYS_SOCKOPT, 0, C },     { SYS_SHUTDOWN, 0, C },   { SYS_HANDLE_DUP, 0, D },{ SYS_HANDLE_SEND, 0, W },
     { SYS_HANDLE_RECV, 0, R }, { SYS_DEVICE_MMIO, 0, C },{ SYS_DEVICE_IRQ, 0, C },{ SYS_DEVICE_DMA, 0, C },
+    { SYS_DEVICE_RING, 0, C }, { SYS_DEVICE_PIO, 0, C }, { SYS_DEVICE_CTL, 0, C }, /* 2.0c; DEVICE_INFO needs none */
 };
 
 uint32_t handle_sys_rights(uint64_t nr, const uint64_t args[6], int *argi)

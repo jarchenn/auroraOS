@@ -234,7 +234,8 @@ static struct task *volatile freezer;
 static bool can_run_here(const struct task *t, const struct cpu *c)
 {
     return t->state == TASK_RUNNABLE && !t->idle && (t->on_cpu < 0 || t == c->current) &&
-           (t->pin_cpu < 0 || t->pin_cpu == (int)c->index) && (!freezer || t == freezer || t->freeze_exempt);
+           (t->pin_cpu < 0 || t->pin_cpu == (int)c->index) && (!freezer || t == freezer || t->freeze_exempt) &&
+           bkl_may_run(t); /* 2.0c: the BKL gate holds kernel-side sleepers back */
 }
 
 /* sched_lock held. Round-robin over the global table: the first runnable
@@ -270,6 +271,22 @@ static void kick_idle_cpu(void)
 }
 
 void sched_resched_ipi(void) { this_cpu()->need_resched = true; }
+
+/* 2.0c: every CPU picks again soon (the BKL gate opened). */
+void sched_reschedule_all(void)
+{
+    struct cpu *self = this_cpu();
+    for (uint32_t i = 0; i < g_ncpus; i++) {
+        struct cpu *c = &g_cpus[i];
+        if (!c->online)
+            continue;
+        c->need_resched = true;
+        if (c != self && c->current && c->current->idle) {
+            c->ipis++;
+            lapic_send_ipi(c->apic_id, IPI_RESCHED_VECTOR);
+        }
+    }
+}
 
 static void switch_to(struct cpu *c, struct task *prev, struct task *next)
 {

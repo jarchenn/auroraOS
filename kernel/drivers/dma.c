@@ -167,6 +167,16 @@ void dma_domain_detach(const struct pci_dev *d)
     spin_unlock_irqrestore(&domains_lock, f);
 }
 
+/* 2.0c: a fresh domain for device d's user-space driver, with the same
+ * passthrough rule as the device's first domain (below). */
+struct dma_domain *dma_domain_create_for(const struct pci_dev *d, const char *name)
+{
+    struct dma_domain *dom = dma_domain_create(name);
+    if (dom && vtd_active() && d->vendor == 0x1AF4)
+        dom->passthrough = true;
+    return dom;
+}
+
 struct dma_domain *dma_domain_of(const struct pci_dev *d)
 {
     struct dma_domain *dom = dma_domain_by_sid(sid_of(d));

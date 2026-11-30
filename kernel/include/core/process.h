@@ -60,6 +60,7 @@ struct process {
     struct pty *tty;      /* controlling terminal */
     struct proc_watch watch;
     bool exiting;         /* exit in progress: every thread leaves */
+    bool drv_gate;        /* 2.0c: driver supervisor or driver: passes the BKL gate (inherited) */
     int exit_status;      /* wait status once exiting */
     int status;           /* wait status of a zombie */
     char reason[96];      /* human-readable cause of death ("" for exit()) */
