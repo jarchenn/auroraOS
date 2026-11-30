@@ -34,7 +34,7 @@
  * they know. Messages from before 1.0 have version 0 and are dropped.
  * docs/abi/display-protocol.md is the reference. */
 #define PROTO_MAJOR 1
-#define PROTO_MINOR 1 /* 1.1: C_SET_OSK, the m_settings_osk appendix */
+#define PROTO_MINOR 2 /* 1.1: C_SET_OSK, the m_settings_osk appendix; 2.4 (minor 2): C_NOTIFY, a11y events */
 #define PROTO_VERSION ((PROTO_MAJOR << 8) | PROTO_MINOR)
 #define PROTO_VERSION_MAJOR(v) ((unsigned)(v) >> 8)
 #define PROTO_MAX_MSG 65536
@@ -67,6 +67,8 @@ enum msg_type {
     C_LOGIN,         /* 1.3: struct m_login (the login screen; refused while a session runs) */
     /* OSK: a fixed value, clear of the ones later releases append above */
     C_SET_OSK = 60,  /* struct m_op: 0 auto, 1 on, 2 off (remembered); 3 show, 4 hide (until boot) */
+    /* 2.4: fixed values too (other branches append above) */
+    C_NOTIFY = 40,   /* struct m_notify: post to the notification centre */
 
     /* server -> app */
     S_WELCOME = 64,  /* struct m_welcome */
@@ -291,6 +293,15 @@ struct m_login_result {
     int32_t err;           /* errno: EACCES wrong password, EAGAIN rate limited */
     char message[96];
 };
+/* 2.4: a notification (C_NOTIFY). Text is UTF-8, NUL-terminated. */
+struct m_notify {
+    char app[32];          /* who posts it (shown above the title) */
+    char title[64];
+    char body[160];
+    uint32_t flags;        /* 0 */
+    uint32_t spare[3];
+};
+
 /* Helpers (common/proto.c). send: -1 on error (peer gone). */
 int proto_send(int fd, uint16_t type, uint32_t win, const void *payload, size_t len, const int *fds, unsigned nfds);
 /* Receives one message into buf (>= PROTO_MAX_MSG); returns its length

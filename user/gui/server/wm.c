@@ -12,6 +12,7 @@ static struct window *zorder[MAX_WINDOWS]; /* [0] = bottom */
 static int nwin;
 static uint32_t next_id = 1;
 static uint32_t hover_controls;
+static int cur_desk; /* 2.4 */
 
 int wm_count(void) { return nwin; }
 struct window *wm_at_z(int i) { return (i >= 0 && i < nwin) ? zorder[i] : NULL; }
@@ -40,10 +41,22 @@ struct window *wm_find_app(int app)
     return NULL;
 }
 
+const char *wm_app_name(const struct window *w)
+{
+    return w->app == APP_OTHER && w->c && w->c->name[0] ? w->c->name : app_names[w->app];
+}
+
+bool wm_visible(const struct window *w)
+{
+    return w->mapped && w->state != WIN_MINIMIZED && w->desk == cur_desk;
+}
+
+int wm_desk(void) { return cur_desk; }
+
 struct window *wm_focused(void)
 {
     for (int i = nwin - 1; i >= 0; i--)
-        if (zorder[i]->state != WIN_MINIMIZED && zorder[i]->mapped)
+        if (wm_visible(zorder[i]))
             return zorder[i];
     return NULL;
 }
@@ -77,14 +90,16 @@ static const char *state_name(enum win_state s)
 
 void wm_report(struct window *w)
 {
-    TEST_EVENT("WIN id=%u app=%s x=%d y=%d w=%d h=%d state=%s", w->id, app_names[w->app], w->frame.x, w->frame.y,
-               w->frame.w, w->frame.h, state_name(w->state));
+    TEST_EVENT("WIN id=%u app=%s x=%d y=%d w=%d h=%d state=%s name=%s desk=%d snap=%d", w->id, app_names[w->app],
+               w->frame.x, w->frame.y, w->frame.w, w->frame.h, state_name(w->state), wm_app_name(w), w->desk + 1,
+               w->snap);
 }
 
 static void report_focus(void)
 {
     struct window *f = wm_focused();
-    TEST_EVENT("FOCUS id=%u app=%s", f ? f->id : 0, f ? app_names[f->app] : "none");
+    TEST_EVENT("FOCUS id=%u app=%s name=%s desk=%d", f ? f->id : 0, f ? app_names[f->app] : "none",
+               f ? wm_app_name(f) : "none", cur_desk + 1);
 }
 
 static void damage_chrome(void)
@@ -147,6 +162,7 @@ struct window *wm_create(struct client *c, uint32_t cid, const struct m_create *
     w->max_w = MAX(m->max_w, 0);
     w->max_h = MAX(m->max_h, 0);
     w->shown = -1;
+    w->desk = cur_desk; /* 2.4: new windows open on the current desktop */
     memcpy(w->title, m->title, sizeof w->title);
     w->title[sizeof w->title - 1] = 0;
     int32_t minw, minh, maxw, maxh;
@@ -253,6 +269,8 @@ void wm_focus(struct window *w)
 {
     if (z_index(w) < 0)
         return;
+    if (w->desk != cur_desk)
+        wm_switch_desk(w->desk); /* 2.4: focusing a window shows its desktop */
     if (w->state == WIN_MINIMIZED) {
         wm_restore(w);
         return;
@@ -329,6 +347,7 @@ bool wm_resize(struct window *w, int32_t width, int32_t height)
         return true;
     set_frame(w, rect_make(w->frame.x, w->frame.y, width, height));
     w->restore_frame = w->frame;
+    w->snap = SNAP_NONE;
     wm_report(w);
     return true;
 }
@@ -347,7 +366,9 @@ void wm_toggle_maximize(struct window *w)
         limits(w, &minw, &minh, &maxw, &maxh);
         maxw = MAX(maxw, MIN(w->max_w > 0 ? w->max_w : wa.w, wa.w));
         struct rect target = rect_make(wa.x + 6, wa.y + 4, MIN(wa.w - 12, maxw), MIN(wa.h - 4, maxh + TITLE_H));
-        w->restore_frame = w->frame;
+        if (!w->snap)
+            w->restore_frame = w->frame;
+        w->snap = SNAP_NONE;
         w->state = WIN_MAXIMIZED;
         set_frame(w, target);
     }
@@ -360,6 +381,14 @@ void wm_move(struct window *w, int32_t x, int32_t y)
     if (x == w->frame.x && y == w->frame.y)
         return;
     struct rect before = wm_damage_rect(w);
+    if (w->snap) { /* 2.4: dragging a snapped or tiled window gives back its size */
+        w->snap = SNAP_NONE;
+        if (w->restore_frame.w != w->frame.w || w->restore_frame.h != w->frame.h) {
+            w->frame.w = w->restore_frame.w;
+            w->frame.h = w->restore_frame.h;
+            configure(w);
+        }
+    }
     w->frame.x = x;
     w->frame.y = y;
     if (w->state == WIN_MAXIMIZED)
@@ -372,7 +401,7 @@ void wm_move(struct window *w, int32_t x, int32_t y)
 void wm_cycle(void)
 {
     for (int i = 0; i < nwin; i++) {
-        if (zorder[i]->state != WIN_MINIMIZED && zorder[i]->mapped && zorder[i] != wm_focused()) {
+        if (wm_visible(zorder[i]) && zorder[i] != wm_focused()) {
             wm_focus(zorder[i]);
             return;
         }
@@ -383,7 +412,7 @@ struct window *wm_top_at(int32_t x, int32_t y)
 {
     for (int i = nwin - 1; i >= 0; i--) {
         struct window *w = zorder[i];
-        if (w->state != WIN_MINIMIZED && w->mapped && rect_contains(w->frame, x, y))
+        if (wm_visible(w) && rect_contains(w->frame, x, y))
             return w;
     }
     return NULL;
@@ -471,14 +500,14 @@ void wm_commit(struct window *w, const struct m_commit *m)
         w->mapped = true;
         struct window *old = NULL;
         for (int i = nwin - 1; i >= 0; i--)
-            if (zorder[i] != w && zorder[i]->state != WIN_MINIMIZED && zorder[i]->mapped) {
+            if (zorder[i] != w && wm_visible(zorder[i])) {
                 old = zorder[i];
                 break;
             }
         raise_to_top(w);
         if (old)
             desktop_damage(wm_damage_rect(old));
-        TEST_EVENT("WIN_OPEN id=%u app=%s", w->id, app_names[w->app]);
+        TEST_EVENT("WIN_OPEN id=%u app=%s name=%s", w->id, app_names[w->app], wm_app_name(w));
         wm_report(w);
         report_focus();
         send_focus_change(old, w);
@@ -608,4 +637,105 @@ void wm_paint(struct surface *s, struct window *w, bool focused)
                 draw_pixel_blend(s, gx - i, gy - (3 + 3 * k) + i, t->text_dim, 150);
     }
     draw_round_frame(s, f, WIN_RADIUS, t->win_border, t->border_alpha);
+}
+
+/* ---- 2.4: virtual desktops, snapping, tiling ----------------------------------- */
+
+void wm_switch_desk(int d)
+{
+    if (d < 0 || d >= DESKS || d == cur_desk)
+        return;
+    struct window *old = wm_focused();
+    cur_desk = d;
+    struct window *now = wm_focused();
+    send_focus_change(old, now);
+    desktop_damage(rect_make(0, 0, desktop_width(), desktop_height()));
+    TEST_EVENT("DESK cur=%d", d + 1);
+    report_focus();
+}
+
+void wm_move_to_desk(struct window *w, int d)
+{
+    if (!w || d < 0 || d >= DESKS || w->desk == d)
+        return;
+    struct window *old = wm_focused();
+    w->desk = d;
+    struct window *now = wm_focused();
+    if (old != now)
+        send_focus_change(old, now);
+    desktop_damage(wm_damage_rect(w));
+    damage_chrome();
+    wm_report(w);
+    report_focus();
+}
+
+struct rect wm_snap_target(int how)
+{
+    struct rect wa = wm_work_area();
+    int32_t half = (wa.w - 12) / 2;
+    int32_t x = how == SNAP_LEFT ? wa.x + 4 : wa.x + 8 + half;
+    return rect_make(x, wa.y + 4, half, wa.h - 4);
+}
+
+/* Gives w the cell r (its limits applied; fixed-size windows only move). */
+static void place(struct window *w, struct rect r, int how)
+{
+    int32_t minw, minh, maxw, maxh;
+    limits(w, &minw, &minh, &maxw, &maxh);
+    if (w->state == WIN_MAXIMIZED)
+        w->state = WIN_NORMAL;
+    else if (!w->snap)
+        w->restore_frame = w->frame;
+    struct rect f = r;
+    if (w->flags & WINF_RESIZABLE) {
+        f.w = CLAMP(r.w, minw, maxw);
+        f.h = CLAMP(r.h, minh + TITLE_H, maxh + TITLE_H);
+    } else {
+        f.w = w->frame.w;
+        f.h = w->frame.h;
+    }
+    w->snap = how;
+    set_frame(w, f);
+    wm_report(w);
+}
+
+void wm_snap(struct window *w, int how)
+{
+    if (!w || w->state == WIN_MINIMIZED || (how != SNAP_LEFT && how != SNAP_RIGHT))
+        return;
+    place(w, wm_snap_target(how), how);
+    TEST_EVENT("SNAP id=%u how=%s", w->id, how == SNAP_LEFT ? "left" : "right");
+}
+
+/* Back to the size and place from before snapping or tiling. */
+void wm_unsnap(struct window *w)
+{
+    if (!w || !w->snap)
+        return;
+    w->snap = SNAP_NONE;
+    set_frame(w, w->restore_frame);
+    wm_report(w);
+}
+
+int wm_tile(void)
+{
+    struct window *list[MAX_WINDOWS];
+    int n = 0;
+    for (int i = 0; i < nwin; i++)
+        if (wm_visible(zorder[i]) && !(zorder[i]->flags & WINF_DIALOG))
+            list[n++] = zorder[i];
+    if (!n)
+        return 0;
+    int cols = 1;
+    while (cols * cols < n)
+        cols++;
+    int rows = (n + cols - 1) / cols;
+    struct rect wa = wm_work_area();
+    int32_t gap = 6, cw = (wa.w - gap * (cols + 1)) / cols, ch = (wa.h - gap * rows) / rows;
+    for (int k = 0; k < n; k++) {
+        int c = k % cols, r = k / cols;
+        place(list[k], rect_make(wa.x + gap + c * (cw + gap), wa.y + gap / 2 + r * (ch + gap), cw, ch), SNAP_TILE);
+    }
+    TEST_EVENT("TILE n=%d cols=%d rows=%d", n, cols, rows);
+    return n;
 }

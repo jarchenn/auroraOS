@@ -37,7 +37,13 @@ struct window {
     bool mapped;         /* first commit arrived */
     struct rect caret;   /* 1.6: text caret (content coordinates), from C_TEXT_CURSOR */
     bool has_caret;
+    int desk;            /* 2.4: virtual desktop (0..DESKS-1) */
+    int snap;            /* 2.4: SNAP_* while snapped or tiled */
 };
+
+/* 2.4: virtual desktops and snapping */
+#define DESKS 4
+enum { SNAP_NONE = 0, SNAP_LEFT, SNAP_RIGHT, SNAP_TILE };
 
 struct client {
     int fd;
@@ -78,6 +84,16 @@ struct rect wm_work_area(void);
 void wm_screen_changed(void);
 void wm_fit(struct window *w); /* OSK: move one window back into the work area */
 void wm_report(struct window *w);
+/* 2.4 */
+const char *wm_app_name(const struct window *w); /* the client's name for APP_OTHER windows */
+bool wm_visible(const struct window *w);         /* mapped, not minimized, on the current desktop */
+int wm_desk(void);
+void wm_switch_desk(int d);
+void wm_move_to_desk(struct window *w, int d);
+void wm_snap(struct window *w, int how);         /* SNAP_LEFT / SNAP_RIGHT halves of the work area */
+void wm_unsnap(struct window *w);
+int wm_tile(void);                               /* tiles the current desktop's windows; returns how many */
+struct rect wm_snap_target(int how);
 
 /* main.c */
 void desktop_damage(struct rect r);

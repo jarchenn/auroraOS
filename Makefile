@@ -11,7 +11,7 @@ B := $(PYTHON) tools/build.py
 MEM ?= 256M
 SMP ?= 1
 
-.PHONY: all help deps run run-bios debug test conformance soak-long smoke integration storage network smp stress posix desktop hardware observability media fuzz-media soak check clean dist release release-test repro perf hardening fuzz fuzz-run crashcheck tls syscall-fuzz power fuzz-power network2 netfuzz storage2 users iommu aio bt osk btaudio btaudio-long update
+.PHONY: all help deps run run-bios debug test conformance soak-long smoke integration storage network smp stress posix desktop hardware observability media fuzz-media soak check clean dist release release-test repro perf hardening fuzz fuzz-run crashcheck tls syscall-fuzz power fuzz-power network2 netfuzz storage2 users iommu aio bt osk btaudio btaudio-long update desktop24
 
 all:
 	$(B) build --variant release
@@ -194,6 +194,11 @@ users:
 
 # On-screen keyboard: setup with a mouse only, no keyboard device in the guest
 # (tools/osk_test.py; the release build is checked for key-logging strings)
+# 2.4: desktop and apps (virtual desktops, snapping, notifications, search, Files, the new apps, ...)
+desktop24:
+	$(B) build --variant test
+	$(PYTHON) tools/desktop24_test.py
+
 osk:
 	$(B) build --variant test release
 	$(PYTHON) tools/osk_test.py

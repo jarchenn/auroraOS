@@ -18,6 +18,7 @@
 
 static int conn = -1;
 static int my_app = APP_OTHER; /* kept for diagnostics */
+static char my_name[32];       /* 2.4: shown on this app's notifications */
 int ui_app(void) { return my_app; }
 static struct window *windows;
 static uint32_t next_win = 1, next_buf = 1;
@@ -79,6 +80,7 @@ bool ui_init(int app, const char *name)
     signal(SIGPIPE, SIG_IGN);
     text_init();
     my_app = app;
+    str_copy(my_name, name, sizeof my_name);
     for (int attempt = 0; attempt < 50; attempt++) {
         conn = aurora_local_connect(DISPLAY_SOCKET, O_CLOEXEC);
         if (conn >= 0 || errno != EAGAIN)
@@ -383,6 +385,16 @@ void ui_set_ime(const char *engine)
 }
 
 /* OSK: 0 auto, 1 on, 2 off (remembered by the server); 3 show, 4 hide. */
+void ui_notify(const char *title, const char *body)
+{
+    struct m_notify m;
+    memset(&m, 0, sizeof m);
+    str_copy(m.app, my_name, sizeof m.app);
+    str_copy(m.title, title, sizeof m.title);
+    str_copy(m.body, body ? body : "", sizeof m.body);
+    send_msg(C_NOTIFY, 0, &m, sizeof m);
+}
+
 void ui_set_osk(int op)
 {
     struct m_op m = { (uint32_t)op };

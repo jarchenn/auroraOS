@@ -117,6 +117,8 @@ void ui_set_ime(const char *engine);         /* "direct", "kana" */
 /* OSK: the on-screen keyboard: 0 automatic, 1 always, 2 off (remembered);
  * 3 show now, 4 hide now (until the next boot). */
 void ui_set_osk(int op);
+/* 2.4: posts to the notification centre (a banner, then the list). */
+void ui_notify(const char *title, const char *body);
 /* Where the text caret is (content coordinates): the input method puts
  * its composition window there. Cheap to call on every draw. */
 void ui_text_cursor(struct window *w, struct rect caret);

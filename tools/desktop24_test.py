@@ -1,0 +1,419 @@
+#!/usr/bin/env python3
+"""2.4 acceptance tests (desktop and apps), on the `test` build in QEMU.
+
+One desktop guest (-vga std, 512 MiB) runs the scenarios in order:
+  wm-desktops       four virtual desktops: Ctrl+Alt+1..4 switch, Ctrl+Alt+Shift+N moves the focused
+                    window; windows of other desktops are not drawn (screen pixels) and get no focus
+  wm-snap-tile      Ctrl+Alt+Left/Right snap to the work area's halves, Ctrl+Alt+Down gives the size
+                    back, a title drag to the screen edge snaps, Ctrl+Alt+T tiles three windows
+                    without overlap
+  notifications     `notify` posts; the banner, then the centre (Ctrl+Alt+N) match a golden image;
+                    Down/Delete/Escape from the keyboard
+
+Usage: desktop24_test.py [--only NAME ...] [--update-goldens] [--smp N]
+Results: build/test-results/desktop24.json, screenshots in build/test-results/desktop24/.
+"""
+import argparse
+import json
+import re
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.stdout.reconfigure(errors="replace")
+import aurora_env as env  # noqa: E402
+import imgdiff  # noqa: E402
+from qemu_harness import Guest, GuestError  # noqa: E402
+from interaction_test import Desktop, TITLE_H  # noqa: E402
+
+OUT = env.RESULTS
+SHOTS = OUT / "desktop24"
+IMG = env.BUILD / "test" / "aurora.img"
+GOLDEN = env.ROOT / "tests" / "golden"
+TOL, MAX_DIFF, MIN_SLACK = 8, 0.001, 64  # as tools/desktop_test.py
+UPDATE = False
+MENUBAR_H = 26
+
+
+def check(cond, msg):
+    if not cond:
+        raise GuestError(msg)
+
+
+def shot(d, name):
+    path = SHOTS / f"{name}.ppm"
+    d.g.screendump_ppm(path)
+    img = imgdiff.read_ppm(path)
+    imgdiff.write_png(SHOTS / f"{name}.png", img)
+    path.unlink()
+    return img
+
+
+def park(d):
+    d.move_to(2, d.screen[1] - 2)
+
+
+def golden(d, name, region, settle=0.8):
+    park(d)
+    time.sleep(settle)
+    return golden_img(shot(d, name).crop(*region), name)
+
+
+def golden_img(img, name):
+    gpath = GOLDEN / f"{name}.png"
+    imgdiff.write_png(SHOTS / f"{name}-region.png", img)
+    if UPDATE:
+        imgdiff.write_png(gpath, img)
+        return f"{name}: golden written ({img.w}x{img.h}); inspect it before committing"
+    check(gpath.exists(), f"golden image {gpath.name} missing (run with --update-goldens and inspect it)")
+    want = imgdiff.read_png(gpath)
+    check((want.w, want.h) == (img.w, img.h), f"{name}: size {img.w}x{img.h}, golden {want.w}x{want.h}")
+    bad, total, worst = imgdiff.diff(img, want, TOL, ())
+    check(bad <= max(MIN_SLACK, total * MAX_DIFF),
+          f"{name}: {bad} of {total} pixels differ from the golden image (largest delta {worst})")
+    return f"{name} {bad}/{total} px differ"
+
+
+def win_golden(d, name, wname):
+    """The whole window (frame and title bar) of the newest window named wname."""
+    w = window(d, wname)
+    return golden(d, name, (w["x"], w["y"], w["w"], w["h"]))
+
+
+def windows(d):
+    """Open windows by id from the 2.4 WIN markers (with name/desk/snap)."""
+    wins = {}
+    s = d.g.serial()
+    for m in re.finditer(r"@@WIN id=(\d+) app=(\w+) x=(-?\d+) y=(-?\d+) w=(\d+) h=(\d+) state=(\w+) name=(\S+) "
+                         r"desk=(\d+) snap=(\d+)", s):
+        wins[int(m.group(1))] = dict(id=int(m.group(1)), app=m.group(2), x=int(m.group(3)), y=int(m.group(4)),
+                                     w=int(m.group(5)), h=int(m.group(6)), state=m.group(7), name=m.group(8),
+                                     desk=int(m.group(9)), snap=int(m.group(10)))
+    for m in re.finditer(r"@@WIN_CLOSE id=(\d+)", s):
+        wins.pop(int(m.group(1)), None)
+    return wins
+
+
+def window(d, name):
+    ws = [w for w in windows(d).values() if w["name"] == name]
+    check(ws, f"no open window named {name}")
+    return ws[-1]
+
+
+def focused(d):
+    f = re.findall(r"@@FOCUS id=(\d+) app=\w+ name=(\S+) desk=(\d+)", d.g.serial())
+    return (f[-1][1], int(f[-1][2])) if f else (None, 0)
+
+
+def wait_focus(d, name, since, timeout=20):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if focused(d)[0] == name:
+            time.sleep(0.2)
+            return
+        if not d.g.alive() or "AURORA_PANIC" in d.g.serial():
+            raise GuestError("guest died")
+        time.sleep(0.05)
+    raise GuestError(f"focus is {focused(d)}, expected {name}")
+
+
+def keys(d, *ks, n=1, pause=0.12):
+    for _ in range(n):
+        d.g.key(*ks)
+        time.sleep(pause)
+
+
+def ctrl(d, k, name=None):
+    since = d.g.mark()
+    d.g.key("ctrl", k)
+    if name:
+        wait_focus(d, name, since)
+    return since
+
+
+def term(d, line, expect=None, timeout=30):
+    ctrl(d, "1", "Terminal")
+    return d.terminal(line, expect, timeout)
+
+
+def close_focused(d):
+    since = d.g.mark()
+    d.g.key("ctrl", "w")
+    m = d.g.wait_for(r"@@(NOTES_DIALOG unsaved|WIN_CLOSE id=\d+)", timeout=15, since=since)
+    if "unsaved" in m.group(0):
+        d.g.key("d")
+        d.g.wait_for(r"@@WIN_CLOSE id=\d+", timeout=10, since=since)
+
+
+def close_all(d):
+    for _ in range(30):
+        ws = windows(d)
+        if not ws:
+            break
+        if not [w for w in ws.values() if w["desk"] == focused(d)[1]]:
+            other = sorted(ws.values(), key=lambda w: w["id"])[0]["desk"]  # the rest is on another desktop
+            since = d.g.mark()
+            d.g.key("ctrl", "alt", str(other))
+            d.g.wait_for(rf"@@DESK cur={other}", timeout=10, since=since)
+            time.sleep(0.3)
+        close_focused(d)
+        time.sleep(0.2)
+    check(not windows(d), "could not close every window")
+    if focused(d)[1] != 1:
+        since = d.g.mark()
+        d.g.key("ctrl", "alt", "1")
+        d.g.wait_for(r"@@DESK cur=1", timeout=10, since=since)
+
+
+def launch_menu(d, label, name):
+    """Opens an app from the Apps menu with the keyboard only (F10, Left, arrows, Enter)."""
+    since = d.g.mark()
+    d.g.key("f10")
+    d.g.wait_for(r"@@MENU open=aurora", timeout=10, since=since)
+    d.g.key("left")
+    d.g.wait_for(r"@@MENU open=apps", timeout=10, since=since)
+    for _ in range(20):
+        s2 = d.g.mark()
+        d.g.key("down")
+        m = d.g.wait_for(r"@@MENU_HOVER item=(.*)", timeout=10, since=s2)
+        if m.group(1).strip() == label:
+            break
+    else:
+        raise GuestError(f"no {label} in the Apps menu")
+    d.g.key("ret")
+    wait_focus(d, name, since, timeout=60)
+
+
+# ---------------------------------------------------------------------------
+# window management
+
+def pixel_is_title(img, x, y):
+    return img.pixel(x, y) == (0xEC, 0xEC, 0xF0)  # light theme title_active
+
+
+def s_wm_desktops(d):
+    ctrl(d, "1", "Terminal")
+    t = window(d, "Terminal")
+    check(t["desk"] == 1, f"Terminal on desktop {t['desk']}")
+    since = d.g.mark()
+    d.g.key("ctrl", "alt", "2")
+    d.g.wait_for(r"@@DESK cur=2", timeout=10, since=since)
+    d.g.wait_for(r"@@FOCUS id=0 app=none name=none desk=2", timeout=10, since=since)
+    park(d)
+    time.sleep(0.6)
+    img = shot(d, "desk2-empty")
+    tx, ty = t["x"] + t["w"] // 2 + 120, t["y"] + 6
+    check(not pixel_is_title(img, tx, ty), "desktop 2 still shows the Terminal's title bar")
+    ctrl(d, "3", "Notes")
+    check(window(d, "Notes")["desk"] == 2, "Notes did not open on desktop 2")
+    # Alt+Tab stays on this desktop
+    since = d.g.mark()
+    d.g.key("alt", "tab")
+    time.sleep(0.5)
+    check(focused(d) == ("Notes", 2), f"Alt+Tab left desktop 2: {focused(d)}")
+    since = d.g.mark()
+    d.g.key("ctrl", "alt", "1")
+    d.g.wait_for(r"@@DESK cur=1", timeout=10, since=since)
+    wait_focus(d, "Terminal", since)
+    img = shot(d, "desk1")
+    check(pixel_is_title(img, tx, ty), "desktop 1 does not show the Terminal")
+    # move the Terminal to desktop 3: desktop 1 is empty, desktop 3 has it
+    since = d.g.mark()
+    d.g.key("ctrl", "alt", "shift", "3")
+    d.g.wait_for(r"@@WIN id=\d+ app=Terminal .* desk=3", timeout=10, since=since)
+    d.g.wait_for(r"@@FOCUS id=0 app=none name=none desk=1", timeout=10, since=since)
+    since = d.g.mark()
+    d.g.key("ctrl", "alt", "3")
+    d.g.wait_for(r"@@DESK cur=3", timeout=10, since=since)
+    wait_focus(d, "Terminal", since)
+    # the dock (or Ctrl+3) brings Notes back: its desktop is shown
+    since = d.g.mark()
+    d.g.key("ctrl", "3")
+    d.g.wait_for(r"@@DESK cur=2", timeout=10, since=since)
+    wait_focus(d, "Notes", since)
+    # clicking the menu-bar square for desktop 3
+    m = re.findall(r"@@MENUBAR_24 bell_x=(\d+) desk_x=(\d+) desk_step=(\d+) apps_x=(\d+) y=(\d+)", d.g.serial())[-1]
+    dx, step, my = int(m[1]), int(m[2]), int(m[4])
+    since = d.g.mark()
+    d.click(dx + 2 * step, my)
+    d.g.wait_for(r"@@DESK cur=3", timeout=10, since=since)
+    since = d.g.mark()
+    d.g.key("ctrl", "alt", "1")
+    d.g.wait_for(r"@@DESK cur=1", timeout=10, since=since)
+    close_all(d)
+    return ("Ctrl+Alt+2 showed an empty desktop (no Terminal title bar on screen); Notes opened on 2; Alt+Tab "
+            "stayed on 2; Ctrl+Alt+Shift+3 moved the Terminal; Ctrl+3 switched to Notes' desktop; the menu-bar "
+            "square switched to 3")
+
+
+def work_area(d):
+    m = re.findall(r"@@DOCK_ITEM app=\w+ x=\d+ y=(\d+)", d.g.serial())
+    dock_y = int(m[-1]) - 10  # DOCK_PAD
+    return (0, MENUBAR_H, d.screen[0], dock_y - 6 - MENUBAR_H)
+
+
+def s_wm_snap_tile(d):
+    ctrl(d, "3", "Notes")
+    before = window(d, "Notes")
+    wx, wy, ww, wh = work_area(d)
+    half = (ww - 12) // 2
+    since = d.g.mark()
+    d.g.key("ctrl", "alt", "left")
+    d.g.wait_for(r"@@SNAP id=\d+ how=left", timeout=10, since=since)
+    d.g.wait_for(r"@@WIN_ACK id=\d+ app=Notes serial=\d+ w=\d+ h=\d+ match=1", timeout=15, since=since)
+    n = window(d, "Notes")
+    check((n["x"], n["y"], n["w"], n["h"], n["snap"]) == (wx + 4, wy + 4, half, wh - 4, 1),
+          f"left half: {n}, want {(wx + 4, wy + 4, half, wh - 4)}")
+    since = d.g.mark()
+    d.g.key("ctrl", "alt", "right")
+    d.g.wait_for(r"@@SNAP id=\d+ how=right", timeout=10, since=since)
+    n = window(d, "Notes")
+    check((n["x"], n["w"], n["snap"]) == (wx + 8 + half, half, 2), f"right half: {n}")
+    since = d.g.mark()
+    d.g.key("ctrl", "alt", "down")
+    d.g.wait_for(r"@@WIN id=\d+ app=Notes .* snap=0", timeout=10, since=since)
+    n = window(d, "Notes")
+    check((n["x"], n["y"], n["w"], n["h"]) == (before["x"], before["y"], before["w"], before["h"]),
+          f"restore gave {n}, want {before}")
+    # mouse: drag the title bar to the left screen edge
+    sx, sy = n["x"] + n["w"] // 2, n["y"] + TITLE_H // 2
+    since = d.g.mark()
+    d.drag(sx, sy, 0, sy)
+    d.g.wait_for(r"@@SNAP_PREVIEW how=1", timeout=10, since=since)
+    d.g.wait_for(r"@@SNAP id=\d+ how=left", timeout=10, since=since)
+    n = window(d, "Notes")
+    check((n["x"], n["w"], n["snap"]) == (wx + 4, half, 1), f"drag snap: {n}")
+    # tile three windows
+    ctrl(d, "1", "Terminal")
+    ctrl(d, "2", "Files")
+    since = d.g.mark()
+    d.g.key("ctrl", "alt", "t")
+    m = d.g.wait_for(r"@@TILE n=(\d+) cols=(\d+) rows=(\d+)", timeout=10, since=since)
+    check(m.group(1) == "3", f"tiled {m.group(1)} windows")
+    time.sleep(1.5)
+    ws = [w for w in windows(d).values() if w["desk"] == 1]
+    rects = [(w["x"], w["y"], w["w"], w["h"]) for w in ws]
+    for i, a in enumerate(rects):
+        check(a[0] >= wx and a[1] >= wy and a[0] + a[2] <= wx + ww and a[1] + a[3] <= wy + wh,
+              f"tiled window {a} outside the work area {(wx, wy, ww, wh)}")
+        for b in rects[i + 1:]:
+            overlap = a[0] < b[0] + b[2] and b[0] < a[0] + a[2] and a[1] < b[1] + b[3] and b[1] < a[1] + a[3]
+            check(not overlap, f"tiled windows overlap: {a} {b}")
+    shot(d, "tiled")
+    close_all(d)
+    return (f"left half {half}x{wh - 4} at ({wx + 4},{wy + 4}), right half, restore to {before['w']}x{before['h']}; "
+            f"title drag to x=0 previewed and snapped; Ctrl+Alt+T tiled 3 windows {m.group(2)}x{m.group(3)} "
+            f"without overlap: {rects}")
+
+
+def notify_geom(d):
+    # user/gui/server/notify.c banner_rect, without the rounded corners (what is behind shows there)
+    return (d.screen[0] - 330 - 8 + 12, MENUBAR_H + 8 + 4, 330 - 24, 66 - 8)
+
+
+def s_notifications(d):
+    ctrl(d, "1", "Terminal")
+    park(d)
+    term(d, 'notify "Backup finished" "12 files copied to the stick"')
+    d.g.wait_for(r'@@NOTIFY n=1 app=notify title="Backup finished" body="12 files copied to the stick"', timeout=20)
+    time.sleep(0.4)
+    img = shot(d, "notify-banner-full").crop(*notify_geom(d))
+    r = [golden_img(img, "notify-banner")]
+    term(d, 'notify "Second" "another one"')
+    d.g.wait_for(r'@@NOTIFY n=2 ', timeout=20)
+    since = d.g.mark()
+    d.g.key("ctrl", "alt", "n")
+    d.g.wait_for(r"@@NOTIFY_CENTER open=1 n=2", timeout=10, since=since)
+    wx, wy, ww, wh = work_area(d)
+    panel = (d.screen[0] - 330 - 8, wy + 6, 330, wh - 12)
+    r.append(golden(d, "notify-center", panel))
+    since = d.g.mark()
+    d.g.key("down")
+    d.g.wait_for(r'@@NOTIFY_SELECT index=1 title="Backup finished"', timeout=10, since=since)
+    d.g.key("delete")
+    d.g.wait_for(r"@@NOTIFY_DISMISS n=1", timeout=10, since=since)
+    d.g.key("esc")
+    d.g.wait_for(r"@@NOTIFY_CENTER open=0 n=1", timeout=10, since=since)
+    # the bell opens it too
+    m = re.findall(r"@@MENUBAR_24 bell_x=(\d+) desk_x=\d+ desk_step=\d+ apps_x=\d+ y=(\d+)", d.g.serial())[-1]
+    since = d.g.mark()
+    d.click(int(m[0]), int(m[1]))
+    d.g.wait_for(r"@@NOTIFY_CENTER open=1 n=1", timeout=10, since=since)
+    d.g.key("shift", "delete")
+    d.g.wait_for(r"@@NOTIFY_DISMISS n=0", timeout=10, since=since)
+    d.g.key("esc")
+    d.g.wait_for(r"@@NOTIFY_CENTER open=0 n=0", timeout=10, since=since)
+    close_all(d)
+    return "; ".join(r) + "; Down, Delete, Shift+Delete and Escape worked; the menu-bar bell opened the centre"
+
+
+DESKTOP = [
+    ("wm-desktops", s_wm_desktops),
+    ("wm-snap-tile", s_wm_snap_tile),
+    ("notifications", s_notifications),
+]
+
+
+def main():
+    global UPDATE
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--only", nargs="*")
+    ap.add_argument("--update-goldens", action="store_true")
+    ap.add_argument("--smp", type=int, default=None)
+    args = ap.parse_args()
+    UPDATE = args.update_goldens
+    if not IMG.exists():
+        sys.exit("error: build/test/aurora.img missing; run 'python tools/build.py build --variant test'")
+    SHOTS.mkdir(parents=True, exist_ok=True)
+    results = []
+
+    def record(name, fn, arg):
+        t0 = time.time()
+        try:
+            detail = fn(arg)
+            results.append({"test": name, "result": "pass", "detail": detail, "seconds": round(time.time() - t0, 1)})
+            print(f"PASS  {name} ({time.time() - t0:.0f} s): {detail}", flush=True)
+            return True
+        except Exception as e:  # noqa: BLE001 - every failure is reported
+            msg = f"{type(e).__name__}: {e}" if not isinstance(e, GuestError) else str(e)
+            results.append({"test": name, "result": "fail", "detail": msg.splitlines()[0] if msg else "",
+                            "seconds": round(time.time() - t0, 1)})
+            print(f"FAIL  {name}: {msg[:2000]}", flush=True)
+            return False
+
+    wanted = [n for n, _ in DESKTOP if not args.only or n in args.only]
+    if wanted:
+        g = Guest(IMG, memory="512M", name="desktop24", keep_dir=OUT / "desktop24-guest", smp=args.smp)
+        try:
+            g.start()
+            d = Desktop(g)
+            d.boot()
+            g.wait_for(r"@@FOCUS id=1 app=Welcome", timeout=60, since=0)
+            g.key("ret")
+            g.wait_for(r"@@WIN_CLOSE id=1", timeout=10, since=0)
+            for name, fn in DESKTOP:
+                if name not in wanted:
+                    continue
+                if not record(name, fn, d):
+                    try:
+                        g.screendump(SHOTS / f"fail-{name}.png")
+                        for _ in range(3):
+                            g.key("esc")
+                        close_all(d)
+                    except Exception:  # noqa: BLE001
+                        pass
+                if not g.alive() or "LOCKDEP:" in g.serial() or "AURORA_PANIC" in g.serial():
+                    results.append({"test": "guest", "result": "fail", "detail": "guest died, panic or LOCKDEP",
+                                    "seconds": 0})
+                    break
+        finally:
+            g.stop()
+    (OUT / "desktop24.json").write_text(json.dumps(results, indent=2))
+    failed = [r for r in results if r["result"] != "pass"]
+    print(f"desktop24: {len(results) - len(failed)}/{len(results)} passed")
+    sys.exit(1 if failed or not results else 0)
+
+
+if __name__ == "__main__":
+    main()
