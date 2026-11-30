@@ -6,6 +6,7 @@
 #include "../../user/gui/apps/code/syntax.h"
 #include "../../user/gui/apps/mail/mailproto.h"
 #include "gui/i18n.h"
+#include "../../user/print/ipp.h"
 #include <math.h>
 #include <stdlib.h>
 
@@ -207,6 +208,65 @@ TEST(mail_helpers)
     CHECK_EQ(smtp_code("2x0 no", &more), -1);
 }
 
+TEST(ipp_messages)
+{
+    uint8_t b[512];
+    size_t n = ipp_print_job(b, sizeof b, 7, "ipp://h/p", "ada", "a.txt", "text/plain");
+    CHECK(n > 20);
+    CHECK_EQ(b[0], 1);
+    CHECK_EQ(b[1], 1);                  /* IPP/1.1 */
+    CHECK_EQ(b[2] << 8 | b[3], IPP_OP_PRINT_JOB);
+    CHECK_EQ(b[7], 7);
+    CHECK_EQ(b[8], IPP_TAG_OPERATION);
+    CHECK_EQ(b[9], IPP_TAG_CHARSET);    /* attributes-charset first (RFC 8011 4.1.4) */
+    CHECK(!memcmp(b + 10, "\x00\x12" "attributes-charset" "\x00\x05" "utf-8", 2 + 18 + 2 + 5));
+    CHECK_EQ(b[n - 1], IPP_TAG_END);
+    CHECK_EQ(ipp_print_job(b, 40, 7, "ipp://h/p", "ada", "a.txt", "text/plain"), 0); /* does not fit */
+    char big[1100];
+    memset(big, 'x', sizeof big - 1);
+    big[sizeof big - 1] = 0;
+    CHECK_EQ(ipp_print_job(b, sizeof b, 7, big, "ada", "a.txt", "text/plain"), 0);
+    /* a response: status, job-id, job-state, status-message */
+    static const uint8_t rsp[] = { 1, 1, 0, 0, 0, 0, 0, 9, 0x01,
+        0x47, 0, 18, 'a','t','t','r','i','b','u','t','e','s','-','c','h','a','r','s','e','t', 0, 5, 'u','t','f','-','8',
+        0x41, 0, 14, 's','t','a','t','u','s','-','m','e','s','s','a','g','e', 0, 2, 'o','k',
+        0x02, 0x21, 0, 6, 'j','o','b','-','i','d', 0, 4, 0, 0, 0, 42,
+        0x23, 0, 9, 'j','o','b','-','s','t','a','t','e', 0, 4, 0, 0, 0, 9, 0x03 };
+    struct ipp_response r;
+    CHECK(ipp_parse_response(rsp, sizeof rsp, &r));
+    CHECK_EQ(r.status, 0);
+    CHECK_EQ(r.request_id, 9);
+    CHECK_EQ(r.job_id, 42);
+    CHECK_EQ(r.job_state, 9);
+    CHECK_STR(r.message, "ok");
+    /* every truncation is refused, never read past the end */
+    for (size_t k = 0; k < sizeof rsp; k++) {
+        uint8_t *cut = malloc(k ? k : 1);
+        memcpy(cut, rsp, k);
+        CHECK(!ipp_parse_response(cut, k, &r));
+        free(cut);
+    }
+    srand(11);
+    for (int k = 0; k < 20000; k++) {
+        uint8_t m[64];
+        for (size_t i = 0; i < sizeof m; i++)
+            m[i] = (uint8_t)rand();
+        ipp_parse_response(m, (size_t)(rand() % 64), &r);
+    }
+    char host[64], path[64];
+    uint16_t port;
+    CHECK(ipp_split_uri("ipp://10.0.2.2:8631/printers/x", host, sizeof host, &port, path, sizeof path));
+    CHECK_STR(host, "10.0.2.2");
+    CHECK_EQ(port, 8631);
+    CHECK_STR(path, "/printers/x");
+    CHECK(ipp_split_uri("ipp://printer", host, sizeof host, &port, path, sizeof path));
+    CHECK_EQ(port, 631);
+    CHECK_STR(path, "/");
+    CHECK(!ipp_split_uri("ipps://p/x", host, sizeof host, &port, path, sizeof path));
+    CHECK(!ipp_split_uri("ipp://p:99999/x", host, sizeof host, &port, path, sizeof path));
+    CHECK(!ipp_split_uri("ipp://:631/x", host, sizeof host, &port, path, sizeof path));
+}
+
 void run_tests(void)
 {
     RUN(calc_values);
@@ -216,4 +276,5 @@ void run_tests(void)
     RUN(i18n_numbers_dates);
     RUN(i18n_catalog);
     RUN(mail_helpers);
+    RUN(ipp_messages);
 }

@@ -761,6 +761,51 @@ def s_i18n(d):
             f"'{m.group(1)} Byte, {m.group(2)}'; back to English; " + "; ".join(r))
 
 
+def s_print_ipp(d):
+    import zlib
+    import ipp_test_server
+    import sounds
+    pr = ipp_test_server.Printer()
+    try:
+        uri = f"ipp://10.0.2.2:{pr.port}/printers/aurora-test"
+        term(d, f"lp -s {uri}", r"@@TERM lp: default printer")
+        # a text file and a 144 KB binary one, compared with the host's copies byte for byte
+        welcome = (env.ROOT / "initramfs/system/welcome.txt").read_bytes()
+        d.terminal("lp /system/welcome.txt", r"@@TERM lp: request id is 1 \(\d+ bytes", timeout=60)
+        tune = sounds.tune_wav(sounds.TUNES["Morning Bells"])
+        d.terminal("lp /system/share/music/Morning-Bells.wav", r"@@TERM lp: request id is 2 \(\d+ bytes", timeout=120)
+        # from Notes, keyboard only: Ctrl+P
+        ctrl(d, "3", "Notes")
+        since = d.g.mark()
+        d.g.key("ctrl", "n")
+        typed = "Printed from Notes\nsecond line"
+        d.g.type_text(typed)
+        d.g.key("ctrl", "p")
+        m = d.g.wait_for(r"@@NOTES_PRINT ok=(\d) len=(\d+) crc=(\w+) msg=(.*)", timeout=60, since=since)
+        check(m.group(1) == "1", f"printing from Notes failed: {m.group(4)}")
+        # an unreachable printer is an error, not a hang
+        term(d, f"lp -d ipp://10.0.2.2:1/printers/none /system/welcome.txt", r"@@TERM lp: cannot reach the printer",
+                   timeout=60)
+        close_all(d)
+        check(not pr.errors, f"the test printer saw malformed requests: {pr.errors}")
+        check(len(pr.jobs) == 3, f"{len(pr.jobs)} jobs reached the printer")
+        j1, j2, j3 = pr.jobs
+        check(j1["document"] == welcome, f"welcome.txt: {len(j1['document'])} bytes arrived, {len(welcome)} sent")
+        check(j2["document"] == tune, f"the WAV: {len(j2['document'])} bytes arrived, {len(tune)} expected")
+        check(j3["document"] == typed.encode(), f"Notes' text arrived as {j3['document'][:80]!r}")
+        a = j1["attrs"]
+        check((a["printer-uri"], a["document-format"], a["job-name"], j1["path"]) ==
+              (uri, "text/plain", "welcome.txt", "/printers/aurora-test"), f"attributes {a}, path {j1['path']}")
+        check(j2["attrs"]["document-format"] == "application/octet-stream", "the WAV was not sent as octet-stream")
+        crcs = [f"{zlib.crc32(j['document']) & 0xFFFFFFFF:08x}" for j in pr.jobs]
+        return (f"3 Print-Job requests (IPP/1.1 over HTTP) reached the host test printer byte-identical: welcome.txt "
+                f"{len(welcome)} B (text/plain), Morning-Bells.wav {len(tune)} B (application/octet-stream), Notes' "
+                f"text via Ctrl+P {len(typed)} B; CRCs {', '.join(crcs)}; requesting-user-name "
+                f"{a['requesting-user-name']}; an unreachable printer was reported")
+    finally:
+        pr.stop()
+
+
 def mail_fill_account(d, imap_port, smtp_port):
     import mail_test_server as ms
     since = d.g.mark()
@@ -862,6 +907,7 @@ DESKTOP = [
     ("app-mail", s_app_mail),
     ("terminal-tabs", s_terminal_tabs),
     ("i18n", s_i18n),
+    ("print-ipp", s_print_ipp),
 ]
 
 

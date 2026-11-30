@@ -377,6 +377,7 @@ USER_SHARED = {
     "pfctl": ["kernel/net/pf.c", "kernel/net/proto.c", "kernel/net/proto6.c", "kernel/lib/format.c",
               "kernel/lib/string.c"],
     "bt": ["user/bt/btclient.c", "user/bt/bondstore.c", "user/bt/bond.c"],  # 2.1f
+    "lp": ["user/print/ipp.c"],  # 2.4: IPP printing
     # 2.3: the updater: feed verifier + the 1.0e upgrade path
     "update": ["user/update/feed.c", "user/update/ed25519.c", "kernel/fs/fat32.c", "kernel/fs/espboot.c",
                "kernel/lib/format.c", "kernel/lib/string.c"],
@@ -626,7 +627,8 @@ def host_test_extra(stem):
         return ["-I" + str(ROOT / "user/update"), str(ROOT / "user/update/feed.c"), str(ROOT / "user/update/ed25519.c")]
     if stem == "test_apps24":  # 2.4: the portable parts of the new apps
         return [str(ROOT / s) for s in ("user/gui/apps/calculator/calc_eval.c", "user/gui/apps/code/syntax.c",
-                                        "user/gui/apps/mail/mailproto.c", "user/gui/common/i18n.c")]
+                                        "user/gui/apps/mail/mailproto.c", "user/gui/common/i18n.c",
+                                        "user/print/ipp.c")]
     if stem != "test_acpi_power":
         return []
     u = fetch_deps.source_dir("uacpi")

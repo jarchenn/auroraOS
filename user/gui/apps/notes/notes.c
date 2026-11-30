@@ -7,9 +7,15 @@
 #include "apps/app_util.h"
 #include "fs/vfs.h"
 #include "lib.h"
+#include <fcntl.h>
+#include <spawn.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+extern char **environ;
 
 #ifdef NOTES_CODE /* 2.4: the Code editor (apps/code/code.c) is this file with syntax colours and line numbers */
 #include "../code/syntax.h"
@@ -594,6 +600,45 @@ static void text(struct window *w, const char *utf8)
     wm_invalidate(w);
 }
 
+/* 2.4: Ctrl+P prints the text as it is now on the default printer (lp,
+ * IPP): a copy goes to /tmp first, so unsaved edits print too. */
+static void do_print(void)
+{
+    char tmp[64], out[64];
+    snprintf(tmp, sizeof tmp, "/tmp/print-%d.txt", (int)getpid());
+    snprintf(out, sizeof out, "/tmp/print-%d.log", (int)getpid());
+    FILE *f = fopen(tmp, "wb");
+    if (!f || fwrite(N.tb.data, 1, N.tb.len, f) != N.tb.len) {
+        if (f)
+            fclose(f);
+        set_status(true, "Cannot print: /tmp is full");
+        return;
+    }
+    fclose(f);
+    posix_spawn_file_actions_t fa;
+    posix_spawn_file_actions_init(&fa);
+    posix_spawn_file_actions_addopen(&fa, 1, out, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    posix_spawn_file_actions_adddup2(&fa, 1, 2);
+    char *argv[] = { "lp", tmp, NULL };
+    pid_t pid;
+    int st = -1;
+    if (posix_spawn(&pid, "/system/bin/lp", &fa, NULL, argv, environ) == 0)
+        waitpid(pid, &st, 0); /* a few seconds at most: lp has timeouts */
+    posix_spawn_file_actions_destroy(&fa);
+    char msg[160] = "";
+    f = fopen(out, "r");
+    if (f) {
+        if (fgets(msg, sizeof msg, f))
+            msg[strcspn(msg, "\r\n")] = 0;
+        fclose(f);
+    }
+    unlink(tmp);
+    unlink(out);
+    bool ok = WIFEXITED(st) && WEXITSTATUS(st) == 0;
+    TEST_EVENT("NOTES_PRINT ok=%d len=%zu crc=%08x msg=%s", ok, N.tb.len, crc32_update(0, N.tb.data, N.tb.len), msg);
+    set_status(!ok, "%s", msg[0] ? msg : "Printing failed");
+}
+
 static void key(struct window *w, const struct key_event *e)
 {
     N.caret = true;
@@ -628,6 +673,8 @@ static void key(struct window *w, const struct key_event *e)
             }
         } else if (c == 'v') {
             ui_clipboard_get(paste_cb, NULL);
+        } else if (c == 'p') {
+            do_print();
         }
         ensure_visible(&w->content);
         wm_invalidate(w);
