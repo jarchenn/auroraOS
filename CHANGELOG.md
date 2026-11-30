@@ -11,6 +11,11 @@ results come from QEMU, none from real hardware.
   signed release feed over HTTPS (release key, replay and downgrade
   protection), boot counting with automatic rollback, Settings > About
   update status (docs/updates.md).
+- 2.0b capability handles (calls 300-310, ABI 1.2, docs/capabilities.md)
+  and 2.0c user-space drivers (calls 311-315, ABI 1.3, docs/drivers.md):
+  NVMe is served by the `nvmed` process by default; virtio-net stays in the
+  kernel unless the boot option `netdrv=user` (D-INT-9); `drivers=kernel`
+  keeps every driver in the kernel.
 
 ### Fixed
 - The syscall fuzzer no longer kills itself (all setup before any fuzz
