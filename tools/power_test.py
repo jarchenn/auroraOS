@@ -326,8 +326,10 @@ def s3_desktop_entry_points():
         before = OUT / "power-desktop-before.ppm"
         time.sleep(1.0)
         g.screendump_ppm(before)
+        s0 = g.mark()
         one_cycle(lambda: g.type_text("systemctl suspend\n"), "systemctl suspend")
-        g.wait_for(r"@@TERM systemctl: resumed", timeout=60)
+        # systemctl may print before the display server logs its resume
+        g.wait_for(r"@@TERM systemctl: resumed", timeout=60, since=s0)
         # The screen came back: compare outside the menu bar (clock) and the
         # terminal (it printed lines meanwhile).
         time.sleep(1.0)
