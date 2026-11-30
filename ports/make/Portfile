@@ -1,0 +1,18 @@
+# GNU make, dynamically linked (the system's /system/bin/make is the static
+# 1.1 build); the configuration header is user/ports/make/config.h.
+NAME := make
+VERSION := 4.4.1
+DISTFILE := make-4.4.1.tar.gz
+URL := https://ftp.gnu.org/gnu/make/make-4.4.1.tar.gz
+# release tarball; its GPG signature was checked with gpgv in 1.1 (DEPENDENCIES.md)
+SHA256 := dd16fb1d67bfab79a72f5e8390735c49e3e8e70b4945a15ab1f81ddb78658fb3
+WRKSRC := make-4.4.1
+CFLAGS_PORT = -std=gnu11 -D_GNU_SOURCE -DHAVE_CONFIG_H -DLIBDIR=\"/system/lib\" \
+  -DINCLUDEDIR=\"/system/include\" -DLOCALEDIR=\"/system/share/locale\" -I $(PORTSDIR)/../user/ports/make \
+  -I $(SRC)/src -I $(SRC)/lib
+COPIES := lib/glob.in.h:lib/glob.h lib/fnmatch.in.h:lib/fnmatch.h
+PROGRAMS := gmake
+gmake_SRCS := $(addprefix src/,ar.c arscan.c commands.c default.c dir.c expand.c file.c function.c getopt.c \
+  getopt1.c guile.c hash.c implicit.c job.c load.c loadapi.c main.c misc.c output.c read.c remake.c rule.c \
+  shuffle.c signame.c strcache.c variable.c version.c vpath.c posixos.c remote-stub.c) \
+  $(addprefix lib/,fnmatch.c glob.c getloadavg.c findprog-in.c concat-filename.c)

@@ -1,0 +1,18 @@
+# zlib: the compression library, as a shared library (libz.so) with its
+# two example programs linked against it.
+NAME := zlib
+VERSION := 1.3.1
+DISTFILE := zlib-1.3.1.tar.gz
+URL := https://zlib.net/fossils/zlib-1.3.1.tar.gz
+# published on zlib.net
+SHA256 := 9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23
+WRKSRC := zlib-1.3.1
+CFLAGS_PORT := -std=gnu11 -DHAVE_UNISTD_H -DHAVE_STDARG_H
+SHLIBS := z
+z_SRCS := adler32.c compress.c crc32.c deflate.c gzclose.c gzlib.c gzread.c gzwrite.c infback.c inffast.c \
+  inflate.c inftrees.c trees.c uncompr.c zutil.c
+PROGRAMS := minigzip zlib-example
+minigzip_SRCS := test/minigzip.c
+minigzip_LIBS := z
+zlib-example_SRCS := test/example.c
+zlib-example_LIBS := z

@@ -120,7 +120,7 @@ int fstatvfs(int fd, struct statvfs *buf)
 
 /* ---- no dynamic loader ------------------------------------------------------------ */
 
-static char dl_msg[] = "dynamic loading is not supported on Aurora (static programs only)";
+static char dl_msg[] = "dlopen is not supported on Aurora (1.2 loads shared libraries at start-up only)";
 static int dl_failed;
 
 void *dlopen(const char *path, int mode)

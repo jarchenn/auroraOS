@@ -350,6 +350,99 @@ static bool exec_permitted(const struct process *p, const struct vfs_stat *st)
     return (st->mode & 0111) != 0; /* root still needs some execute bit */
 }
 
+/* Maps an image's segments at `bias` and applies its relocations (static
+ * PIE); `top` grows to the end of the highest segment. False on failure
+ * (the caller destroys the address space). */
+static int map_image(struct mm *out, const char *path, const uint8_t *file, size_t len, void *view,
+                      const struct elf_image *im, uint64_t bias, uint64_t *top_out)
+{
+    bool ok = true;
+    uint64_t top = *top_out;
+    const struct elf_image *img = im;
+    for (int i = 0; i < img->nseg && ok; i++) {
+        const struct elf_segment *s = &img->seg[i];
+        uint64_t start = ALIGN_DOWN(s->vaddr + bias, PAGE_SIZE), end = ALIGN_UP(s->vaddr + bias + s->memsz, PAGE_SIZE);
+        uint8_t prot = VMA_R | (s->writable ? VMA_W : 0) | (s->executable ? VMA_X : 0);
+        ok = mm_map(out, start, end - start, prot, VMA_IMAGE) == 0;
+        /* 1.1: a read-only segment of a /work program whose file offset is
+         * page-congruent with its address (lld's layout) maps the file's own
+         * pages, shared and copy-on-write, instead of copying them: a
+         * compiler's 60 MiB of text is not copied on every exec. */
+        uint32_t slots = 0;
+        const uint64_t *fp = view ? vfs_file_view_pages(view, &slots) : NULL;
+        if (ok && fp && !s->writable && s->filesz == s->memsz &&
+            ((s->vaddr + bias) & (PAGE_SIZE - 1)) == (s->offset & (PAGE_SIZE - 1))) {
+            uint64_t first = ALIGN_DOWN(s->offset, PAGE_SIZE) / PAGE_SIZE;
+            for (uint64_t va = start, pg = first; ok && va < end; va += PAGE_SIZE, pg++) {
+                if (pg < slots && fp[pg])
+                    ok = mm_share_page(out, va, fp[pg]);
+                /* a hole stays demand-zero, which is what it reads as */
+            }
+            __atomic_add_fetch(&shared_segments, 1, __ATOMIC_RELAXED);
+        } else if (ok && s->filesz) {
+            /* File-backed bytes are copied now; the rest (.bss) is demand-zero. */
+            ok = copy_to_mm(out, s->vaddr + bias, file + s->offset, s->filesz);
+        }
+        top = MAX(top, end);
+    }
+    if (ok && img->pie) {
+        struct reloc_ctx rc = { out, bias };
+        uint32_t nrel = 0;
+        int e = elf_relocate(file, len, img, bias, put_reloc, &rc, &nrel);
+        if (e != ELF_OK) {
+            klog("proc: %s rejected: %s", path, elf_strerror(e));
+            return AE_NOEXEC;
+        }
+        __atomic_add_fetch(&pie_loads, 1, __ATOMIC_RELAXED);
+    }
+    *top_out = top;
+    return ok ? 0 : AE_NOMEM;
+}
+
+/* 1.2: loads the dynamic linker named by a program's PT_INTERP: a static
+ * PIE (no PT_INTERP of its own) that the caller may execute, at a random
+ * bias whose pages do not meet the program's [lo, hi). */
+static int load_interp(struct mm *out, const char *path, const struct process *cred, uint64_t lo, uint64_t hi,
+                       uint64_t *entry, uint64_t *top)
+{
+    struct vfs_stat st;
+    int r = vfs_stat(path, &st);
+    if (r)
+        return r;
+    if (!exec_permitted(cred, &st))
+        return AE_ACCES;
+    const uint8_t *file = NULL;
+    void *view = NULL;
+    size_t len = 0;
+    r = vfs_map_file(path, &file, &len, &view);
+    if (r)
+        return r;
+    struct elf_image img;
+    int e = elf_validate(file, len, AURORA_USER_BASE, AURORA_USER_LIMIT, &img);
+    if (e == ELF_OK && (!img.pie || img.interp_len))
+        e = ELF_E_NOLOAD;
+    if (e != ELF_OK) {
+        klog("proc: interpreter %s rejected: %s", path, elf_strerror(e));
+        vfs_unmap_file(view);
+        return AE_NOEXEC;
+    }
+    uint64_t span = 0;
+    for (int i = 0; i < img.nseg; i++)
+        span = MAX(span, ALIGN_UP(img.seg[i].vaddr + img.seg[i].memsz, PAGE_SIZE));
+    uint64_t bias;
+    do
+        bias = AURORA_PIE_BASE_MIN + random_below(AURORA_PIE_SPAN / PAGE_SIZE) * PAGE_SIZE;
+    while (bias < hi && lo < bias + span);
+    uint64_t itop = 0;
+    r = map_image(out, path, file, len, view, &img, bias, &itop);
+    vfs_unmap_file(view);
+    if (r)
+        return r;
+    *entry = img.entry + bias;
+    *top = MAX(*top, itop);
+    return 0;
+}
+
 /* Builds a new address space for `path` with the System V initial stack.
  * `cred` (may be NULL for the kernel) is checked for execute permission. */
 static int load_image(const char *path, const struct argblock *a, const struct process *cred, uint32_t uid,
@@ -394,49 +487,28 @@ static int load_image(const char *path, const struct argblock *a, const struct p
         vfs_unmap_file(view);
         return AE_NOMEM;
     }
-    bool ok = true;
-    uint64_t top = 0;
     /* 0.9b ASLR: a PIE is loaded at a random page-aligned bias; the stack
      * top, the heap start and the mmap search base move on every exec. */
     uint64_t bias = img.pie ? AURORA_PIE_BASE_MIN + random_below(AURORA_PIE_SPAN / PAGE_SIZE) * PAGE_SIZE : 0;
-    for (int i = 0; i < img.nseg && ok; i++) {
-        const struct elf_segment *s = &img.seg[i];
-        uint64_t start = ALIGN_DOWN(s->vaddr + bias, PAGE_SIZE), end = ALIGN_UP(s->vaddr + bias + s->memsz, PAGE_SIZE);
-        uint8_t prot = VMA_R | (s->writable ? VMA_W : 0) | (s->executable ? VMA_X : 0);
-        ok = mm_map(out, start, end - start, prot, VMA_IMAGE) == 0;
-        /* 1.1: a read-only segment of a /work program whose file offset is
-         * page-congruent with its address (lld's layout) maps the file's own
-         * pages, shared and copy-on-write, instead of copying them: a
-         * compiler's 60 MiB of text is not copied on every exec. */
-        uint32_t slots = 0;
-        const uint64_t *fp = view ? vfs_file_view_pages(view, &slots) : NULL;
-        if (ok && fp && !s->writable && s->filesz == s->memsz &&
-            ((s->vaddr + bias) & (PAGE_SIZE - 1)) == (s->offset & (PAGE_SIZE - 1))) {
-            uint64_t first = ALIGN_DOWN(s->offset, PAGE_SIZE) / PAGE_SIZE;
-            for (uint64_t va = start, pg = first; ok && va < end; va += PAGE_SIZE, pg++) {
-                if (pg < slots && fp[pg])
-                    ok = mm_share_page(out, va, fp[pg]);
-                /* a hole stays demand-zero, which is what it reads as */
-            }
-            __atomic_add_fetch(&shared_segments, 1, __ATOMIC_RELAXED);
-        } else if (ok && s->filesz) {
-            /* File-backed bytes are copied now; the rest (.bss) is demand-zero. */
-            ok = copy_to_mm(out, s->vaddr + bias, file + s->offset, s->filesz);
-        }
-        top = MAX(top, end);
+    uint64_t top = 0;
+    r = map_image(out, path, file, len, view, &img, bias, &top);
+    uint64_t entry = img.entry + bias;
+    if (!r && img.interp_len) {
+        /* 1.2 (D-1.2-1): a dynamically linked program. The kernel maps it
+         * unrelocated and starts its dynamic linker, itself a static PIE
+         * loaded at its own random bias; AT_ENTRY, AT_PHDR and AT_BASE
+         * still describe the program. */
+        char interp[ELF_INTERP_MAX + 1];
+        memcpy(interp, file + img.interp_off, img.interp_len);
+        interp[img.interp_len] = 0;
+        r = load_interp(out, interp, cred, bias, top, &entry, &top);
     }
-    if (ok && img.pie) {
-        struct reloc_ctx rc = { out, bias };
-        uint32_t nrel = 0;
-        int e = elf_relocate(file, len, &img, bias, put_reloc, &rc, &nrel);
-        if (e != ELF_OK) {
-            klog("proc: %s rejected: %s", path, elf_strerror(e));
-            vfs_unmap_file(view);
-            mm_destroy(out);
-            return AE_NOEXEC;
-        }
-        __atomic_add_fetch(&pie_loads, 1, __ATOMIC_RELAXED);
+    if (r) {
+        vfs_unmap_file(view);
+        mm_destroy(out);
+        return r;
     }
+    bool ok = true;
     out->brk_base = out->brk = top + PAGE_SIZE + random_below(AURORA_BRK_RAND_SPAN / PAGE_SIZE) * PAGE_SIZE;
     out->mmap_base = AURORA_MMAP_BASE + random_below(AURORA_MMAP_RAND_SPAN / PAGE_SIZE) * PAGE_SIZE;
     uint64_t stack_top = AURORA_USER_STACK_TOP - random_below(AURORA_STACK_RAND_SPAN / PAGE_SIZE) * PAGE_SIZE;
@@ -497,7 +569,7 @@ static int load_image(const char *path, const struct argblock *a, const struct p
         }
         ok = k * 8 <= tail && copy_to_mm(out, base, blk, total);
         res->sp = base;
-        res->entry = img.entry + bias;
+        res->entry = entry;
         kfree(blk);
     }
     vfs_unmap_file(view);

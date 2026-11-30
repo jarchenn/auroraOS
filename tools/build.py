@@ -402,6 +402,16 @@ def build_user(variant: str) -> dict:
             print(f"  ULD {rel(elf)}")
             userland.link_program(objs, elf, script)
         out[name] = elf
+    # 1.2: dynamically linked test programs (user/dyn) against /system/lib/libc.so
+    if variant == "test":
+        so = userland.build_shared()
+        for src in sorted((ROOT / "user/dyn").glob("*.c")):
+            obj = compile_obj(cc, flags, src, objdir, force)
+            elf = udir / src.stem
+            if not elf.exists() or any(d.stat().st_mtime > elf.stat().st_mtime for d in [obj, so["libc.so"]]):
+                print(f"  DLD {rel(elf)}")
+                userland.link_dynamic([obj], elf)
+            out[src.stem] = elf
     for name, elf in userland.build_ports(variant).items():
         out[name] = elf
     out.update(build_gui(variant, cc, flags, udir, force))
@@ -424,7 +434,7 @@ USER_SHARED = {
 
 # 1.1: user programs linked with zlib (third_party, pinned), compiled with
 # the program's flags plus -w. Same lists in tools/selfhost/build.mk.
-USER_ZLIB = {"git"}
+USER_ZLIB = {"git", "port"}
 USER_ZLIB_SOURCES = ["adler32.c", "compress.c", "crc32.c", "deflate.c", "inffast.c", "inflate.c", "inftrees.c",
                      "trees.c", "uncompr.c", "zutil.c"]
 
@@ -564,6 +574,13 @@ def build_initramfs(variant: str, programs: dict) -> Path:
     abt("wav", wav)
     extra["system/share/sounds/test.wav"] = wav  # 0.8h
     extra.update(update_files(variant))  # 2.3
+    # 1.2: the dynamic linker and the shared libc (and, in test images, the
+    # deliberately buggy libc of the libc-update test, D-1.2-6)
+    so = userland.build_shared()
+    extra["system/lib/ld.so"] = so["ld.so"]
+    extra["system/lib/libc.so"] = so["libc.so"]
+    if variant == "test":
+        extra["system/lib/test/libc-bug.so"] = so["libc-bug.so"]
     extra.update(media16.initramfs_files(variant))  # 1.6: CJK font, licences, sample media
     if variant == "test":  # 2.2: a 4-second sound for the Bluetooth audio suite (media keys, link drops)
         extra["system/share/sounds/long.wav"] = sounds.wav_bytes(sounds.test_samples(4.0))

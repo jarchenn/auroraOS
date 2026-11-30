@@ -11,7 +11,7 @@ B := $(PYTHON) tools/build.py
 MEM ?= 256M
 SMP ?= 1
 
-.PHONY: all help deps run run-bios debug test conformance soak-long smoke integration storage network smp stress posix desktop hardware observability media fuzz-media soak check clean dist release release-test repro perf hardening fuzz fuzz-run crashcheck tls syscall-fuzz power fuzz-power network2 netfuzz storage2 users iommu aio bt osk btaudio btaudio-long update
+.PHONY: all help deps run run-bios debug test conformance soak-long smoke integration storage network smp stress posix desktop hardware observability media fuzz-media soak check clean dist release release-test repro perf hardening fuzz fuzz-run crashcheck tls syscall-fuzz power fuzz-power network2 netfuzz storage2 users iommu aio bt osk btaudio btaudio-long update dynlink ports ports-guest
 
 all:
 	$(B) build --variant release
@@ -233,3 +233,16 @@ selfhost-clang:   # the whole of bin/clang on Aurora (many hours under TCG)
 vcs:
 	$(B) build --variant release
 	$(PYTHON) tools/vcs_test.py
+
+# 1.2: dynamic linking (ld.so, libc.so, lazy binding, ASLR, libc update) and
+# the ports tree (tools/ports.py on the host, tools/ports_test.py on Aurora)
+dynlink:
+	$(B) build --variant test
+	$(PYTHON) tools/dynlink_test.py
+
+ports:
+	$(PYTHON) tools/ports.py test
+
+ports-guest:
+	$(B) build --variant test
+	$(PYTHON) tools/ports_test.py

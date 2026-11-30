@@ -229,6 +229,27 @@ def archive(objs, out: Path):
     subprocess.run([ar, "rcs", str(out), "@" + str(rsp)], check=True)
 
 
+def newlib_jobs(newlib: Path, objdir: Path, flags_of=list):
+    """(libc jobs, libm jobs) as (src, obj, flags); flags_of maps each
+    job's flag list (1.2: the position-independent shared-libc build)."""
+    base = newlib / "newlib"
+    jobs_c, jobs_m = [], []
+    for d in LIBC_DIRS:
+        for src in makefile_sources(base / "libc" / d):
+            rel_s = src.relative_to(base).as_posix()
+            if rel_s in EXCLUDE:
+                continue
+            obj = objdir / (rel_s.replace("/", "_") + ".o")
+            jobs_c.append((src, obj, flags_of(target_flags(NEWLIB_DEFINES) + ["-I", src.parent.as_posix()] + FILE_FLAGS.get(rel_s, []))))
+    for d in LIBM_DIRS:
+        for src in makefile_sources(base / "libm" / d):
+            rel_s = src.relative_to(base).as_posix()
+            obj = objdir / (rel_s.replace("/", "_") + ".o")
+            jobs_m.append((src, obj, flags_of(target_flags(NEWLIB_DEFINES) +
+                           ["-I", src.parent.as_posix(), "-I", (base / "libm" / "common").as_posix()])))
+    return jobs_c, jobs_m
+
+
 def build_newlib():
     """Builds the sysroot (headers, libc.a, libm.a). Cached by content."""
     newlib = fetch_deps.source_dir("newlib")
@@ -249,21 +270,7 @@ def build_newlib():
     objdir = BUILD / "newlib-obj"
     if objdir.exists():
         shutil.rmtree(objdir)
-    base = newlib / "newlib"
-    jobs_c, jobs_m = [], []
-    for d in LIBC_DIRS:
-        for src in makefile_sources(base / "libc" / d):
-            rel_s = src.relative_to(base).as_posix()
-            if rel_s in EXCLUDE:
-                continue
-            obj = objdir / (rel_s.replace("/", "_") + ".o")
-            jobs_c.append((src, obj, target_flags(NEWLIB_DEFINES) + ["-I", src.parent.as_posix()] + FILE_FLAGS.get(rel_s, [])))
-    for d in LIBM_DIRS:
-        for src in makefile_sources(base / "libm" / d):
-            rel_s = src.relative_to(base).as_posix()
-            obj = objdir / (rel_s.replace("/", "_") + ".o")
-            jobs_m.append((src, obj, target_flags(NEWLIB_DEFINES) +
-                           ["-I", src.parent.as_posix(), "-I", (base / "libm" / "common").as_posix()]))
+    jobs_c, jobs_m = newlib_jobs(newlib, objdir)
     print(f"  NEWLIB compiling {len(jobs_c)} libc and {len(jobs_m)} libm sources")
     compile_many(cc, jobs_c + jobs_m, "newlib")
     lib.mkdir(parents=True, exist_ok=True)
@@ -354,6 +361,148 @@ def link_program(objs, out: Path, script: Path):
     if r.returncode != 0:
         print(r.stdout + r.stderr)
         sys.exit(f"error: link failed for {out.name}")
+
+
+# ---- 1.2: dynamic linking (D-1.2-1 .. D-1.2-6) -------------------------------
+
+LD_SO = "/system/lib/ld.so"   # PT_INTERP of every dynamically linked program
+DYN_LINK_FLAGS = ["-z", "text", "-z", "norelro", "-z", "max-page-size=0x1000", "-z", "noexecstack",
+                  "--build-id=none", "--hash-style=sysv"]
+
+
+def pic_flags(flags):
+    """A static-PIE compile line made position independent for libc.so:
+    -fPIC, and initial-exec TLS (static TLS laid out by ld.so, D-1.2-3)."""
+    return ["-fPIC" if f == "-fPIE" else f for f in flags] + ["-ftls-model=initial-exec"]
+
+
+def libaurora_jobs(objdir: Path, extra=()):
+    srcs = sorted((LIBC_DIR / "src").glob("*.c")) + sorted((LIBC_DIR / "src").glob("*.S"))
+    srcs = [s for s in srcs if s.name != "crt0.S"] + [ROOT / "kernel" / "lib" / "crc32.c"]
+    flags = pic_flags(target_flags(["-std=gnu11", "-Wall", "-Wextra", "-Wno-unused-parameter",
+                                    "-Werror=implicit-function-declaration", "-I", (LIBC_DIR / "src").as_posix()]
+                                   + list(extra)))
+    return [(s, objdir / (s.name + ".o"), flags + (["-I", (ROOT / "kernel/include").as_posix()] if s.name == "crc32.c" else []))
+            for s in srcs]
+
+
+def object_symbols(objs, rsp: Path) -> dict:
+    """{object: (globals it defines, symbols it needs)} from llvm-nm; weak
+    undefined references are not needs."""
+    nm = env.llvm_tool("llvm-nm")
+    rsp.write_text("\n".join(Path(o).as_posix() for o in objs))
+    r = subprocess.run([nm, "-g", "-A", "@" + str(rsp)], capture_output=True, text=True, check=True)
+    out = {Path(o).as_posix(): (set(), set()) for o in objs}
+    for line in r.stdout.splitlines():
+        f, _, rest = line.rpartition(": ")
+        parts = rest.split()
+        if f not in out or len(parts) < 2:
+            continue
+        kind, sym = parts[-2], parts[-1]
+        if kind == "U":
+            out[f][1].add(sym)
+        elif kind not in ("w", "v"):
+            out[f][0].add(sym)
+    return out
+
+
+# What libc.so may leave to the program (crt0.o and main).
+PROGRAM_SYMBOLS = {"main", "__aurora_sigreturn", "__aurora_thread_entry"}
+
+
+def _link(cmd, name):
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode != 0:
+        print(r.stdout + r.stderr)
+        sys.exit(f"error: link failed for {name}")
+
+
+def build_shared() -> dict:
+    """/system/lib: the dynamic linker (user/ld, a static PIE the kernel
+    loads and relocates) and the shared libc (newlib's libc and libm plus
+    Aurora's layer, compiled again position independent), plus
+    libc-bug.so: the same libc with one deliberate, known bug in
+    getdelim/getline (AURORA_LIBC_TEST_BUG), shipped in test images only
+    for the libc-update acceptance test (D-1.2-6). Returns {name: file}."""
+    ensure_sysroot()
+    cc = env.require("clang", env.clang())
+    ld = env.require("ld.lld", env.lld())
+    newlib = fetch_deps.source_dir("newlib")
+    lib = SYSROOT / "lib"
+    objdir = BUILD / "libc-pic-obj"
+    jobs_c, jobs_m = newlib_jobs(newlib, objdir / "newlib", pic_flags)
+    jobs_a = libaurora_jobs(objdir / "aurora")
+    bug = [j for j in libaurora_jobs(objdir / "bug", ["-DAURORA_LIBC_TEST_BUG=1"]) if j[0].name == "misc.c"]
+    ldflags = target_flags(["-std=gnu11", "-Wall", "-Wextra", "-Wno-unused-parameter", "-ffreestanding",
+                            "-fno-builtin", "-mgeneral-regs-only", "-fvisibility=hidden",
+                            "-Werror=implicit-function-declaration"])
+    jobs_ld = [(ROOT / "user/ld/ld.c", objdir / "ld" / "ld.o", ldflags),
+               (ROOT / "user/ld/entry.S", objdir / "ld" / "entry.o", ldflags)]
+    every = jobs_c + jobs_m + jobs_a + bug + jobs_ld
+    digest = hashlib.sha256((tree_digest([LIBC_DIR, ROOT / "user/ld", ROOT / "kernel/lib/crc32.c", ROOT / "tools/userland.py",
+                                          ROOT / "kernel/include/abi"]) +
+                             (lib / "newlib.stamp").read_text() + env.toolchain_id() +
+                             env.portable(repr([(Path(j[0]).name, j[2]) for j in every]))).encode()).hexdigest()
+    stamp = lib / "shared.stamp"
+    out = {"ld.so": lib / "ld.so", "libc.so": lib / "libc.so", "libc-bug.so": lib / "libc-bug.so"}
+    if stamp.exists() and stamp.read_text() == digest and all(p.exists() for p in out.values()):
+        return out
+    if objdir.exists():
+        shutil.rmtree(objdir)
+    print(f"  SHARED compiling {len(every)} sources position independent (libc.so, ld.so)")
+    compile_many(cc, every, "shared libc")
+    # As in the static link (libaurora.a before libc.a), Aurora's layer
+    # overrides newlib: newlib objects defining one of its symbols stay out.
+    # newlib's own duplicates (machine .S and C string functions) are
+    # resolved the same way: the first object in archive order wins. Then,
+    # as an archive only contributes the members a link needs, objects
+    # whose references nothing defines (long-double complex functions,
+    # compiler-rt helpers) stay out, repeated until nothing changes.
+    syms = object_symbols([j[1] for j in jobs_a + jobs_c + jobs_m], objdir / "nm.rsp")
+    taken = set().union(*(syms[j[1].as_posix()][0] for j in jobs_a))
+    newlib_objs = []
+    for j in jobs_c + jobs_m:
+        mine = syms[j[1].as_posix()][0]
+        if not mine & taken:
+            newlib_objs.append(j[1])
+            taken |= mine
+    keep = [j[1] for j in jobs_a] + newlib_objs
+    while True:
+        have = set().union(*(syms[o.as_posix()][0] for o in keep)) | PROGRAM_SYMBOLS
+        bad = [o for o in keep if not syms[o.as_posix()][1] <= have]
+        if not bad:
+            break
+        for o in bad:
+            if o in newlib_objs:
+                newlib_objs.remove(o)
+            else:
+                sys.exit(f"error: libc.so: {o.name} needs {sorted(syms[o.as_posix()][1] - have)}")
+        keep = [j[1] for j in jobs_a] + newlib_objs
+    (objdir / "left-out.txt").write_text("".join(j[1].name + chr(10) for j in jobs_c + jobs_m if j[1] not in newlib_objs))
+    for name, aurora in (("libc.so", [j[1] for j in jobs_a]),
+                         ("libc-bug.so", [bug[0][1] if j[0].name == "misc.c" else j[1] for j in jobs_a])):
+        rsp = objdir / (name + ".rsp")
+        rsp.write_text("\n".join(o.as_posix() for o in newlib_objs + aurora))
+        _link([ld, "-shared", "-soname", "libc.so"] + DYN_LINK_FLAGS + ["--strip-debug", "-o", str(out[name]),
+              "@" + str(rsp)], name)
+    _link([ld, "-nostdlib", "-static", "-pie", "--no-dynamic-linker", "-z", "text", "-z", "norelro",
+           "-z", "max-page-size=0x1000", "-z", "noexecstack", "--build-id=none", "--no-undefined",
+           "--strip-debug", "-T", str(ROOT / "user/linker.ld"), "-o", str(out["ld.so"])] +
+          [str(j[1]) for j in jobs_ld], "ld.so")
+    stamp.write_text(digest)
+    return out
+
+
+def link_dynamic(objs, out: Path, static_libs=(), shared_libs=()):
+    """1.2: a dynamically linked PIE: PT_INTERP /system/lib/ld.so, DT_NEEDED
+    libc.so (and shared_libs), lazily bound PLT. crt0.o is the same as for
+    static programs."""
+    ld = env.require("ld.lld", env.lld())
+    lib = SYSROOT / "lib"
+    _link([ld, "-nostdlib", "-pie", "--dynamic-linker", LD_SO] + DYN_LINK_FLAGS +
+          ["--gc-sections", "--no-undefined", "--strip-debug", "-o", str(out), str(lib / "crt0.o")] +
+          [str(o) for o in objs] + [str(x) for x in static_libs] + [str(x) for x in shared_libs] +
+          [str(lib / "libc.so")], out.name)
 
 
 def build_ports(variant: str) -> dict:

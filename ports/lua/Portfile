@@ -1,0 +1,16 @@
+# Lua: the interpreter and the bytecode compiler, dynamically linked.
+NAME := lua
+VERSION := 5.4.9
+DISTFILE := lua-5.4.9.tar.gz
+URL := https://www.lua.org/ftp/lua-5.4.9.tar.gz
+# published on lua.org's download page
+SHA256 := 2335b6c582a52654f94612bf10d2f4672805d05329aa6568b1d8cd9e5c6fb8e6
+WRKSRC := lua-5.4.9
+CFLAGS_PORT := -std=gnu99 -DLUA_USE_POSIX
+LUA_CORE := src/lapi.c src/lcode.c src/lctype.c src/ldebug.c src/ldo.c src/ldump.c src/lfunc.c src/lgc.c \
+  src/llex.c src/lmem.c src/lobject.c src/lopcodes.c src/lparser.c src/lstate.c src/lstring.c src/ltable.c \
+  src/ltm.c src/lundump.c src/lvm.c src/lzio.c src/lauxlib.c src/lbaselib.c src/lcorolib.c src/ldblib.c \
+  src/liolib.c src/lmathlib.c src/loadlib.c src/loslib.c src/lstrlib.c src/ltablib.c src/lutf8lib.c src/linit.c
+PROGRAMS := lua luac
+lua_SRCS := $(LUA_CORE) src/lua.c
+luac_SRCS := $(LUA_CORE) src/luac.c
