@@ -59,7 +59,38 @@ verifier, base64/public-key parser, boot-state record and commands):
 libFuzzer with ASan+UBSan, 10 min 20 s in total (408,760 + 7,248 runs at
 about 680 per second), no crash; corpus merged to 378 inputs and committed.
 
-<!-- SUITES23 -->
+### 2.3 suite matrix
+
+`roadmap-2.3` (code at 93e3b38; the later commits are documentation), test,
+release and panic builds, `run_suites.py` at -smp 1 and -smp 4 side by side
+on the shared host (separate `AURORA_TEST_RESULTS`), 2026-11-30:
+
+| Suite | -smp 1 | -smp 4 |
+|---|---|---|
+| `make update` (2.3) | 5/5 | 5/5 |
+| `upgrade_test.py` (1.0e) | 3/3 (10/10 power cuts) | 3/3 (10/10 power cuts) |
+| `release_test.py` | 8/8 (signed with a throwaway key, see below) | 8/8 (same) |
+| `make integration` | 23/23 | 23/23 |
+| `make smoke` | 5/5 | 5/5 |
+| `make hardening` | 9/9 | 9/9 |
+| `make tls` | 5/5 | 5/5 |
+| `make network` | 10/10 (none skipped) | 10/10 |
+| `make storage` | 5/5 | 5/5 |
+| `make users` | 4/4 | 4/4 |
+| `make test` (host) | 41/41 suites | n/a |
+| `make check` (release) | 29/29 | n/a |
+| `make fuzz` (corpus replay) | 18/18 targets ok (new: `feed`) | n/a |
+
+No failure and no lock-validator report in these runs (the -smp 4
+long-hold reports seen elsewhere did not appear). `release_test.py` needs
+`SHA256SUMS.sig` from the release key, which no test may use: the run built
+`release --no-sign`, signed `SHA256SUMS` with a throwaway key generated
+under `build/release-throwaway/` and pointed the test's `allowed_signers`
+at it, so the signature checks show the mechanism, not the real key. Not
+re-run: `make desktop`, `posix`, `smp`, `hardware`, `iommu`, `aio`, `bt`,
+`osk`, `media`, crashcheck (no code they test changed except the display
+server's start-up and Settings' About page: `integration` covers both).
+Not run: real hardware.
 
 ## 2.1: Bluetooth adapter and input devices
 
