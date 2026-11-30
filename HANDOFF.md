@@ -1,5 +1,25 @@
 # Handoff
 
+## Integration 2.0 — branch `integration-2.0` (1.0 rc2 + 2.0b + 2.0c on `integration` 7ae194a)
+
+Merged `roadmap-1.0-freeze` (b874ef8) then `roadmap-2.0c` with 2.0b
+(a8ccbb5). Decision D-INT-9; evidence STATUS.md "Integration 2.0" (62/62
+suite runs at -smp 1 and 4 after fixes, syscall fuzz 1500 s at each CPU
+count with 0 findings, pinned 1.0 binaries pass conformance on ABI 1.3).
+
+* **Driver default is per device now:** NVMe -> `nvmed` (unless
+  `drivers=kernel`); virtio-net -> in-kernel unless `netdrv=user`. The
+  2.0c text below that says "NVMe and virtio-net run as processes by
+  default" describes the branch before this merge. `make drivers` passes
+  `netdrv=user` itself. Suites that inspect the in-kernel NVMe driver's
+  counters must boot with `drivers=kernel` (hardware storage-irq-modes does).
+* **ABI minor 3.** A new structure: run `abi_freeze.py --holes` (only
+  `aurora_dirent` may appear); new calls also need an `abitest` group or
+  conformance `abi-current` fails on "calls never issued".
+* **Open:** one crashcheck-virtio -smp 4 timeout in the matrix (146/150
+  crashgen rounds in 300 s), not reproduced in 6 re-runs, not root-caused.
+  Not run here: release_test (signing key), soak.
+
 ## 2.0c (user-space drivers) — branch `roadmap-2.0c`, built on `roadmap-2.0b`
 
 NVMe and virtio-net run as processes by default (`nvmed`, `vnetd` in

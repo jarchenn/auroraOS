@@ -12,6 +12,118 @@
 > built on `roadmap-2.2` from `roadmap-2.1`; its section comes first.
 > **2.3 (signed system updates)** was built on `roadmap-2.3` from
 > `integration-1.6-1.8` (750bfce); its section follows 2.2's.
+> **Integration 2.0** (1.0 rc2 + 2.0b + 2.0c on the integrated tree) is the
+> next section.
+
+## Integration 2.0 (branch `integration-2.0`)
+
+`integration` (7ae194a: 1.0-rc2 + 2.0a/2.0d + 2.1/2.2/OSK + 2.3) +
+`roadmap-1.0-freeze` (7b382cb, the rest of rc2: fuzzer T-17, power_test S3
+race fix, rc2 STATUS) + `roadmap-2.0c` (ba435a7, containing 2.0b 430dc89),
+merged in that order with `--no-ff` (b874ef8, a8ccbb5). Decision D-INT-9.
+
+What changed on the merged tree (each with its test below):
+
+* **Per-device driver default (D-INT-9).** NVMe is driven by `nvmed` by
+  default; virtio-net stays with the in-kernel driver unless the boot option
+  `netdrv=user` (vnetd receive is ~95 % slower under TCG and failed
+  `network2` tcp-throughput). `make drivers` boots with `netdrv=user`.
+  Evidence: `network2` tcp-throughput passes at -smp 4 (virtio-net receive
+  4,518 KiB/s median, baseline 504) and -smp 1; boot log
+  `drivers=user netdrv=kernel`; `drivers` bind/nic-kill/iommu-drivers still
+  bind `vnetd`; `drivers` perf at -smp 1 (median of 3 boots, kernel ->
+  user): TCP receive 5,051 -> 228 KiB/s (-95.5 %), TCP send 5,780 -> 1,459
+  (-74.7 %), raw NVMe write 37,037 -> 19,608 (-47.1 %), PFS write+fsync
+  2,520 -> 2,036 (-19.2 %), ping 2.6 -> 8.4 ms.
+* **ABI 1.3** (2.0b minor 2 + 2.0c minor 3 on D-INT-7's minor 1).
+  `abi_freeze.py --check`: 1021/1021 + 270/270 frozen 1.0 lines hold.
+  `--holes`: two new 2.0c structures had implicit padding; explicit spare
+  words added (only `aurora_dirent`, frozen in 1.0, remains). `abitest`
+  gained a 1.3 group (calls 311-315): conformance `abi-current` 392/392
+  checks, 139/139 calls issued (before: "calls never issued: 311..315").
+* **Pinned 1.0 binaries on ABI minor 3:** conformance `pinned-1.0` passes
+  at -smp 1 and 4 (abitest 338/338 checks, 120 calls; posixtest, sigtest,
+  proctest, tlsalign, hello).
+* **captest forge** (test bug): parent and child shared one pipe for both
+  directions, so the child could read back its own value; failed once at
+  -smp 4 ("child value"). Two pipes now.
+* **hardware storage-irq-modes** boots with `drivers=kernel`: it checks the
+  in-kernel NVMe driver's counters, and with nvmed binding mid-test the
+  flush went through nvmed (kernel flushes=0; failed at -smp 1 and 4).
+
+### Build and host tests
+
+Commit 168e514: `tools/build.py build --variant release test panic fuzz`
+0 warnings; host tests 47/47 (incl. abi-freeze, syscall-reference,
+drvring, drvpolicy); `check --variant release` all ok.
+
+### Suite matrix (-smp 1 and -smp 4)
+
+Full matrix on 4b986c9 (two lanes in parallel, -smp 4 started 5 min
+after -smp 1; 11:40-14:35, 2 h 55 min wall; other agents' QEMU guests ran
+on the same host meanwhile). First pass: -smp 1 30/31 suites, -smp 4 28/31.
+The four failures were fixed or re-checked and the affected suites re-run
+on 168e514 (15:05-15:30): all pass. Final: 62/62 suite runs pass.
+
+| Suite | -smp 1 | time | -smp 4 | time | re-run on 168e514 |
+|---|---|---|---|---|---|
+| smoke | 5/5 | 66 s | 5/5 | 71 s |  |
+| conformance | 3/3 | 119 s | 3/3 | 123 s |  |
+| caps | 7/7 | 45 s | **FAIL** 6/7 | 46 s | smp1 7/7 (44 s); smp4 7/7 (45 s) |
+| drivers | 9/9 | 750 s | 8/8 | 232 s |  |
+| btaudio | 9/9 | 136 s | 9/9 | 137 s |  |
+| bt | 14/14 | 248 s | 14/14 | 250 s |  |
+| osk | 6/6 | 466 s | 6/6 | 475 s |  |
+| aio | 9/9 | 72 s | 9/9 | 77 s |  |
+| iommu | 7/7 | 170 s | 7/7 | 176 s |  |
+| interaction | 23/23 | 252 s | 23/23 | 248 s |  |
+| desktop | 10/10 | 82 s | 10/10 | 80 s |  |
+| storage | 5/5 | 348 s | 5/5 | 360 s |  |
+| storage2 | 8/8 | 373 s | 8/8 | 378 s |  |
+| network | 10/10 | 127 s | 10/10 | 128 s |  |
+| network2 | 8/8 | 735 s | 8/8 | 754 s |  |
+| posix | 11/11 | 679 s | 11/11 | 675 s |  |
+| smp | 8/8 | 403 s | 8/8 | 392 s |  |
+| hardware | **FAIL** 11/12 | 867 s | **FAIL** 11/12 | 623 s | smp1 12/12 (609 s); smp4 12/12 (618 s) |
+| hardening | 9/9 | 206 s | 9/9 | 184 s |  |
+| tls | 5/5 | 113 s | 5/5 | 97 s |  |
+| crashcheck-virtio | 1000 cuts x 2 pass | 119 s | **FAIL** timeout | 392 s | smp1 1000 cuts x 2 pass (112 s); smp4 1000 cuts x 2 pass (118 s); smp4 1000 cuts x 2 pass (105 s); smp4 1000 cuts x 2 pass (108 s) |
+| crashcheck-nvme | 1000 cuts x 2 pass | 173 s | 1000 cuts x 2 pass | 137 s |  |
+| power | 7/7 | 463 s | 7/7 | 368 s |  |
+| users | 4/4 | 258 s | 4/4 | 264 s |  |
+| guide | 2/2 | 143 s | 2/2 | 147 s |  |
+| media | 14/14 | 248 s | 14/14 | 259 s |  |
+| observability | 6/6 | 292 s | 6/6 | 286 s |  |
+| interaction-iommu | 23/23 | 237 s | 23/23 | 241 s |  |
+| power-iommu | 7/7 | 393 s | 7/7 | 300 s |  |
+| upgrade | 3/3 | 1093 s | 3/3 | 1192 s |  |
+| update | 5/5 | 801 s | 5/5 | 953 s |  |
+
+* **crashcheck-virtio -smp 4 timeout:** `crashgen 150` printed 146 of 150
+  rounds before the harness's 300 s timeout; no panic, no error in the
+  serial log. Not reproduced: 3 re-runs on 4b986c9 (188, 131, 119 s) and
+  3 on 168e514 (118, 105, 108 s) pass; crashcheck-nvme (now through nvmed)
+  passed at both CPU counts. Not root-caused; host load (two matrix lanes
+  plus three QEMU guests of other agents) is the likely cause but is not
+  proven.
+* **128 MiB cases (D-INT-3):** the suites no longer contain
+  `boot-uefi-128M` or `lowmem-128M` (smoke and media list 256 MiB and up),
+  so nothing to report as failed.
+* **power -smp 4 HDA bit-exact** (intermittent, seen once earlier): did
+  not recur (power and power-iommu 7/7 at both CPU counts).
+
+### Syscall fuzzing
+
+`tools/syscall_fuzz.py --seconds 1500`, fuzz build of 4b986c9, both CPU
+counts in parallel (14:35-15:01):
+
+| CPUs | wall | guest time | iterations | coverage PCs | findings |
+|---|---|---|---|---|---|
+| 1 | 1522 s | ~397 s | 19,425,514 | 1,624 | 0 (no panic, no lock-validator or UBSan report, no stall) |
+| 4 | 1525 s | ~385 s | 22,796,326 | 1,672 | 0 (same) |
+
+Not run: `release_test.py` (needs `tools/build.py release` with the
+release signing key), soak.
 
 ## 2.0c: User-space driver framework
 
