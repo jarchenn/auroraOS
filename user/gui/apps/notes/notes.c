@@ -11,9 +11,20 @@
 #include <stdio.h>
 #include <string.h>
 
+#ifdef NOTES_CODE /* 2.4: the Code editor (apps/code/code.c) is this file with syntax colours and line numbers */
+#include "../code/syntax.h"
+#define APP_ID APP_OTHER
+#define APP_TITLE "Code"
+#define GUTTER 40
+#else
+#define APP_ID APP_NOTES
+#define APP_TITLE "Notes"
+#define GUTTER 0
+#endif
+
 #define TOOLBAR_H 44
 #define FOOTER_H 26
-#define PAD 14
+#define PAD (14 + GUTTER)
 #define LINE_H 18
 #define TEXT_Y (TOOLBAR_H + 8)
 
@@ -85,7 +96,7 @@ static void update_title(void)
     if (!w)
         return;
     char t[96];
-    snprintf(t, sizeof t, "%s%s - Notes", display_name(), N.dirty ? " (edited)" : "");
+    snprintf(t, sizeof t, "%s%s - " APP_TITLE, display_name(), N.dirty ? " (edited)" : "");
     wm_set_title(w, t);
     wm_invalidate(w);
 }
@@ -227,6 +238,15 @@ static void render(struct window *w, struct surface *s)
         text_draw(s, FONT_UI, PAD, TEXT_Y, "Start typing...", t->text_dim);
     size_t row_start = 0;
     bool row_shaped = false;
+#ifdef NOTES_CODE
+    static uint8_t cls[TEXTBUF_CAP + 1];
+    int lang = syntax_lang(N.path);
+    syntax_classify(lang, N.tb.data, N.tb.len, cls);
+    int lineno = 1;
+    draw_fill(s, rect_make(0, TOOLBAR_H, GUTTER + 4, s->h - TOOLBAR_H - FOOTER_H), t->sidebar_bg);
+    if (N.tb.len == 0)
+        text_draw(s, FONT_MONO, 6, TEXT_Y, "   1", t->text_dim);
+#endif
     for (size_t i = 0; i < N.tb.len;) {
         size_t len;
         uint32_t cp = utf8_decode(N.tb.data + i, N.tb.len - i, &len);
@@ -246,6 +266,15 @@ static void render(struct window *w, struct surface *s)
                     break;
             }
             row_shaped = text_needs_shaping(N.tb.data + i, e - i);
+#ifdef NOTES_CODE
+            if ((i == 0 || N.tb.data[i - 1] == '\n') && row >= N.scroll && row < N.scroll + rows) {
+                char num[12];
+                snprintf(num, sizeof num, "%4d", lineno);
+                text_draw(s, FONT_MONO, 6, TEXT_Y + (row - N.scroll) * LINE_H, num, t->text_dim);
+            }
+            if (i == 0 || N.tb.data[i - 1] == '\n')
+                lineno++;
+#endif
             if (row_shaped && row >= N.scroll && row < N.scroll + rows)
                 text_draw_n(s, FONT_MONO, PAD, TEXT_Y + (row - N.scroll) * LINE_H, N.tb.data + i, e - i, t->text);
         }
@@ -270,9 +299,13 @@ static void render(struct window *w, struct surface *s)
             int32_t gy = TEXT_Y + (row - N.scroll) * LINE_H;
             if (in_sel)
                 draw_fill(s, rect_make(PAD + col * cw, gy - 1, cw * wcells, LINE_H), t->selection);
+#ifdef NOTES_CODE
+            uint32_t fg = in_sel ? t->sel_text : syntax_color(cls[i], t->dark);
+#else
+            uint32_t fg = in_sel ? t->sel_text : t->text;
+#endif
             if (!row_shaped)
-                text_draw_cp(s, FONT_MONO, PAD + col * cw, gy, cp == '\t' ? ' ' : cp,
-                             in_sel ? t->sel_text : t->text);
+                text_draw_cp(s, FONT_MONO, PAD + col * cw, gy, cp == '\t' ? ' ' : cp, fg);
         }
         i += len;
         col += wcells;
@@ -626,7 +659,16 @@ static void key(struct window *w, const struct key_event *e)
     case KEY_END: tb_end(&N.tb); break;
     case KEY_BACKSPACE: changed = tb_backspace(&N.tb); break;
     case KEY_DELETE: changed = tb_delete(&N.tb); break;
-    case KEY_ENTER: ok = changed = tb_insert(&N.tb, '\n'); break;
+    case KEY_ENTER:
+        ok = changed = tb_insert(&N.tb, '\n');
+#ifdef NOTES_CODE
+        { /* the new line gets the previous line's indentation */
+            size_t ls = tb_line_start(&N.tb, tb_line_start(&N.tb, N.tb.cursor) - 1);
+            for (size_t k = ls; ok && k < N.tb.len && (N.tb.data[k] == ' ' || N.tb.data[k] == '\t'); k++)
+                ok = tb_insert(&N.tb, N.tb.data[k]);
+        }
+#endif
+        break;
     case KEY_TAB:
         for (int i = 0; i < 4 && ok; i++)
             ok = changed = tb_insert(&N.tb, ' ');
@@ -841,7 +883,7 @@ static struct window *notes_open(void)
         wm_focus(w);
         return w;
     }
-    w = wm_create_ex(APP_NOTES, "Untitled - Notes", 600, 420, WINF_RESIZABLE, 200, 150, 0, 0, &ops, NULL);
+    w = wm_create_ex(APP_ID, "Untitled - " APP_TITLE, 600, 420, WINF_RESIZABLE, 200, 150, 0, 0, &ops, NULL);
     if (!w)
         return NULL;
     N.win_id = w->id;
@@ -866,4 +908,4 @@ static struct window *open_arg(const char *path)
     return w;
 }
 
-int main(int argc, char **argv) { return app_main(APP_NOTES, "Notes", open_arg, argc, argv); }
+int main(int argc, char **argv) { return app_main(APP_ID, APP_TITLE, open_arg, argc, argv); }

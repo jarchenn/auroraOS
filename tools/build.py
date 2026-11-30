@@ -412,7 +412,7 @@ GUI_SHARED = ["kernel/graphics/rect.c", "kernel/graphics/surface.c", "kernel/gra
               "kernel/lib/format.c", "kernel/fs/path.c",
               "kernel/lib/string.c"]
 GUI_APPS = ["terminal", "notes", "files", "settings", "welcome", "greeter", "viewer", "a11y", "login",  # greeter: 1.0f developer-guide example; 1.6: viewer, a11y; 1.3: login
-            "notify", "search"]  # 2.4
+            "notify", "search", "calculator", "monitor", "music", "code", "mail"]  # 2.4
 
 
 def build_gui(variant: str, cc, base_flags, udir: Path, force: bool) -> dict:
@@ -514,6 +514,7 @@ def build_initramfs(variant: str, programs: dict) -> Path:
     extra = {f"system/bin/{name}": path.read_bytes() for name, path in programs.items()}
     extra.update(userland.port_data(with_tests=(variant == "test")))
     extra["system/share/sounds/test.wav"] = sounds.test_wav()  # 0.8h
+    extra.update(sounds.music_files())  # 2.4: the Music app's sample tunes
     extra.update(update_files(variant))  # 2.3
     extra.update(media16.initramfs_files(variant))  # 1.6: CJK font, licences, sample media
     if variant == "test":  # 2.2: a 4-second sound for the Bluetooth audio suite (media keys, link drops)
@@ -623,6 +624,9 @@ def host_test_extra(stem):
     kernel-API stubs of the AML fuzzer."""
     if stem == "test_update":  # 2.3: the feed verifier lives with the updater
         return ["-I" + str(ROOT / "user/update"), str(ROOT / "user/update/feed.c"), str(ROOT / "user/update/ed25519.c")]
+    if stem == "test_apps24":  # 2.4: the portable parts of the new apps
+        return [str(ROOT / s) for s in ("user/gui/apps/calculator/calc_eval.c", "user/gui/apps/code/syntax.c",
+                                        "user/gui/apps/mail/mailproto.c", "user/gui/common/i18n.c")]
     if stem != "test_acpi_power":
         return []
     u = fetch_deps.source_dir("uacpi")

@@ -709,17 +709,36 @@ static void launch_app(int app, const char *arg);
 
 static int spawn_as(uint32_t uid, uint32_t gid, const char *home, const char *program, const char *arg, pid_t *pid)
 {
+    /* 2.4: apps get the default signal actions back: init ignores SIGINT,
+     * SIGTERM and SIGHUP and this server SIGCHLD and SIGPIPE, and ignored
+     * signals survive exec (SIGTERM could not end an app, and with SIGCHLD
+     * ignored an app's children were reaped before it could wait for them). */
+    posix_spawnattr_t at;
+    sigset_t def;
+    posix_spawnattr_init(&at);
+    sigemptyset(&def);
+    sigaddset(&def, SIGINT);
+    sigaddset(&def, SIGTERM);
+    sigaddset(&def, SIGHUP);
+    sigaddset(&def, SIGCHLD);
+    sigaddset(&def, SIGPIPE);
+    posix_spawnattr_setsigdefault(&at, &def);
+    posix_spawnattr_setflags(&at, POSIX_SPAWN_SETSIGDEF);
+    int r;
     if (uid == 0) {
         char path[64];
         snprintf(path, sizeof path, "/system/bin/%s", program);
         char *argv[3] = { (char *)program, arg && arg[0] ? (char *)arg : NULL, NULL };
-        return posix_spawn(pid, path, NULL, NULL, argv, environ);
+        r = posix_spawn(pid, path, NULL, &at, argv, environ);
+    } else {
+        char u[16], g[16];
+        snprintf(u, sizeof u, "%u", uid);
+        snprintf(g, sizeof g, "%u", gid);
+        char *argv[7] = { "runas", u, g, (char *)home, (char *)program, arg && arg[0] ? (char *)arg : NULL, NULL };
+        r = posix_spawn(pid, "/system/bin/runas", NULL, &at, argv, environ);
     }
-    char u[16], g[16];
-    snprintf(u, sizeof u, "%u", uid);
-    snprintf(g, sizeof g, "%u", gid);
-    char *argv[7] = { "runas", u, g, (char *)home, (char *)program, arg && arg[0] ? (char *)arg : NULL, NULL };
-    return posix_spawn(pid, "/system/bin/runas", NULL, NULL, argv, environ);
+    posix_spawnattr_destroy(&at);
+    return r;
 }
 
 static bool session_active(void) { return session.active; }

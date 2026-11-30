@@ -397,9 +397,8 @@ def s_search_index(d):
     d.g.wait_for(r"@@NOTES_LOAD path=/home/probe1-\S+ result=0", timeout=20, since=since)
     close_all(d)
     gs = ", ".join(f"{g} ms" for g, _, _ in probes)
-    hs = ", ".join(f"{h} ms" for _, h, _ in probes)
-    return (f"{entries} entries indexed at login; 3 new files found after {gs} of guest time (CLOCK_MONOTONIC_RAW; "
-            f"host wall clock from the Enter key to the answer {hs}; TCG runs ~{TCG_SLOWDOWN}x slower than real time, so the guest "
+    return (f"{entries} entries indexed at login; 3 new files found after {gs} of guest time (CLOCK_MONOTONIC_RAW, HPET; "
+            f"TCG runs ~{TCG_SLOWDOWN}x slower than real time, so the guest "
             f"figure is the real-time estimate); rename and remove followed; Search window found and opened the "
             f"file with the keyboard; {r}")
 
@@ -519,6 +518,234 @@ def s_files_snapshots(d):
             f"the old content ({m.group(1)} bytes, the file now holds the newer text); {r}")
 
 
+# ---------------------------------------------------------------------------
+# apps: each opened from the Apps menu and used with the keyboard only
+
+def s_app_calculator(d):
+    launch_menu(d, "Calculator", "Calculator")
+    since = d.g.mark()
+    d.g.type_text("12*(3+4)-5/2\n")
+    m = d.g.wait_for(r'@@CALC expr="12\*\(3\+4\)-5/2" err=0 result="([^"]*)"', timeout=20, since=since)
+    check(m.group(1) == "81.5", f"12*(3+4)-5/2 = {m.group(1)}")
+    r = [win_golden_masked(d, "app-calculator", "Calculator")]
+    since = d.g.mark()
+    d.g.key("ctrl", "c")
+    d.g.wait_for(r'@@CLIP_SET len=4 crc=\w+ from=Calculator', timeout=10, since=since)
+    # the buttons from the keyboard: Escape (C), arrows to 7, Space
+    since = d.g.mark()
+    d.g.key("esc")
+    d.g.wait_for(r"@@CALC clear", timeout=10, since=since)
+    d.g.key("down")
+    d.g.wait_for(r"@@CALC focus=7", timeout=10, since=since)
+    d.g.key("spc")
+    d.g.type_text("^2=")
+    d.g.wait_for(r'@@CALC expr="7\^2" err=0 result="49"', timeout=10, since=since)
+    d.g.type_text("+1\n")  # an operator continues from the result
+    d.g.wait_for(r'@@CALC expr="49\+1" err=0 result="50"', timeout=10, since=since)
+    d.g.key("esc")
+    d.g.type_text("1/0\n")
+    d.g.wait_for(r'@@CALC expr="1/0" err=3 result="Division by zero"', timeout=10, since=since)
+    d.g.type_text("2^0.5*2^0.5\n")
+    m = d.g.wait_for(r'@@CALC expr="2\^0.5\*2\^0.5" err=0 result="([^"]*)"', timeout=10, since=since)
+    close_all(d)
+    return "; ".join(r) + f"; 12*(3+4)-5/2 = 81.5 (copied), button 7 by arrows+Space, 7^2 = 49, +1 = 50, 1/0 refused, " \
+                          f"2^0.5*2^0.5 = {m.group(1)}"
+
+
+def s_app_monitor(d):
+    launch_menu(d, "Calculator", "Calculator")
+    launch_menu(d, "System Monitor", "Monitor")
+    m = d.g.wait_for(r"@@MONITOR procs=(\d+) cpus=(\d+) free_pages=(\d+)", timeout=20)
+    since = d.g.mark()
+    for _ in range(2):  # CPU time -> Memory -> PID
+        d.g.type_text("s")
+    d.g.wait_for(r"@@MONITOR procs=\d+ cpus=\d+ free_pages=\d+ sort=PID", timeout=10, since=since)
+    w = window(d, "Monitor")
+    r = [golden(d, "app-monitor", (w["x"], w["y"] + TITLE_H + 136, w["w"], 22))]
+    found = None
+    for _ in range(40):
+        s2 = d.g.mark()
+        d.g.key("down")
+        mm = d.g.wait_for(r"@@MONITOR_SELECT pid=(\d+) name=(\S+)", timeout=10, since=s2)
+        if mm.group(2) == "calculator":
+            found = mm.group(1)
+            break
+    check(found, "the calculator process is not in the list")
+    since = d.g.mark()
+    d.g.key("delete")
+    d.g.wait_for(rf"@@MONITOR_KILL pid={found} result=0", timeout=10, since=since)
+    d.g.wait_for(r"@@CLIENT_GONE app=Calculator", timeout=20, since=since)
+    since = d.g.mark()
+    d.g.type_text("p")
+    d.g.wait_for(r"@@MONITOR paused=1", timeout=10, since=since)
+    close_all(d)
+    return (f"{m.group(1)} processes on {m.group(2)} CPU(s), {m.group(3)} free pages; sorted by S (CPU, memory, "
+            f"PID); Down selected the calculator (pid {found}), Delete ended it (its window closed); P paused; "
+            + "; ".join(r))
+
+
+def s_app_music(d):
+    launch_menu(d, "Music", "Music")
+    m = d.g.wait_for(r"@@MUSIC tracks=(\d+)", timeout=20)
+    check(int(m.group(1)) >= 3, f"{m.group(1)} tracks")
+    r = [win_golden_masked(d, "app-music", "Music")]
+    since = d.g.mark()
+    d.g.key("ret")
+    d.g.wait_for(r"@@MUSIC play index=0 path=/system/share/music/(\S+) ms=1500", timeout=20, since=since)
+    d.g.wait_for(r"@@PLAY_FILE i=0 path=/system/share/music/", timeout=20, since=since)
+    d.g.type_text(" ")
+    d.g.wait_for(r"@@MUSIC paused=1", timeout=10, since=since)
+    d.g.type_text(" ")
+    d.g.wait_for(r"@@MUSIC paused=0", timeout=10, since=since)
+    d.g.type_text("n")
+    d.g.wait_for(r"@@MUSIC play index=1 ", timeout=10, since=since)
+    # track 1 plays to its end; the next one starts by itself
+    d.g.wait_for(r"@@MUSIC end index=1 status=0", timeout=60, since=since)
+    d.g.wait_for(r"@@MUSIC play index=2 ", timeout=10, since=since)
+    d.g.type_text("x")
+    d.g.wait_for(r"@@MUSIC stop index=2", timeout=10, since=since)
+    close_all(d)
+    return "; ".join(r) + "; Enter played track 1 (play reported the file), Space paused and resumed, N skipped, " \
+                          "track 2 played to its end (play exited 0) and track 3 followed, X stopped"
+
+
+CODE_LINES = ["#include <stdio.h>", "/* demo */", "int main(void)", "{", "\tprintf(\"hi %d\\n\", 42);", "return 0;"]
+CODE_TEXT = '#include <stdio.h>\n/* demo */\nint main(void)\n{\n    printf("hi %d\\n", 42);\n    return 0;\n}\n'
+
+
+def s_app_code(d):
+    launch_menu(d, "Code Editor", "Code")
+    since = d.g.mark()
+    for i, line in enumerate(CODE_LINES):
+        if line.startswith("\t"):
+            d.g.key("tab")
+            line = line[1:]
+        d.g.type_text(line + "\n")
+    for _ in range(4):  # the auto-indent of the closing brace's line
+        d.g.key("backspace")
+    d.g.type_text("}\n")
+    s2 = d.g.mark()
+    d.g.key("ctrl", "s")
+    d.g.wait_for(r"@@DIALOG kind=save", timeout=10, since=s2)
+    d.g.type_text("hello.c\n")
+    m = d.g.wait_for(r"@@NOTES_SAVE path=(\S+) result=0 len=(\d+) crc=(\w+)", timeout=20, since=s2)
+    want_crc = f"{__import__('zlib').crc32(CODE_TEXT.encode()) & 0xFFFFFFFF:08x}"
+    check((int(m.group(2)), m.group(3)) == (len(CODE_TEXT), want_crc),
+          f"saved {m.group(2)} bytes crc {m.group(3)}, want {len(CODE_TEXT)} {want_crc}")
+    time.sleep(0.5)
+    r = win_golden_masked(d, "app-code", "Code")
+    close_all(d)
+    return (f"typed a C program (Tab, auto-indent kept the body's indentation), saved {m.group(1)} with Ctrl+S: "
+            f"{m.group(2)} bytes, CRC {m.group(3)} = the expected text; colours after saving as .c; {r}")
+
+
+def s_app_images(d):
+    launch_menu(d, "Images", "Images")
+    since = d.g.mark()
+    d.g.key("ctrl", "o")
+    d.g.wait_for(r"@@DIALOG kind=open", timeout=10, since=since)
+    d.g.key("esc")
+    d.g.wait_for(r"@@DIALOG_DONE result=cancel", timeout=10, since=since)
+    since = d.g.mark()
+    term(d, "open /system/share/images/aurora-alpha.png")
+    d.g.wait_for(r"@@VIEWER_LOAD path=/system/share/images/aurora-alpha.png result=0", timeout=20, since=since)
+    wait_focus(d, "Images", since)
+    since = d.g.mark()
+    d.g.type_text("1")
+    d.g.wait_for(r"@@VIEWER_ZOOM zoom=100", timeout=10, since=since)
+    r = win_golden_masked(d, "app-images", "Images")
+    d.g.key("right")
+    d.g.wait_for(r"@@VIEWER_LOAD path=/system/share/images/\S+ result=0", timeout=10, since=since)
+    close_all(d)
+    return f"Ctrl+O and Escape on the open dialog; opened from the Terminal; 1 = actual size, Right = next image; {r}"
+
+
+def mail_fill_account(d, imap_port, smtp_port):
+    import mail_test_server as ms
+    since = d.g.mark()
+    for i, v in enumerate([ms.USER, ms.PASSWORD, f"{ms.HOST}:{imap_port}", f"{ms.HOST}:{smtp_port}", "10.0.2.2"]):
+        if i:
+            d.g.key("tab")
+        d.g.type_text(v)
+    d.g.key("ret")
+    return since
+
+
+def s_app_mail(d):
+    import zlib
+    import mail_test_server as ms
+    from tls_test import OPENSSL
+    key, chain = ms.make_cert(SHOTS / "mail-certs", OPENSSL)
+    srv = ms.MailServer(key, chain, ms.sample_inbox())
+    try:
+        # 1. the server's CA is not trusted yet: the Mail app refuses it
+        launch_menu(d, "Mail", "Mail")
+        d.g.wait_for(r"@@MAIL_VIEW account", timeout=20)
+        since = mail_fill_account(d, srv.imap_port, srv.smtp_port)
+        m = d.g.wait_for(r"@@MAIL_STATUS err=1 msg=(.*)", timeout=60, since=since)
+        check("not trusted" in m.group(1), f"an untrusted server was not refused: {m.group(1)}")
+        check(not srv.logins, f"credentials reached an untrusted connection: {srv.logins}")
+        close_all(d)
+        # 2. trust the test CA (as a user would add a CA), start again: the account is remembered
+        term(d, "cp /system/etc/update/ca.pem /home/.mail-ca.pem")
+        close_all(d)
+        since = d.g.mark()
+        launch_menu(d, "Mail", "Mail")
+        d.g.wait_for(r"@@MAIL_STATUS err=0 msg=2 messages", timeout=60, since=since)
+        items = re.findall(r'@@MAIL_ITEM seq=(\d+) from="([^"]*)" subject="([^"]*)"', d.g.serial()[since:])
+        check([i[2] for i in items] == ["Lunch on Friday", "Nightly build passed"], f"inbox: {items}")
+        r = [win_golden_masked(d, "app-mail-inbox", "Mail")]
+        # 3. open the newest message (first row)
+        since = d.g.mark()
+        d.g.key("ret")
+        m = d.g.wait_for(r"@@MAIL_OPEN seq=2 len=(\d+) crc=(\w+)", timeout=60, since=since)
+        body = srv.inbox[1].partition(b"\r\n\r\n")[2]
+        check((int(m.group(1)), m.group(2)) == (len(body), f"{zlib.crc32(body) & 0xFFFFFFFF:08x}"),
+              f"message body {m.group(1)} bytes crc {m.group(2)}, host {len(body)}")
+        r.append(win_golden_masked(d, "app-mail-message", "Mail"))
+        # 4. reply (Ctrl+R): the text starts below the quote
+        since = d.g.mark()
+        d.g.key("ctrl", "r")
+        d.g.wait_for(r"@@MAIL_VIEW compose", timeout=10, since=since)
+        d.g.type_text("Thanks!")
+        d.g.key("ctrl", "ret")
+        m = d.g.wait_for(r"@@MAIL_SENT ok=(\d) ?(.*)", timeout=60, since=since)
+        check(m.group(1) == "1", "the reply was not sent: " + d.g.serial()[since:][-400:])
+        # 5. a new message whose text has a line starting with a dot
+        since = d.g.mark()
+        d.g.key("ctrl", "n")
+        d.g.wait_for(r"@@MAIL_VIEW compose", timeout=10, since=since)
+        d.g.type_text("grace@aurora.test")
+        d.g.key("tab")
+        d.g.type_text("Friday")
+        d.g.key("tab")
+        text = "Noon is fine.\n.see you there\nAda"
+        for i, ln in enumerate(text.split("\n")):
+            if i:
+                d.g.key("ret")
+            d.g.type_text(ln)
+        d.g.key("ctrl", "ret")
+        m = d.g.wait_for(r"@@MAIL_SENT ok=1 to=grace@aurora.test len=(\d+) crc=(\w+)", timeout=60, since=since)
+        time.sleep(0.5)
+        check(len(srv.sent) == 2, f"the server received {len(srv.sent)} messages")
+        frm, rcpt, data = srv.sent[1]
+        head, _, sent_body = data.partition(b"\r\n\r\n")
+        want = text.replace("\n", "\r\n").encode() + b"\r\n"
+        check(sent_body == want, f"body on the server {sent_body!r}, typed {want!r}")
+        check(b"Subject: Friday\r\n" in head and rcpt == ["<grace@aurora.test>"] and frm == f"<{ms.USER}>",
+              f"envelope {frm} {rcpt}, headers {head[:200]!r}")
+        reply = srv.sent[0][2]
+        check(b"Subject: Re: Nightly build passed" in reply and b"> All 42 suites passed." in reply
+              and b"Thanks!" in reply and srv.sent[0][1] == ["<ci@aurora.test>"], f"reply {reply[:300]!r}")
+        close_all(d)
+        return ("an untrusted certificate was refused before any credential was sent; with the test CA trusted: "
+                f"LOGIN, 2 messages listed, message 2 fetched byte-identical ({len(body)} bytes); a reply and a new "
+                f"message sent over SMTPS (AUTH PLAIN), the second body arrived byte-identical incl. a dot-stuffed "
+                f"line; logins {srv.logins}; " + "; ".join(r))
+    finally:
+        srv.stop()
+
+
 DESKTOP = [
     ("wm-desktops", s_wm_desktops),
     ("wm-snap-tile", s_wm_snap_tile),
@@ -526,6 +753,12 @@ DESKTOP = [
     ("search-index", s_search_index),
     ("files-preview", s_files_preview),
     ("files-snapshots", s_files_snapshots),
+    ("app-calculator", s_app_calculator),
+    ("app-monitor", s_app_monitor),
+    ("app-music", s_app_music),
+    ("app-code", s_app_code),
+    ("app-images", s_app_images),
+    ("app-mail", s_app_mail),
 ]
 
 
@@ -562,7 +795,7 @@ def main():
         with open(disk, "wb") as fh:
             fh.truncate(32 << 20)
         g = Guest(IMG, memory="512M", name="desktop24", keep_dir=OUT / "desktop24-guest", smp=args.smp,
-                  data_disk=str(disk))
+                  data_disk=str(disk), network=True)  # network: the Mail and print servers on the host
         try:
             g.start()
             d = Desktop(g)
