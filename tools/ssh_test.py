@@ -359,7 +359,9 @@ def c_pty():
         ch.resize_pty(width=100, height=40)
         ch.sendall(b"stty size; echo E\"\"2\n")
         t = until(r"^E2\r?$")
-        check(re.search(r"^40 100\r?$", t, re.M), f"after window change: {t[-500:]!r}")
+        # typeahead: the command can be echoed before the shell's prompt, so
+        # the output may follow "$ " on its line (as /dev/tty does above)
+        check(re.search(r"(^|\$ )40 100\r?$", t, re.M), f"after window change: {t[-500:]!r}")
         ch.sendall(b"id; echo E\"\"3\n")
         t = until(r"^E3\r?$")
         check("uid=1000(alice)" in t, t[-300:])
