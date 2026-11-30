@@ -550,6 +550,191 @@ the old one.
   there; signals need no protocol change ahead of the 1.0b interface
   freeze. The cost is two `rdtsc` per frame.
 
+<!-- 1.0a/1.0b/1.0c/1.0h decisions (freeze, interfaces, conformance, release
+     candidates; branch roadmap-1.0-freeze). D-1.0-20 and up. -->
+
+## D-1.0-20: what the 1.0 freeze covers
+
+* **Choice:** the 1.0 interface freeze covers the ABI of the integrated
+  tree it was made on (`integration-1.6-1.8`: 0.8, 0.9, 1.0d-g, 1.3, 1.4,
+  1.5, 1.6, 1.7, 1.8), tagged `1.0-rc1`. The 1.x features were built in
+  parallel before the freeze, so their calls (140-145, 180-182, 200-202,
+  220, 240-253, 260-263), device nodes and protocol messages are part of
+  ABI 1.0. Everything merged after this point (1.1's calls 280-299, 2.0a/
+  2.0d's 320-322, 2.1) may only add, and raises the minor version. 2.0 is
+  the one release allowed to break the ABI, and does so through a
+  compatibility layer that keeps 1.x binaries running.
+* **Rules:** 1.x adds only; removal only after deprecation, and only in
+  2.0; on-disk formats migrate forward and older releases refuse newer
+  formats without writing (`docs/abi/README.md`).
+* **Alternatives:** freeze the 0.9 ABI and treat 1.3-1.8 as 1.1 additions
+  (their numbers and structures would be "added" retroactively, with no
+  release that ever had the smaller ABI); freeze later, after 1.1 (the
+  release candidate would ship an unfrozen ABI).
+* **Why:** the tree that becomes 1.0 is this one; the freeze has to
+  describe what 1.0 actually ships.
+
+## D-1.0-21: a frozen, machine-checked table instead of a description
+
+* **Choice:** `tools/abi_freeze.py --write 1.0` probes the headers with the
+  host compiler once and writes `tests/abi/abi-1.0.h` and `proto-1.0.h`:
+  size and alignment of every structure, offset and size of every member
+  (nested ones included), the value of every enum constant and integer
+  macro. Each line is a `_Static_assert` in the kernel, libc, the display
+  protocol code and the host test `test_abi.c`. The tables are never
+  regenerated; a later release writes its own table of additions. Not
+  frozen: end-of-range markers (`SYS_COUNT*`, `*_COUNT`, `A11Y_NROLES`),
+  the minor version numbers, and members named `spare*`, `reserved*` or
+  `pad*` (room that 1.x may name; the structure's size stays frozen).
+* **Alternatives:** a hand-written list (incomplete as soon as someone
+  forgets a field); comparing against a JSON description at test time only
+  (a change would build and fail later; the static asserts stop it at the
+  first compile, in every component that uses the ABI).
+* **Why:** the check runs where the mistake would happen, and the table
+  is complete by construction. A deliberately changed `aurora_stat` fails
+  to compile with "ABI: sizeof(struct aurora_stat) changed".
+
+## D-1.0-22: room in structures and refused unknown bits
+
+* **Choice:** every structure that can grow ends in `spare` words: output
+  structures are zeroed by the kernel (the kernel already `memset`s every
+  one it fills; checked by `abitest` with 0xAB-filled buffers), input
+  structures' spare words must be zero (`EINVAL`). The two implicit holes
+  (`aurora_spawn` before `sigmask`, `aurora_netinfo` before `rx_packets`)
+  became explicit `pad` fields. Descriptor-creating calls refuse flags
+  other than `O_NONBLOCK`/`O_CLOEXEC` (`SYS_DUP3`: `O_CLOEXEC`).
+  Stream records (`aurora_input_event`, `aurora_trace_rec`,
+  `aurora_prof_sample`, `aurora_dirent`) and newlib-shaped structures
+  (`termios`, `winsize`, `pollfd`, `timespec`, `rlimit`, `sigaction`) keep
+  their size.
+* **Alternatives:** a size or version field in every structure (more
+  code in every handler and every caller, for the same effect); nothing
+  (1.1 could never add a field to `stat` without a new call).
+* **Why:** a 1.x kernel writing a grown structure into a 1.0 program's
+  buffer would overrun it; with spare words the size never changes. Input
+  spare words must be zero or old programs' garbage would be read as a
+  new option. Unknown flags were silently ignored before: `dup3` with a bad
+  flag even duplicated the descriptor (found by `abitest`).
+
+## D-1.0-23: a version in every IPC message
+
+* **Choice:** display protocol: the header's former `reserved` field is
+  `version` = `(major << 8) | minor` (1.0 = `0x100`); receivers drop other
+  major versions (the server answers `S_ERROR` "version"), ignore unknown
+  types, accept longer payloads and must accept the 1.0 payload length of
+  every 1.0 message. Audio protocol: every message starts with tag and
+  version byte (`MIX_PROTO_VERSION` 1; only a new major changes it).
+* **Alternatives:** a version only in `C_HELLO` (already there: a server
+  could not tell a stray message of another version from a new message
+  type); a length-prefixed TLV encoding (a redesign at the freeze).
+* **Why:** per-message versions cost two bytes and let every receiver
+  check what it parses, which the 1.0b roadmap asks for; the header had a
+  free field.
+
+## D-1.0-24: the soak and what "back to the baseline" means
+
+* **Choice:** `tools/soak_test.py` boots the test image at -smp 4 with a
+  data disk and networking and repeats a cycle (two `fsstress` writers,
+  a TCP echo, three app windows opened and closed with mouse and wheel
+  input, `forktest 100`, `posixtest`, a pipeline), each followed by
+  `memwatch` on the quiet desktop. The baseline is the quiet sample after
+  the first cycle; the Terminal's scrollback is filled first. Each cycle
+  reuses the same two `fsstress` directories. The run passes when there
+  was no panic, lock-validator or UBSan report, every workload check
+  passed, and the last quiet sample's free pages are at or above the
+  baseline. An idle check (600 guest-seconds by default) runs first.
+* **Finding:** the first version of the soak gave each cycle new
+  directories and lost about 120 pages per cycle. That was the disk's
+  content (9,072 bytes of kernel heap per new `fsstress` directory, held
+  by the VFS like any file), not a leak: measured piece by piece, every
+  workload part leaves the kernel heap's used bytes unchanged. Reusing the
+  directories makes the workload the same every cycle, which is what the
+  requirement compares. The remaining loss was the kernel heap's
+  high-water mark (D-1.0-25).
+* **Why:** a soak that grows the disk measures the disk.
+
+## D-1.0-25: the kernel heap gives back its free top
+
+* **Finding:** with the heap's used bytes constant, the free-page count
+  still fell in steps (+472 KiB mapped in one cycle, +1.4 MiB over 19
+  cycles of the pre-fix soak): the heap only grew, and a burst of large
+  buffers left its pages mapped for good.
+* **Choice:** `heap_trim_begin`/`heap_trim_end` (portable core, host
+  test `heap_trim_returns_free_top`) cut the free last block above a page
+  boundary 64 KiB past its start into a hole block; `kheap_trim()` unmaps
+  the hole (all but its first page), shoots down the other CPUs' TLB
+  entries and frees the pages, then gives the first page back as free
+  space if the hole is still last (otherwise the hole stays as a used
+  block). It runs after a dead task's kernel stack is freed (`reap_dead`)
+  and once a second in the boot CPU's idle task, both with no spinlock
+  held, as a TLB shootdown requires, and only when at least 128 KiB come
+  back.
+* **Alternatives:** releasing free pages anywhere in the heap (needs
+  per-page commit tracking for every block); a slab layer; accepting the
+  high-water mark (the soak's rule would fail on any new peak).
+* **Why:** large transient buffers are allocated at the top, where
+  trimming finds them; the heap stays one contiguous region and its
+  allocator unchanged. Fragmentation in the middle still keeps pages
+  (KNOWN-ISSUES.md).
+
+## D-1.0-26: 128 MiB is not a 1.0 target for the full image
+
+* **Choice:** D-INT-3 is triaged as a known issue: the full desktop image
+  needs 256 MiB; the 128 MiB UEFI boot (smoke `boot-uefi-128M`, media
+  `lowmem-128M`) is reported as failing and moves to post-1.0 (loading
+  bulky data from a disk partition).
+* **Alternatives:** dropping CJK or the sample media from the image
+  (removes 1.6 features); a second compressor in the kernel and Limine
+  layout changes at the freeze (risk to the installer's ESP format).
+* **Why:** the failure is Limine refusing to load before the kernel runs:
+  no crash, no data loss; every other memory size works.
+
+## D-1.0-27: pinned 1.0 binaries, carried unchanged by test images
+
+* **Choice:** `tests/pinned-1.0/` holds the stripped binaries of
+  `abitest`, `posixtest`, `sigtest`, `proctest`, `tlsalign` and `hello`
+  as built on the freeze tree (identical in the release and test
+  variants), a `SHA256SUMS` file and a `MANIFEST` of how to run each and
+  what it must print. `tools/build.py` checks them against `SHA256SUMS`
+  and puts them byte for byte into every test image under
+  `/system/bin/pinned-1.0/`; `make conformance` checks the hashes again,
+  compares the image's copies by CRC-32 in the guest and runs them against
+  the build under test.
+* **Alternatives:** rebuilding them from the freeze commit (needs the 1.0
+  toolchain and a second checkout in every run); a USB stick (tried first:
+  removable media are never executable, files there are 0444/0666 by
+  design, and that is the right policy); `/home` or `/tmp` (64 KiB per
+  file). The test image's initramfs grows by about 0.25 MB compressed;
+  the release image does not carry them.
+* **Why:** committed binaries cannot drift with the tree, and every later
+  test build runs them.
+
+## D-1.0-28: release candidates
+
+* **Choice:** the version string is `1.0.0-rc1`; the local annotated tag
+  `1.0-rc1` marks the release-candidate commit; `make release` builds the
+  artifacts with the 1.0d tooling (reproducible, `SHA256SUMS` signed with
+  the key outside the tree). The tag is not pushed.
+* **Why:** the release notes, `uname` and the installer's boot menu name
+  the candidate, so a report can be matched to a build.
+
+## D-1.0-29: S3 waits until every AP has parked
+
+* **Finding:** power `s3-100-cycles-devices` at -smp 4 failed on the
+  integrated tree (cycle 77 of the 1.0-rc1 matrix: `entering S3 (2 AP(s)
+  parked)` with three APs, `@@SUSPEND_RESUMED aps=3 parked=2`).
+  `smp_park_self` clears `park_request`, flushes the caches with `WBINVD`
+  and only then sets `parked`; `smp_park_aps` returned as soon as every
+  request was cleared, so the BSP could program the sleep registers while
+  an AP was still flushing. QEMU restarted all three APs at resume, so the
+  only symptom was the count; on a real machine the AP's dirty cache lines
+  could have been lost. The race exists since 1.4 (d9e7040); the merged
+  tree's timing exposed it.
+* **Choice:** `smp_park_aps` remembers which APs it asked and waits (same
+  2 s limit) until each has set `parked` (acquire load).
+* **Why:** `parked` is the AP's last store before halting with interrupts
+  off, so it is the only signal that the AP is done.
+
 <!-- 1.0e/1.0f decisions (D-1.0-50 and up; D-1.0-1 and up belong to the
      1.0d/1.0g work on another branch). -->
 
@@ -1842,6 +2027,37 @@ D-0.9-N so the two sets never collide.
 * **Power on the IOMMU lane (q35):** `s3-seabios` and `gpe-notify` report
   SKIP there (q35 has no PIIX hot-plug GPE; the SeaBIOS S3 path is the pc
   machine's); both run on the pc lane.
+
+## D-INT-7: merging the 1.0 freeze into 2.0d/2.1/2.2/OSK
+
+* **One S3 park fix:** 1.0-freeze's da8372c (D-1.0-29, a bitmask of the
+  APs asked to park, waiting for every one of them) replaces the
+  integration's ab428cf; the integration's `parked` wait was the same
+  race.
+* **Mixer protocol:** every message 2.2 added (`Q q K k`, the sink's
+  `O o p a F v m X`) carries 1.0b's header `[tag, MIX_PROTO_VERSION]`
+  (`mixproto.h`); the mixer checks the version before the sink handler, so
+  a pre-1.0 sink is refused with `E` `MIX_E_VERSION` like any client. The
+  tags are listed in `docs/abi/audio-protocol.md`. Clients: `play`, btd's
+  `btaudio.c`, Settings.
+* **Display protocol:** the OSK branch had appended three bytes to
+  `struct m_settings`, which the 1.0 table freezes at 616 bytes. They move
+  to a new `struct m_settings_osk` (with `spare` words) that the server
+  appends to the `S_SETTINGS` payload; the client library passes it to the
+  settings callback (zero from a server that sends only the 1.0 length).
+  `PROTO_MINOR` is 1 (`C_SET_OSK` and the appendix are additions).
+* **System-call ABI:** `AURORA_ABI_MINOR` is 1: 2.0d's rings (320-322),
+  2.1's `/dev/usbraw` and `/dev/inputinject` ioctls, the OSK's
+  `AURORA_INPUT_KEYS_SEEN`, `AURORA_CLOCK_MONOTONIC_RAW`, `ETIME` (62) and
+  `ECANCELED` (140), which collide with no 1.0 errno. 2.1's
+  `struct aurora_usbraw_control` had 4 bytes of implicit padding
+  (`abi_freeze.py --holes`); they are now `reserved0`, refused when non-zero.
+  `abitest` has a group `1.1` (`CLOCK_MONOTONIC_RAW`; rings: setup, NOP, a refused SQE, enter's flags,
+  stats, unmap), so `make conformance` issues every call number again.
+* **No 1.1 table yet:** `tests/abi/abi-1.1.h` and `proto-1.1.h` are written
+  once, when 1.1 is cut (`abi_freeze.py --write 1.1`), after roadmap-1.1
+  (calls 280-299) is in; until then `abi_freeze.py --check` lists these
+  additions as new and the 1.0 tables keep holding.
 
 <!-- 1.7 decisions (storage expansion, branch roadmap-1.7) -->
 

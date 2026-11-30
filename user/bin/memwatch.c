@@ -8,7 +8,7 @@
  *             user resident KiB U -> V, kernel tables +T, unaccounted P pages
  *
  * "unaccounted" is the free-page loss that neither the kernel heap, the
- * kernel's page tables nor user resident memory explains. Exit status 0 when the free count is back at
+ * kernel's page tables nor user resident memory explains. Exit status 0 when the free count is at or above
  * its first sample. */
 #include <stdio.h>
 #include <stdlib.h>
@@ -93,5 +93,5 @@ int main(int argc, char **argv)
            secs, (unsigned long long)first.free, (unsigned long long)s.free, dfree,
            (unsigned long long)(first.heap_mapped / 1024), (unsigned long long)(s.heap_mapped / 1024),
            (unsigned long long)first.user_kib, (unsigned long long)s.user_kib, dtab, -dfree - dheap - duser - dtab);
-    return s.free == first.free ? 0 : 1;
+    return s.free >= first.free ? 0 : 1; /* 1.0a: none lost (the heap may give pages back) */
 }

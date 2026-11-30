@@ -10,6 +10,8 @@
 #define MAGIC_USED 0xA110C8EDu
 #define MAGIC_FREE 0xF4EEB10Cu
 #define MAGIC_QUAR 0x0BADF4EEu /* 0.9c: freed, waiting in quarantine */
+#define MAGIC_HOLE 0x401E401Eu /* 1.0a: given back to the page allocator (heap_trim_*) */
+#define TRIM_PAGE 4096u
 #define REDZONE_MIN 16u        /* at least this many guard bytes after a payload */
 #define BYTE_REDZONE 0xFAu
 #define BYTE_FREED 0xDDu
@@ -326,7 +328,8 @@ bool heap_check(struct heap *h)
     size_t used = 0, live = 0;
     while (a < h->end) {
         struct heap_block *b = (struct heap_block *)a;
-        if ((b->magic != MAGIC_USED && b->magic != MAGIC_FREE && b->magic != MAGIC_QUAR) || b->size < MIN_BLOCK ||
+        if ((b->magic != MAGIC_USED && b->magic != MAGIC_FREE && b->magic != MAGIC_QUAR && b->magic != MAGIC_HOLE) ||
+            b->size < MIN_BLOCK ||
             (b->size & (HEAP_ALIGN - 1)) || a + b->size > h->end || b->prev_size != prev) {
             corrupt(h, "heap_check: inconsistent block", b);
             return false;
@@ -343,4 +346,49 @@ bool heap_check(struct heap *h)
         return false;
     }
     return true;
+}
+
+/* ---- 1.0a: giving the free top back (heap.h) ------------------------------ */
+
+bool heap_trim_begin(struct heap *h, size_t keep_slack, size_t min_release, uintptr_t *lo, uintptr_t *hi)
+{
+    if (h->trimming)
+        return false;
+    struct heap_block *b = last_block(h);
+    if (!b || b->magic != MAGIC_FREE)
+        return false;
+    uintptr_t cut = ALIGN_UP((uintptr_t)b + MIN_BLOCK + keep_slack, TRIM_PAGE);
+    if (cut >= h->end || h->end - cut < TRIM_PAGE + min_release)
+        return false;
+    list_remove(h, b);
+    b->size = cut - (uintptr_t)b;
+    list_push(h, b);
+    struct heap_block *hole = (struct heap_block *)cut;
+    hole->magic = MAGIC_HOLE;
+    hole->size = h->end - cut;
+    hole->prev_size = b->size;
+    hole->requested = 0;
+    hole->next = hole->prev = NULL;
+    h->trimming = true;
+    *lo = cut;
+    *hi = h->end;
+    return true;
+}
+
+void heap_trim_end(struct heap *h, uintptr_t lo, uintptr_t hi)
+{
+    struct heap_block *hole = (struct heap_block *)lo;
+    h->trimming = false;
+    if (hole->magic != MAGIC_HOLE || hole->size != hi - lo) {
+        corrupt(h, "heap_trim_end: hole block changed", hole);
+        return;
+    }
+    h->stats.mapped_bytes -= hi - lo - TRIM_PAGE;
+    h->stats.trimmed_bytes += hi - lo - TRIM_PAGE;
+    h->stats.trims++;
+    if (next_phys(h, hole))
+        return; /* the heap grew past it: the hole stays */
+    h->end = lo + TRIM_PAGE;
+    hole->size = TRIM_PAGE;
+    real_free(h, hole); /* merges with the free block before it */
 }

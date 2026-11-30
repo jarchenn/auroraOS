@@ -24,7 +24,19 @@
 #include <stddef.h>
 
 #define DISPLAY_SOCKET "system.display"
-#define PROTO_VERSION 1
+/* 1.0b: every message carries the protocol version in its header
+ * (msg_hdr.version = PROTO_VERSION). The major number changes only when
+ * an existing message changes meaning or layout (not in 1.x); the minor
+ * number counts additions (new message types, fields appended to a
+ * payload). Receivers drop a message whose major number is not
+ * PROTO_MAJOR (the server answers S_ERROR "version"), ignore message
+ * types they do not know, and accept payloads longer than the structure
+ * they know. Messages from before 1.0 have version 0 and are dropped.
+ * docs/abi/display-protocol.md is the reference. */
+#define PROTO_MAJOR 1
+#define PROTO_MINOR 1 /* 1.1: C_SET_OSK, the m_settings_osk appendix */
+#define PROTO_VERSION ((PROTO_MAJOR << 8) | PROTO_MINOR)
+#define PROTO_VERSION_MAJOR(v) ((unsigned)(v) >> 8)
 #define PROTO_MAX_MSG 65536
 #define CLIP_MAX 60000 /* clipboard payload per message */
 
@@ -81,8 +93,8 @@ enum msg_type {
 
 struct msg_hdr {
     uint16_t type;
-    uint16_t reserved;
-    uint32_t win; /* the app's window id (0 = none) */
+    uint16_t version; /* PROTO_VERSION (1.0b; was reserved, 0) */
+    uint32_t win;     /* the app's window id (0 = none) */
 };
 
 #define WINF_RESIZABLE 1u
@@ -199,11 +211,15 @@ struct m_settings {
     char imes[4][32];      /* available engines */
     uint32_t nimes;
     uint32_t noutputs;     /* displays */
-    /* OSK */
-    uint8_t osk_mode;      /* 0 auto, 1 on, 2 off */
-    uint8_t osk_visible;
-    uint8_t osk_keyboard_seen; /* a physical keyboard sent a key since boot */
-    uint8_t osk_reserved;
+};
+/* proto 1.1 (OSK): appended to the S_SETTINGS payload after struct
+ * m_settings (frozen at 1.0); all zero when a sender omits it */
+struct m_settings_osk {
+    uint8_t mode;          /* 0 auto, 1 on, 2 off */
+    uint8_t visible;
+    uint8_t keyboard_seen; /* a physical keyboard sent a key since boot */
+    uint8_t reserved;
+    uint32_t spare[3];
 };
 
 /* ---- 1.6 --------------------------------------------------------------------- */

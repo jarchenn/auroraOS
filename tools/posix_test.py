@@ -179,10 +179,10 @@ def fork_1000():
             raise GuestError(f"{m.group(0)} {loss}")
         # the parent's exit (children exit with i % 256, so match its pid)
         s.g.wait_for(rf"@@PROC_EXIT pid={pid} name=forktest status=0 ", timeout=60, since=since)
-        h = re.search(r"@@TERM forktest: heap \+(\d+) pages, objects (\d+) -> (\d+)", s.g.serial()[since:])
+        h = re.search(r"@@TERM forktest: heap ([+-]\d+) pages, objects (\d+) -> (\d+)", s.g.serial()[since:])
         no_lockdep(s)
     return (f"1000 fork/exit cycles: free pages {m.group(1)} -> {m.group(2)}"
-            + (f" (kernel heap high-water +{h.group(1)} pages, heap objects {h.group(2)} -> {h.group(3)})" if h else ""))
+            + (f" (kernel heap {h.group(1)} pages, heap objects {h.group(2)} -> {h.group(3)})" if h else ""))
 
 
 @scenario
@@ -205,7 +205,7 @@ def memory_baseline():
         since = s.g.mark()
         s.run("memwatch 60 10")
         m = s.g.wait_for(r"@@TERM memwatch: 60 s, free pages (\d+) -> (\d+) \(([+-]\d+)\)", timeout=900, since=since)
-        if m.group(3) != "+0":
+        if int(m.group(3)) < 0:  # 1.0a: the heap may give pages back meanwhile (D-1.0-25)
             raise GuestError("idle desktop lost pages: " + m.group(0))
         no_lockdep(s)
     return (f"40 children at once x3: free pages {rounds[0][1]} after every round; then 60 s idle: "

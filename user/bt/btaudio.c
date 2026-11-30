@@ -21,6 +21,7 @@
  * IDLE_SUSPEND_MS, then btd suspends it (AVDTP SUSPEND); new audio starts
  * it again (START) and the encoder restarts from a clean state. */
 #include "host.h"
+#include "../bin/mixproto.h"
 #include "../bin/audioproto.h"
 #include <aurora.h>
 #include <errno.h>
@@ -86,8 +87,8 @@ static void mix_send(const void *m, size_t n)
 
 static void mix_byte(char type, uint8_t v)
 {
-    uint8_t m[2] = { (uint8_t)type, v };
-    mix_send(m, 2);
+    uint8_t m[MIX_HDR + 1] = { (uint8_t)type, MIX_PROTO_VERSION, v };
+    mix_send(m, sizeof m);
 }
 
 static void ring_reset(void)
@@ -105,7 +106,7 @@ static void mix_connect(void)
         connect_retry_ms = now_ms() + 1000;
         return;
     }
-    uint8_t m[1 + sizeof(struct audio_sink_hello)];
+    uint8_t m[MIX_HDR + sizeof(struct audio_sink_hello)];
     struct audio_sink_hello hello;
     memset(&hello, 0, sizeof hello);
     hello.rate = AUDIO_RATE;
@@ -114,7 +115,8 @@ static void mix_connect(void)
     snprintf(hello.name, sizeof hello.name, "%s", dev_name);
     snprintf(hello.addr, sizeof hello.addr, "%s", dev_addr);
     m[0] = 'O';
-    memcpy(m + 1, &hello, sizeof hello);
+    m[1] = MIX_PROTO_VERSION;
+    memcpy(m + MIX_HDR, &hello, sizeof hello);
     ring_reset();
     mix_send(m, sizeof m);
     printf("btd: audio: %s (%s) is the audio output\n", dev_name, dev_addr);
@@ -123,7 +125,8 @@ static void mix_connect(void)
 static void mix_disconnect(void)
 {
     if (mix_fd >= 0) {
-        mix_send("X", 1);
+        static const uint8_t x[MIX_HDR] = { 'X', MIX_PROTO_VERSION };
+        mix_send(x, sizeof x);
         close(mix_fd);
         mix_fd = -1;
     }
@@ -174,10 +177,11 @@ void btaudio_event(void *ctx, int ev, int arg, const char *addr, const char *nam
 
 static void ack(void)
 {
-    uint8_t m[9];
+    uint8_t m[MIX_HDR + 8];
     m[0] = 'a';
-    memcpy(m + 1, &consumed, 8);
-    mix_send(m, 9);
+    m[1] = MIX_PROTO_VERSION;
+    memcpy(m + MIX_HDR, &consumed, 8);
+    mix_send(m, sizeof m);
 }
 
 static void on_pcm(const uint8_t *p, size_t bytes)
@@ -200,7 +204,7 @@ static void on_pcm(const uint8_t *p, size_t bytes)
 
 void btaudio_mixer_ready(void)
 {
-    static uint8_t buf[1 + AUDIO_SINK_PERIOD * 4 + 16];
+    static uint8_t buf[MIX_HDR + AUDIO_SINK_PERIOD * 4 + 16];
     for (int k = 0; k < 16 && mix_fd >= 0; k++) {
         ssize_t n = read(mix_fd, buf, sizeof buf);
         if (n == 0 || (n < 0 && errno != EAGAIN && errno != EINTR)) {
@@ -213,14 +217,16 @@ void btaudio_mixer_ready(void)
         }
         if (n <= 0)
             return;
+        if (n < MIX_HDR || buf[1] != MIX_PROTO_VERSION)
+            continue; /* 1.0b: not this protocol version */
         switch (buf[0]) {
         case 'o':
         case 'm':
-            if (n >= 2)
-                bt_host_audio_volume(H, buf[1]);
+            if (n >= MIX_HDR + 1)
+                bt_host_audio_volume(H, buf[MIX_HDR]);
             break;
         case 'p':
-            on_pcm(buf + 1, (size_t)n - 1);
+            on_pcm(buf + MIX_HDR, (size_t)n - MIX_HDR);
             break;
         default:
             break;

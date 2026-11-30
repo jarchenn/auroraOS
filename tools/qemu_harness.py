@@ -90,6 +90,8 @@ class Guest:
             env.require("ovmf", tmpl)
             vars_copy = self.tmp / "vars.fd"
             shutil.copyfile(tmpl, vars_copy)
+        self.__dict__.pop("_ser_text", None)  # a new QEMU rewrites serial.log
+        self._scan_pos = 0
         port = _free_port()
         cmd = env.qemu_command(img, vars_copy, memory=self.memory, firmware=self.firmware,
                                serial=f"file:{self.serial_path}", qmp=f"tcp:127.0.0.1:{port},server=on,wait=off",
@@ -221,10 +223,25 @@ class Guest:
 
     # ---- serial --------------------------------------------------------
     def serial(self) -> str:
+        """Everything the guest wrote to COM1 so far. Read incrementally
+        (1.0h): the 72-hour soak's log grows to many megabytes and every
+        wait polls this 20 times a second. A file that shrank (a new QEMU
+        on the same path) is read again from the start."""
+        import codecs
         try:
-            return self.serial_path.read_bytes().decode(errors="replace")
-        except FileNotFoundError:
+            size = os.path.getsize(self.serial_path)
+        except OSError:
             return ""
+        if size < getattr(self, "_ser_bytes", 0) or not hasattr(self, "_ser_text"):
+            self._ser_bytes, self._ser_text = 0, ""
+            self._ser_dec = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        if size > self._ser_bytes:
+            with open(self.serial_path, "rb") as f:
+                f.seek(self._ser_bytes)
+                data = f.read(size - self._ser_bytes)
+            self._ser_bytes += len(data)
+            self._ser_text += self._ser_dec.decode(data)
+        return self._ser_text
 
     def wait_for(self, pattern, timeout=60, since=None, fail_on_panic=True):
         """Wait until regex `pattern` appears in serial output after offset
@@ -240,17 +257,31 @@ class Guest:
                 return m
             if fail_on_panic and "AURORA_PANIC" in text[start:]:
                 raise GuestError("guest panicked:\n" + text[text.find("AURORA_PANIC", start) - 20:][:3000])
-            if fail_on_panic and "LOCKDEP:" in text:
+            self._scan_reports(text)
+            if fail_on_panic and self._lockdep_at >= 0:
                 # the lock validator (test build) found an ordering bug
-                raise GuestError("lock validator report:\n" + text[text.find("LOCKDEP:") - 20:][:1500])
-            if fail_on_panic and "UBSAN:" in text:
+                raise GuestError("lock validator report:\n" + text[max(0, self._lockdep_at - 20):][:1500])
+            if fail_on_panic and self._ubsan_at >= 0:
                 # 0.9c: the kernel's undefined-behaviour checker reported something
-                raise GuestError("UBSan report:\n" + text[text.find("UBSAN:") - 20:][:1500])
+                raise GuestError("UBSan report:\n" + text[max(0, self._ubsan_at - 20):][:1500])
             if not self.alive():
                 raise GuestError(f"QEMU exited while waiting for {pattern!r}\n--- serial tail ---\n{text[-3000:]}")
             if time.time() > deadline:
                 raise GuestError(f"timeout waiting for {pattern!r}\n--- serial tail ---\n{text[-3000:]}")
             time.sleep(0.05)
+
+    def _scan_reports(self, text):
+        """Finds the first LOCKDEP:/UBSAN: report anywhere in the log,
+        scanning only what arrived since the last call (1.0h soak)."""
+        pos = getattr(self, "_scan_pos", 0)
+        if pos == 0 or pos > len(text):  # first call, or a new log
+            pos, self._lockdep_at, self._ubsan_at = 0, -1, -1
+        start = max(0, pos - 16)
+        if self._lockdep_at < 0:
+            self._lockdep_at = text.find("LOCKDEP:", start)
+        if self._ubsan_at < 0:
+            self._ubsan_at = text.find("UBSAN:", start)
+        self._scan_pos = len(text)
 
     def mark(self):
         """Current end of serial output; use as `since` for later waits."""
@@ -289,7 +320,7 @@ class Guest:
         # stress of the 0.9.0 merge run). A lost key is now an error here.
         for ch in text:
             keys = char_keys(ch)
-            start = len(self.serial_path.read_bytes()) if self.serial_path.exists() else 0
+            start = os.path.getsize(self.serial_path) if self.serial_path.exists() else 0
             self.key(*keys)
             deadline = time.time() + 15
             while True:

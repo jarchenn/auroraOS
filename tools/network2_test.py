@@ -1081,7 +1081,9 @@ def throughput_run(nic, i, servers):
     g = boot(f"tput-{nic}-{i}", THROUGHPUT_SCRIPT.format(sink=sink, source=source, nbytes=perf_test.TCP_BYTES),
              variant="release", nic=nic, network=True)
     try:
-        _, t0 = perf_test.wait_serial(g, r"name=tscmark_begin tsc=\d+ guest_ms=\d+\s", 300)
+        # bench settle may wait up to 120 guest-seconds, which TCG at -smp 4
+        # on a loaded host stretches past 300 host-seconds
+        _, t0 = perf_test.wait_serial(g, r"name=tscmark_begin tsc=\d+ guest_ms=\d+\s", 600)
         m, t1 = perf_test.wait_serial(g, r"name=tscmark_end tsc=\d+ guest_ms=\d+\s", 600)
         perf_test.wait_serial(g, r"^PERF_DONE", 60, since=m.end())
         text = g.serial()

@@ -305,11 +305,7 @@ static bool running(const char *name)
 static int settle(bool net)
 {
     uint64_t t0 = now_ms();
-    /* Since 1.3 an image without accounts (release) opens the first-account
-     * screen (the login app) instead of Welcome: either means the desktop is
-     * up. Waiting out the 120 s for a Welcome that never comes left the
-     * measurement at the mercy of the guest clock, which runs slow under
-     * host load (network2 tcp-throughput timed out at 300 s). */
+    /* release images show the login screen (1.3), test images Welcome */
     while (!running("welcome") && !running("login") && now_ms() - t0 < 120000)
         usleep(100000);
     struct aurora_netinfo ni;

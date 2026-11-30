@@ -20,6 +20,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include "mixproto.h"
 #include "audioproto.h"
 #include "wav.h"
 
@@ -40,6 +41,17 @@ static void on_key(uint8_t op)
         skip_to = -1;
 }
 
+/* 1.0b: every message is [tag, MIX_PROTO_VERSION, payload] */
+static void send_msg(char tag, const void *payload, size_t n)
+{
+    uint8_t m[MIX_HDR + 8] = { (uint8_t)tag, MIX_PROTO_VERSION };
+    if (n > 8)
+        n = 8;
+    if (n)
+        memcpy(m + MIX_HDR, payload, n);
+    write(conn, m, MIX_HDR + n);
+}
+
 static int wait_reply(char want)
 {
     for (;;) {
@@ -50,8 +62,8 @@ static int wait_reply(char want)
         }
         if (b[0] == want)
             return (int)n;
-        if (b[0] == 'k' && n >= 2) {
-            on_key((uint8_t)b[1]);
+        if (b[0] == 'k' && n >= MIX_HDR + 1) {
+            on_key((uint8_t)b[MIX_HDR]);
             continue;
         }
         if (b[0] == 'E') {
@@ -123,7 +135,7 @@ static int play_file(const char *path, int index)
     }
     long data_start = ftell(f);
     aurora_test_event("PLAY_FILE i=%d path=%s", index, path);
-    static uint8_t in[CHUNK], msg[CHUNK + 1];
+    static uint8_t in[CHUNK], msg[CHUNK + MIX_HDR];
     uint32_t left = data_len;
     size_t per = ch == 2 ? CHUNK : CHUNK / 2;
     int ret = 0;
@@ -145,13 +157,13 @@ static int play_file(const char *path, int index)
         size_t out;
         if (ch == 2) {
             n &= ~(size_t)3;
-            memcpy(msg + 1, in, n);
+            memcpy(msg + MIX_HDR, in, n);
             out = n;
         } else {
             n &= ~(size_t)1;
             for (size_t i = 0; i < n / 2; i++) {
-                memcpy(msg + 1 + i * 4, in + i * 2, 2);
-                memcpy(msg + 3 + i * 4, in + i * 2, 2);
+                memcpy(msg + MIX_HDR + i * 4, in + i * 2, 2);
+                memcpy(msg + MIX_HDR + 2 + i * 4, in + i * 2, 2);
             }
             out = n * 2;
         }
@@ -160,13 +172,14 @@ static int play_file(const char *path, int index)
             ret = 1;
         }
         msg[0] = 'P';
-        crc = crc32_update(crc, msg + 1, out);
+        msg[1] = MIX_PROTO_VERSION;
+        crc = crc32_update(crc, msg + MIX_HDR, out);
         frames += out / 4;
         if (outstanding >= WINDOW) {
             wait_reply('A');
             outstanding--;
         }
-        if (out && write(conn, msg, out + 1) != (ssize_t)(out + 1)) {
+        if (out && write(conn, msg, out + MIX_HDR) != (ssize_t)(out + MIX_HDR)) {
             perror("play: write");
             fclose(f);
             return -1;
@@ -216,16 +229,16 @@ int main(int argc, char **argv)
     }
     if (stats || q) {
         if (stats) {
-            write(conn, "S", 1);
+            send_msg('S', NULL, 0);
             int n = wait_reply('s');
             struct aurora_audioinfo ai;
             uint64_t w, p, mx;
-            if (n < (int)(1 + sizeof ai + 24))
+            if (n < (int)(MIX_HDR + sizeof ai + 24))
                 return 1;
-            memcpy(&ai, b + 1, sizeof ai);
-            memcpy(&w, b + 1 + sizeof ai, 8);
-            memcpy(&p, b + 1 + sizeof ai + 8, 8);
-            memcpy(&mx, b + 1 + sizeof ai + 16, 8);
+            memcpy(&ai, b + MIX_HDR, sizeof ai);
+            memcpy(&w, b + MIX_HDR + sizeof ai, 8);
+            memcpy(&p, b + MIX_HDR + sizeof ai + 8, 8);
+            memcpy(&mx, b + MIX_HDR + sizeof ai + 16, 8);
             printf("audio: codec %s, %u Hz %u-bit %u ch, device written %llu played %llu bytes, %llu underruns, "
                    "%llu interrupts; mixer wrote %llu bytes in %llu periods, at most %llu clients mixed\n",
                    ai.codec[0] ? ai.codec : "none", ai.rate, ai.bits, ai.channels, (unsigned long long)ai.written,
@@ -233,11 +246,11 @@ int main(int argc, char **argv)
                    (unsigned long long)ai.interrupts, (unsigned long long)w, (unsigned long long)p,
                    (unsigned long long)mx);
         }
-        write(conn, "Q", 1);
+        send_msg('Q', NULL, 0);
         int n = wait_reply('q');
         b[n < (int)sizeof b ? n : (int)sizeof b - 1] = 0;
-        printf("audio: %s\n", b + 1);
-        aurora_test_event("PLAY_QUERY %s", b + 1);
+        printf("audio: %s\n", b + MIX_HDR);
+        aurora_test_event("PLAY_QUERY %s", b + MIX_HDR);
         return 0;
     }
     if (key) {
@@ -246,15 +259,15 @@ int main(int argc, char **argv)
             fprintf(stderr, "play: unknown key %s\n", key);
             return 2;
         }
-        uint8_t m[2] = { 'K', (uint8_t)op };
-        write(conn, m, 2);
+        uint8_t k = (uint8_t)op;
+        send_msg('K', &k, 1);
         return 0;
     }
     if (master >= 0) {
-        uint8_t m[2] = { 'M', (uint8_t)(master > 100 ? 100 : master) };
-        write(conn, m, 2);
+        uint8_t m = (uint8_t)(master > 100 ? 100 : master);
+        send_msg('M', &m, 1);
         if (!npaths) {
-            write(conn, "Q", 1); /* a round trip: the mixer has applied it when this returns */
+            send_msg('Q', NULL, 0); /* a round trip: the mixer has applied it when this returns */
             wait_reply('q');
             printf("play: system volume %d\n", master > 100 ? 100 : master);
             return 0;
@@ -266,8 +279,8 @@ int main(int argc, char **argv)
         return 2;
     }
     if (vol >= 0) {
-        uint8_t m[2] = { 'V', (uint8_t)(vol > 100 ? 100 : vol) };
-        write(conn, m, 2);
+        uint8_t v = (uint8_t)(vol > 100 ? 100 : vol);
+        send_msg('V', &v, 1);
     }
     limit_frames = seconds > 0 ? (uint64_t)(seconds * 48000.0) : 0;
     int r = 0;
@@ -279,7 +292,7 @@ int main(int argc, char **argv)
     }
     while (outstanding-- > 0)
         wait_reply('A');
-    write(conn, "D", 1);
+    send_msg('D', NULL, 0);
     wait_reply('d');
     printf("play: %llu frames (%.2f s) played, crc %08x\n", (unsigned long long)frames, frames / 48000.0, crc);
     aurora_test_event("PLAY frames=%llu crc=%08x", (unsigned long long)frames, crc);

@@ -283,8 +283,64 @@ TEST(pmm_alloc_free)
     free(bm);
 }
 
+/* 1.0a: the free top of the heap goes back (heap_trim_*); with the heap
+ * growing past the hole meanwhile, and allocations during the trim. */
+TEST(heap_trim_returns_free_top)
+{
+    struct heap h;
+    new_heap(&h, ARENA);
+    void *small = heap_alloc(&h, 100);
+    size_t base_mapped = h.stats.mapped_bytes;
+    void *big[8];
+    for (int i = 0; i < 8; i++)
+        big[i] = heap_alloc(&h, 200000); /* a burst: ~1.6 MB at the top */
+    CHECK(h.stats.mapped_bytes > base_mapped + 1500000);
+    uintptr_t lo, hi;
+    CHECK(!heap_trim_begin(&h, 65536, 262144, &lo, &hi)); /* the top is in use */
+    for (int i = 0; i < 8; i++)
+        heap_free(&h, big[i]);
+    CHECK(heap_trim_begin(&h, 65536, 262144, &lo, &hi));
+    CHECK_EQ(lo % 4096, 0);
+    CHECK_EQ(hi, h.end);
+    uintptr_t lo2, hi2;
+    CHECK(!heap_trim_begin(&h, 65536, 262144, &lo2, &hi2)); /* one at a time */
+    CHECK(heap_check(&h));
+    /* allocation and freeing go on while the caller unmaps */
+    void *during = heap_alloc(&h, 30000);
+    CHECK(during != NULL && (uintptr_t)during < lo);
+    heap_free(&h, during);
+    heap_trim_end(&h, lo, hi);
+    CHECK(heap_check(&h));
+    CHECK_EQ(h.end, lo + 4096);
+    CHECK_EQ(h.stats.mapped_bytes, h.end - h.base);
+    CHECK(h.stats.mapped_bytes < base_mapped + 65536 + 2 * 4096 + 64);
+    CHECK_EQ(h.stats.trims, 1);
+    CHECK_EQ(corruptions, 0);
+    /* the heap grows again over the same addresses */
+    void *again = heap_alloc(&h, 300000);
+    CHECK(again != NULL);
+    CHECK(heap_check(&h));
+    heap_free(&h, again);
+    /* a hole that the heap grew past stays a used block */
+    void *x = heap_alloc(&h, 600000);
+    heap_free(&h, x);
+    CHECK(heap_trim_begin(&h, 65536, 262144, &lo, &hi));
+    size_t end_before = h.end;
+    void *past = heap_alloc(&h, 900000); /* does not fit below the hole: grows past it */
+    CHECK(past != NULL && (uintptr_t)past >= end_before);
+    heap_trim_end(&h, lo, hi);
+    CHECK(h.end > hi);
+    CHECK(heap_check(&h));
+    heap_free(&h, past);
+    heap_free(&h, small);
+    CHECK_EQ(h.stats.alloc_count, 0);
+    CHECK(heap_check(&h));
+    CHECK_EQ(corruptions, 0);
+}
+
 void run_tests(void)
 {
+    RUN(heap_trim_returns_free_top);
     RUN(heap_alloc_free_alignment);
     RUN(heap_coalescing_reuses_space);
     RUN(heap_misuse_detected);

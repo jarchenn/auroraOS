@@ -386,7 +386,7 @@ static long raw_ioctl(void *ctx, struct file *f, struct process *p, uint64_t req
         struct aurora_usbraw_control c;
         if (copy_from_user(p, &c, arg, sizeof c))
             return AE_FAULT;
-        if (c.length > AURORA_USBRAW_MAX_DATA || c.timeout_ms > 10000 || c.reserved)
+        if (c.length > AURORA_USBRAW_MAX_DATA || c.timeout_ms > 10000 || c.reserved || c.reserved0)
             return AE_INVAL;
         /* SET_CONFIGURATION / SET_ADDRESS would break the kernel's view. */
         if ((c.reqtype & 0x60) == 0 && (c.request == 5 || c.request == 9))

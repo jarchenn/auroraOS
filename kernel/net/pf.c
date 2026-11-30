@@ -26,6 +26,8 @@ int pf_validate_rule(const struct aurora_pf_rule *r)
         return -1;
     if (r->sport_lo > r->sport_hi || r->dport_lo > r->dport_hi)
         return -1;
+    if (r->spare[0] || r->spare[1])
+        return -1; /* 1.0b: room for 1.x, must be zero */
     bool ports = r->sport_hi || r->dport_hi;
     if (ports && r->proto != 6 && r->proto != 17)
         return -1;

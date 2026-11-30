@@ -18,6 +18,7 @@
 #include <sys/utsname.h>
 #include <unistd.h>
 #include "btproto.h"
+#include "../../../bin/mixproto.h"
 
 /* Merge of 2.1 with 1.6: 1.6's seven tabs plus 2.1's Bluetooth, eight of
  * 84 px (672 px; the window is at least 680 px wide). */
@@ -45,6 +46,7 @@ static struct {
     int tab;
     int hover; /* 1..NTABS tabs, 10/11 theme cards */
     struct m_settings set;
+    struct m_settings_osk osk;
     bool have_settings;
     struct tk_panel disp, kbd;
     struct tk_widget *mode_list, *mode_apply, *mode_note;
@@ -371,17 +373,18 @@ static int mixer_query(char *out, size_t cap)
     int fd = aurora_local_connect("system.audio", O_CLOEXEC | O_NONBLOCK);
     if (fd < 0)
         return -1;
-    write(fd, "Q", 1);
+    static const uint8_t q[MIX_HDR] = { 'Q', MIX_PROTO_VERSION }; /* 1.0b framing */
+    write(fd, q, sizeof q);
     struct pollfd p = { fd, POLLIN, 0 };
     char buf[256];
     ssize_t n = -1;
     if (poll(&p, 1, 300) > 0)
         n = read(fd, buf, sizeof buf - 1);
     close(fd);
-    if (n < 1 || buf[0] != 'q')
+    if (n < MIX_HDR || buf[0] != 'q' || buf[1] != MIX_PROTO_VERSION)
         return -1;
     buf[n] = 0;
-    snprintf(out, cap, "%s", buf + 1);
+    snprintf(out, cap, "%s", buf + MIX_HDR);
     return 0;
 }
 
@@ -428,9 +431,10 @@ static void bt_volume(int delta)
     int fd = aurora_local_connect("system.audio", O_CLOEXEC);
     if (fd < 0)
         return;
-    uint8_t m[2] = { 'M', (uint8_t)v };
-    write(fd, m, 2);
-    write(fd, "Q", 1); /* a round trip: applied when the answer comes */
+    uint8_t m[MIX_HDR + 1] = { 'M', MIX_PROTO_VERSION, (uint8_t)v };
+    write(fd, m, sizeof m);
+    static const uint8_t q[MIX_HDR] = { 'Q', MIX_PROTO_VERSION };
+    write(fd, q, sizeof q); /* a round trip: applied when the answer comes */
     char buf[256];
     struct pollfd p = { fd, POLLIN, 0 };
     if (poll(&p, 1, 300) > 0)
@@ -735,17 +739,18 @@ static void label_menus(void)
     snprintf(r, sizeof r, S.set.rate_hz ? "%u per second" : "Off", S.set.rate_hz);
     tk_set_text(S.delay_menu, d);
     tk_set_text(S.rate_menu, r);
-    tk_set_text(S.osk_menu, osk_modes[S.set.osk_mode <= 2 ? S.set.osk_mode : 0]);
-    tk_set_text(S.osk_note, S.set.osk_mode == 0 ? (S.set.osk_keyboard_seen ? "Hidden: a keyboard was found."
-                                                                           : "Shown: no keyboard found yet.")
-                            : S.set.osk_mode == 1 ? "Always shown." : "Shown only from the menu bar.");
+    tk_set_text(S.osk_menu, osk_modes[S.osk.mode <= 2 ? S.osk.mode : 0]);
+    tk_set_text(S.osk_note, S.osk.mode == 0 ? (S.osk.keyboard_seen ? "Hidden: a keyboard was found."
+                                                                   : "Shown: no keyboard found yet.")
+                            : S.osk.mode == 1 ? "Always shown." : "Shown only from the menu bar.");
 }
 
 static const char *ime_item(void *ctx, int i, int *icon);
 
-static void on_settings(const struct m_settings *s)
+static void on_settings(const struct m_settings *s, const struct m_settings_osk *osk)
 {
     S.set = *s;
+    S.osk = *osk;
     S.have_settings = true;
     int cur = -1;
     for (uint32_t i = 0; i < s->nmodes && i < SETTINGS_MODES; i++) {

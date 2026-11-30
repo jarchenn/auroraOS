@@ -68,3 +68,6 @@ SAME(OPOST, AURORA_OPOST); SAME(ONLCR, AURORA_ONLCR); SAME(VINTR, AURORA_VINTR);
 SAME(VERASE, AURORA_VERASE); SAME(VMIN, AURORA_VMIN); SAME(TCGETS, AURORA_TCGETS); SAME(TIOCGWINSZ, AURORA_TIOCGWINSZ);
 SAME(sizeof(struct winsize), sizeof(struct aurora_winsize));
 SAME(sizeof(sigset_t), 8);
+
+/* 1.0b: the frozen 1.0 ABI table (every layout, number and constant; docs/abi/). */
+#include "../../../tests/abi/abi-1.0.h"

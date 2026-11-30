@@ -1,0 +1,8 @@
+# Pinned 1.0 binaries: program<TAB>arguments<TAB>expected @@TERM line (regex). abitest is
+# driven by tools/conformance_test.py itself (network, display and audio checks).
+abitest	-	-
+posixtest		@@TERM posixtest: 17/17 passed
+sigtest		@@TERM sigtest: 5/5 passed
+proctest		@@TERM proctest: 15/15 passed
+tlsalign		@@TERM tlsalign: ok \(64-aligned TLS segment
+hello	pinned 1.0	@@TERM Hello from user space! pid=\d+ argc=3 \[pinned\] \[1.0\]

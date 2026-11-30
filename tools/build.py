@@ -14,6 +14,7 @@ Commands:
   release [--no-sign] [--key K]          release artifacts (tools/release.py, 1.0d)
 """
 import argparse
+import hashlib
 import os
 import shutil
 import struct
@@ -35,7 +36,7 @@ import media16  # noqa: E402  (1.6)
 
 ROOT = env.ROOT
 BUILD = env.BUILD
-VERSION = "0.9.0"
+VERSION = "1.0.0-rc1"
 # 1.0e: tools/upgrade_test.py builds a second system ("version B") into its
 # own AURORA_BUILD_DIR with a tag appended to the version string.
 VERSION += os.environ.get("AURORA_VERSION_TAG", "")
@@ -462,6 +463,24 @@ def stripped(variant: str, programs: dict) -> dict:
     return out
 
 
+def pinned_binaries() -> dict:
+    """1.0c (D-1.0-27): tests/pinned-*/ hold programs built at a freeze and
+    never rebuilt. Test images carry them byte for byte under
+    /system/bin/pinned-<version>/ (executable: below system/bin/), after
+    checking each against its SHA256SUMS; tools/conformance_test.py runs
+    them against the build."""
+    out = {}
+    for d in sorted((ROOT / "tests").glob("pinned-*")):
+        for line in (d / "SHA256SUMS").read_text().splitlines():
+            digest, name = line.split(None, 1)
+            name = name.strip().lstrip("*")
+            data = (d / name).read_bytes()
+            if hashlib.sha256(data).hexdigest() != digest:
+                sys.exit(f"error: {d.name}/{name} does not match its SHA256SUMS entry")
+            out[f"system/bin/{d.name}/{name}"] = data
+    return out
+
+
 def build_initramfs(variant: str, programs: dict) -> Path:
     out = BUILD / variant / "initramfs.img"
     programs = stripped(variant, programs)
@@ -478,6 +497,8 @@ def build_initramfs(variant: str, programs: dict) -> Path:
         lic = "../licenses/"
         extra[("system/licenses/" + rel_name[len(lic):]) if rel_name.startswith(lic) else
               ("system/firmware/" + rel_name)] = data
+    if variant == "test":
+        extra.update(pinned_binaries())  # 1.0c: the binaries pinned at the freeze, unchanged
     # 0.8f: the installer copies Limine's UEFI loader onto the new ESP.
     fetch_deps.fetch_limine()
     extra["system/boot/BOOTX64.EFI"] = (fetch_deps.LIMINE_DIR / "BOOTX64.EFI").read_bytes()
@@ -655,6 +676,11 @@ def cmd_test(args):
     tests.append("syscall-reference")
     if subprocess.run([sys.executable, str(ROOT / "tools/gen_syscall_ref.py"), "--check"]).returncode != 0:
         print("FAIL syscall-reference")
+        failed += 1
+    # 1.0b: every line of the frozen 1.0 interface tables still holds.
+    tests.append("abi-freeze")
+    if subprocess.run([sys.executable, str(ROOT / "tools/abi_freeze.py"), "--check"]).returncode != 0:
+        print("FAIL abi-freeze")
         failed += 1
     print(f"host tests: {len(tests) - failed}/{len(tests)} passed")
     sys.exit(1 if failed else 0)
@@ -842,6 +868,8 @@ HELP = """Aurora OS - make targets
   make hardware     0.8 drivers in QEMU (OVMF, pstore, netlog, HPET, NVMe/AHCI/GPT, e1000e, HDA, USB, installer)
   make observability  1.8 tracing, NMI profiler, GDB stub, crash dumps (LLDB on the host)
   make soak         4-minute random input + idle soak test
+  make soak-long    1.0h: the release soak at -smp 4 (HOURS=6; HOURS=72 is the 1.0 requirement)
+  make conformance  1.0c: frozen ABI tables, every system call and protocol message, pinned 1.0 binaries
   make check        image and linkage consistency checks
   make clean        remove build/ only
   make dist         package source, image and documentation (build/dist/)

@@ -1,4 +1,4 @@
-# Status — Aurora OS 0.9.0 (+ 2.0a IOMMU, + 2.0d async I/O rings, + 2.1 Bluetooth, + 2.2 Bluetooth audio)
+# Status — Aurora OS 1.0.0-rc1 (+ 2.0a IOMMU, + 2.0d async I/O rings, + 2.1 Bluetooth, + 2.2 Bluetooth audio)
 
 > **0.9.0** = the 0.8 drivers (real-hardware work, tested on QEMU device
 > models) merged with the 0.9 hardening. The summary of the final merged run
@@ -374,6 +374,97 @@ re-run on 0.8 (their rows are the 0.7 results). Since 0.8 all UEFI boots use
 the pinned OVMF. **All results are from QEMU; none from real hardware.**
 Release 1.4 (power management, branch `roadmap-1.4`) has its own matrix
 and final-run table in the "1.4: Power management" section.
+
+## 1.0: freeze, interfaces, conformance, release candidate (branch `roadmap-1.0-freeze`)
+
+From `integration-1.6-1.8` at c3e5bcf. Release candidate `1.0.0-rc1`,
+local annotated tag `1.0-rc1` on 3b836f6 (not pushed). Decisions
+D-1.0-20..28; triage `docs/triage-1.0.md`; interfaces `docs/abi/`. All
+results are from QEMU 11.1 (TCG) on the shared Windows 11 host (other
+agents' QEMU guests ran at the same time); nothing ran on real hardware.
+
+| Item | Status | Evidence |
+|---|---|---|
+| 1.0a every open issue sorted (must-fix / known issue / post-1.0) | implemented | `docs/triage-1.0.md`: 13 must-fix (12 fixed, T-3 = D-INT-3 decided as known issue, D-1.0-26), 27 known issues (`KNOWN-ISSUES.md`), 29 post-1.0 |
+| 1.0a idle-desktop free-memory decline (1.6 report) | fixed earlier, verified | not present: soak idle checks after the Terminal's scrollback is full: 600 guest-s 114,838 -> 114,838 (+0) on the freeze tree (before heap trimming), 120 guest-s 114,940 -> 114,940 (+0) with it; posix `memory-baseline` 60 s idle 115,101 -> 115,101 |
+| 1.0a free memory back at the baseline after the workload (the soak's rule) | **fixed** (kernel heap trims its free top, D-1.0-25) | before: kernel heap used bytes constant (155,999 B) over 19 cycles while its mapped size grew 7,040 -> 8,440 KiB and free pages fell by 393; after: mapped size moves both ways (4,040-5,704 KiB over 14 cycles), free pages within -195..+249 of the first cycle, used bytes constant; host `memory` test `heap_trim_returns_free_top` |
+| 1.0a "leak" of ~120 pages per soak cycle | not a leak (D-1.0-24) | each piece measured alone, 3 runs each, kernel heap used bytes +0: fsstress, tcpecho, Files/Notes/Settings open+close, forktest 100, posixtest, pipeline, ls; new fsstress directories cost 9,072 B each (the files' VFS nodes) |
+| 1.0b every stable interface documented and versioned | implemented | `docs/abi/` (README, syscall-abi, devices, display-protocol, audio-protocol, on-disk, changes-1.0); ABI 1.0 in `sysinfo.abi_version` and auxv 64; `PROTO_VERSION` 0x100 in every display message; version byte in every audio message |
+| 1.0b reserved fields, version checks in receivers | implemented+tested | spare words on 33 structures, 2 explicit pad fields; input spare words, unknown flags, version-0 display messages and unversioned audio messages refused (`abitest`) |
+| 1.0b machine-checkable ABI description | implemented+tested | `tests/abi/abi-1.0.h` (1,021 checks), `proto-1.0.h` (270) as static asserts in kernel, libc, display code and host `abi` (83 structures, 550 members, 575 constants); a changed `aurora_stat` fails to compile (checked by hand) |
+| 1.0c conformance suite exercising every documented call and message | implemented+tested | `make conformance`: abi-table, abi-current (357/357 checks, 120/120 calls), pinned-1.0 |
+| 1.0c pinned 1.0 binaries, hash-verified, run by CI against later builds | implemented+tested | `tests/pinned-1.0/` (6 binaries, SHA256SUMS below), in every test image under `/system/bin/pinned-1.0/`; pinned abitest 357/357 |
+| 1.0h tag 1.0-rc1, release artifacts, signed checksums, notes, known issues | implemented+tested | `make release` + `make release-test` 8/8 (below) |
+| 1.0h 72-hour soak at -smp 4 | **not met**: the hours run are below; the 72 h run is for the final tree | `tools/soak_test.py` |
+| USB install on the reference machine; 7 days of daily use | **not run (no hardware)** | |
+| T-14 S3 AP park race at -smp 4 (reported by the matrix and by another agent on d1b4b0b) | **fixed after rc1** (da8372c, D-1.0-29) | power at -smp 4 on the fix: 3 runs, 7/7 each; `s3-100-cycles-devices` 300/300 cycles with `aps=3 parked=3` (rc1: 99/100, cycle 77 `parked=2`) |
+
+Commits after the tag (not in 1.0-rc1; a 1.0-rc2 would carry them): da8372c
+(S3 AP park), 901cbf3 (`bench settle` and the throughput timeout), and
+documentation.
+
+### Pinned binaries (tests/pinned-1.0/SHA256SUMS)
+
+| File | Size | SHA-256 |
+|---|---|---|
+| abitest | 155,864 | 8c83305428e31edc0d5afb2d21998455a795760b6bb12f4710fbe476d992158c |
+| posixtest | 118,920 | 46c2a8d44ae3e3e98ad25c4527fbadf52de36b2745b9e95190746c84e79ded89 |
+| sigtest | 94,296 | c5dfcbed5b2fd58c20f0f0c100469e41006a12caf4d5de8954393b80430012f9 |
+| proctest | 98,520 | d17181d86f2066cc56468eb937a0a9ec46f568f6a7d4c866912bcdefca31676a |
+| tlsalign | 94,472 | 2142807a0ea15751f2cefa376736cdd8e760e4c345e6d75757643d2d54f73154 |
+| hello | 90,200 | bf15714d7a2110223ff76dcb074ddeed88b82d8f559ef7fa09d2ea20a4e68ab0 |
+
+### Release artifacts (build/release-artifacts/aurora-1.0.0-rc1, commit 3b836f6)
+
+| File | SHA-256 |
+|---|---|
+| RELEASE-NOTES.md | 6ae66b39842a16e132e9e91c20dd306982790b34e2b3fd7ffe753545dec6b096 |
+| aurora-1.0.0-rc1-kernel.elf | 2004a8e0b0d77bae8a76c9d8eccadebba1fb6c2f3575867195ba1f9abb385d18 |
+| aurora-1.0.0-rc1-qemu.img | af57409d24843bfac1427ce96277a3ceea819515360474c944e85c4e0ad49ab8 |
+| aurora-1.0.0-rc1-src.tar.gz | 8fb1b55c5d80a5fdec9ceef9b97493afa0b4f070e603188c822f1054bf024eb7 |
+| aurora-1.0.0-rc1-usb.img | cd20ed21d72acf16cb5d9e3507fc35bd96456eae589836a79541b704eeb87e34 |
+
+`SHA256SUMS.sig`: good `aurora-release` signature (ED25519
+SHA256:sWEz5xDk1HJHbPmXSUzxOcZ1Fmq+cathZCOjkdu8D1g, the key outside the
+tree). `release_test.py` 8/8: checksums and signature, tampered sums
+rejected, no private key in 2,836 tracked files, notes, source tarball,
+QEMU image to the desktop under UEFI (11.8 s) and SeaBIOS (6.4 s), USB
+image under UEFI (8.9 s).
+
+### Soak
+
+(The soak of 1.0-rc1 is recorded here when it ends.)
+
+### Suite matrix (commit 3b836f6 = 1.0-rc1)
+
+Host and image checks: `make test` 35/35 (33 C suites, 328,782 checks,
+incl. `abi` 1,851; syscall reference current; frozen tables 1,021/1,021
+and 270/270 hold); `make check` 29 ok, 0 FAIL. Guest suites ran one at a
+time next to the soak, each at -smp 1 then -smp 4.
+
+| Suite | -smp 1 | -smp 4 |
+|---|---|---|
+| smoke | 4/5: `boot-uefi-128M` (D-INT-3, known issue) | 4/5: same |
+| conformance (new) | 3/3 (abitest 357/357, 120/120 calls; pinned 357/357 + 5 programs) | 3/3 |
+| interaction | 23/23 | 23/23 |
+| desktop | 10/10 | 10/10 |
+| storage | 5/5 | 5/5 |
+| network | 10/10 | 10/10 |
+| posix | 11/11 (fork-1000, memory-baseline with the trimming heap) | 11/11 |
+| smp | 8/8 | 7/8: `boot-smp-8` timed out waiting for the desktop (its log was overwritten by the later `stress` boot of the same name); rerun alone: PASS |
+| hardware | 12/12 | 12/12 |
+| hardening | 9/9 | 9/9 |
+| tls | 5/5 | 5/5 |
+| crashcheck virtio-blk | 1,000/1,000 cut points x 2 models | same |
+| crashcheck NVMe | 1,000/1,000 x 2 | same |
+| power | 7/7 | 6/7: `s3-100-cycles-devices` cycle 77 "aps=3 parked=2" (T-14: fixed after rc1 in da8372c; 3 reruns of the suite at -smp 4 on the fix: 7/7 each, 300/300 cycles parked=3) |
+| users | 4/4 | 4/4 |
+| storage2 | 8/8 | 8/8 |
+| network2 | 8/8 | 7/8: `tcp-throughput` (bench settle waited 120 guest-s for Welcome in a release image that shows the login screen; failed again on a rerun; fixed after rc1 in 901cbf3; rerun of `tcp-throughput` at -smp 4 on 901cbf3: PASS, 10 boots) |
+| upgrade | 3/3 | 3/3 |
+| guide | 2/2 | 2/2 |
+| media | 13/14: `lowmem-128M` (D-INT-3, known issue) | 13/14: same |
+| observability | 6/6 | 6/6 |
 
 ## Summary of the final run
 

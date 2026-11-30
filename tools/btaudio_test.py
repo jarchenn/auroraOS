@@ -349,7 +349,7 @@ def settings_shows_output():
     s.g.key("ctrl", "4")
     s.wait(r"@@WIN_OPEN id=\d+ app=Settings", timeout=60, since=since)
     time.sleep(0.5)
-    for _ in range(4):
+    for _ in range(6):
         s.g.key("right")
         time.sleep(0.2)
     s.wait(r"@@SETTINGS tab=Bluetooth", timeout=30, since=since)

@@ -308,9 +308,15 @@ static void load_settings(void)
         fprintf(stderr, "display: no keymap in /system/keymaps; keyboard text is unavailable\n");
 }
 
-static void fill_settings(struct m_settings *s)
+struct settings_payload { /* S_SETTINGS: the 1.0 structure, then 1.1's appendix */
+    struct m_settings s;
+    struct m_settings_osk osk;
+};
+
+static void fill_settings(struct settings_payload *pl)
 {
-    memset(s, 0, sizeof *s);
+    memset(pl, 0, sizeof *pl);
+    struct m_settings *s = &pl->s;
     str_copy(s->keymap, keymap_name(), sizeof s->keymap);
     s->nkeymaps = (uint32_t)keymap_list(s->keymaps, 8);
     s->delay_ms = repeat_delay;
@@ -330,14 +336,14 @@ static void fill_settings(struct m_settings *s)
     str_copy(s->ime, ime_selected(), sizeof s->ime);
     s->nimes = (uint32_t)ime_list(s->imes, 4);
     s->noutputs = (uint32_t)noutputs;
-    s->osk_mode = (uint8_t)osk_mode();
-    s->osk_visible = osk_visible() ? 1 : 0;
-    s->osk_keyboard_seen = osk_keyboard_was_seen() ? 1 : 0;
+    pl->osk.mode = (uint8_t)osk_mode();
+    pl->osk.visible = osk_visible() ? 1 : 0;
+    pl->osk.keyboard_seen = osk_keyboard_was_seen() ? 1 : 0;
 }
 
 static void broadcast_settings(void)
 {
-    struct m_settings s;
+    struct settings_payload s;
     fill_settings(&s);
     broadcast(S_SETTINGS, &s, sizeof s);
 }
@@ -1577,6 +1583,17 @@ static void handle_message(struct client *c, uint8_t *buf, long n, int *fds, uns
     }
     struct msg_hdr h;
     memcpy(&h, buf, sizeof h);
+    if (PROTO_VERSION_MAJOR(h.version) != PROTO_MAJOR) {
+        /* 1.0b: another major version (0 = a client from before 1.0) */
+        for (unsigned i = 0; i < nfds; i++)
+            close(fds[i]);
+        struct m_name e;
+        memset(&e, 0, sizeof e);
+        str_copy(e.name, "version", sizeof e.name);
+        send_to(c, S_ERROR, 0, &e, sizeof e);
+        TEST_EVENT("PROTO_DROP side=server app=%s type=%u version=%#x", c->name, h.type, h.version);
+        return;
+    }
     uint8_t *p = buf + sizeof h;
     size_t len = (size_t)n - sizeof h;
     struct window *w = h.win ? wm_lookup(c, h.win) : NULL;
@@ -1732,7 +1749,7 @@ static void handle_message(struct client *c, uint8_t *buf, long n, int *fds, uns
         break;
     }
     case C_GET_SETTINGS: {
-        struct m_settings s;
+        struct settings_payload s;
         fill_settings(&s);
         send_to(c, S_SETTINGS, 0, &s, sizeof s);
         break;

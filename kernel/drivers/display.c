@@ -301,6 +301,8 @@ long display_ioctl(struct process *p, struct file *f, uint64_t req, uint64_t arg
         int r = copy_from_user(p, &a, arg, sizeof a);
         if (r)
             return r;
+        if (a.spare[0] | a.spare[1] | a.spare[2] | a.spare[3])
+            return AE_INVAL; /* 1.0b: room for 1.x, must be zero */
         if (a.fd < 0) {
             detach();
             return 0;

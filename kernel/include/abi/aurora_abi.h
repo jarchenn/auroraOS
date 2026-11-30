@@ -9,8 +9,24 @@
  *
  * The numbering is Aurora's own; the semantics follow POSIX where a call has
  * a POSIX counterpart. This is deliberately not the Linux ABI (decision
- * D-0.6-2). Only fixed-width types are used in structures. */
+ * D-0.6-2). Only fixed-width types are used in structures.
+ *
+ * 1.0b: this header is the frozen 1.0 ABI (docs/abi/). Within 1.x it may
+ * only grow: new call numbers, new constants, new meanings for `spare`
+ * fields, new structures. Nothing listed in tests/abi/abi-1.0.h (the
+ * machine-checked layout of every structure, every number and every
+ * constant at the freeze) may change; host tests and the kernel build
+ * fail when it does. Output structures end in `spare` words the kernel
+ * zeroes; input structures' `spare` words must be zero (EINVAL). */
 #include <stdint.h>
+
+/* 1.0b: ABI version, (major << 16) | minor. The kernel reports it in
+ * struct aurora_sysinfo.abi_version and in the auxiliary vector
+ * (AURORA_AT_ABI_VERSION). 1.x raises the minor number when it adds;
+ * the major number changes only with 2.0's compat layer. */
+#define AURORA_ABI_MAJOR 1
+#define AURORA_ABI_MINOR 1 /* 1.1: 2.0d rings (320-322), 2.1 usbraw/inject, OSK keys-seen */
+#define AURORA_ABI_VERSION ((AURORA_ABI_MAJOR << 16) | AURORA_ABI_MINOR)
 
 enum aurora_syscall {
     /* processes and threads */
@@ -269,6 +285,7 @@ struct aurora_stat {
     uint32_t mode, nlink, uid, gid;
     uint64_t rdev, size, blksize, blocks;
     int64_t atime, mtime, ctime; /* seconds since the epoch */
+    uint64_t spare[4]; /* 1.0b: zero; room for 1.x fields */
 };
 
 /* getdents record: reclen bytes, 8-byte aligned, NUL-terminated name. */
@@ -366,6 +383,7 @@ struct aurora_thread {
     uint64_t arg;
     uint64_t fsbase;    /* TLS block of the new thread */
     uint64_t clear_tid; /* uint32 *: set to 0 and futex-woken when the thread exits */
+    uint64_t spare[4]; /* 1.0b: must be zero (EINVAL otherwise); room for 1.x fields */
 };
 
 #define AURORA_FUTEX_WAIT 0
@@ -388,8 +406,10 @@ struct aurora_spawn {
     int32_t pgroup;
     uint32_t nfds;
     int32_t fd_map[AURORA_SPAWN_FDS];
+    uint32_t pad;      /* 1.0b: was implicit padding; must be zero */
     uint64_t sigmask;
     uint64_t sigdefault;
+    uint64_t spare[4]; /* 1.0b: must be zero (EINVAL otherwise); room for 1.x fields */
 };
 
 struct aurora_pollfd {
@@ -479,7 +499,9 @@ struct aurora_netinfo {
     uint8_t mac[6];
     uint16_t reserved2;
     uint32_t ip, netmask, gateway, dns; /* network byte order */
+    uint32_t pad;      /* 1.0b: was implicit padding; zero */
     uint64_t rx_packets, tx_packets;
+    uint64_t spare[4]; /* 1.0b: zero; room for 1.x fields */
 };
 
 /* 1.5: dual-stack sockets. One address structure for both families: for
@@ -516,11 +538,13 @@ struct aurora_tcpinfo {
     uint32_t sack_ok, cwnd, ssthresh, srtt_ms, rttvar_ms, rto_ms;
     uint64_t retransmits, fast_retransmits, timeouts, sacked_retransmits, ooo_segments, bytes_acked, bytes_received;
     uint32_t snd_wnd, rcv_wnd;
+    uint64_t spare[4]; /* 1.0b: zero; room for 1.x fields */
 };
 
 struct aurora_resolve {
     uint64_t timeout_ms;            /* 0: 3000 */
     struct aurora_sockaddr6 server; /* family 0: the configured server */
+    uint64_t spare[2];              /* 1.0b: must be zero (EINVAL otherwise) */
 };
 
 struct aurora_netinfo6 {
@@ -541,6 +565,7 @@ struct aurora_netinfo6 {
     uint64_t frags, reassembled, frag_overlaps, frag_duplicates, frag_poisoned, frag_too_big, frag_bad, frag_timeouts,
         frag_evicted;
     uint64_t tcp_listen_drops, tcp_syn_received;
+    uint64_t spare[4]; /* 1.0b: zero; room for 1.x fields */
 };
 
 /* SYS_PF: a stateful packet filter (pf.conf syntax in docs/networking.md). */
@@ -559,12 +584,14 @@ struct aurora_pf_rule {
     uint8_t quick, keep_state, src_len, dst_len; /* prefix lengths in the 128-bit (mapped) space; 0 = any */
     uint8_t src[16], dst[16];
     uint16_t sport_lo, sport_hi, dport_lo, dport_hi; /* 0..0 = any */
+    uint32_t spare[2]; /* 1.0b: must be zero (EINVAL otherwise) */
 };
 struct aurora_pf_status {
     uint8_t enabled, default_block;
     uint16_t nrules;
     uint32_t nstates;
     uint64_t passed, blocked, state_hits, states_created, implicit_passes, state_table_full;
+    uint64_t spare[4]; /* 1.0b: zero; room for 1.x fields */
 };
 struct aurora_pf_stateinfo {
     uint8_t proto, af, dir, reserved;
@@ -578,7 +605,9 @@ struct aurora_sysinfo {
     uint64_t uptime_ms;
     uint64_t total_pages, free_pages;
     uint32_t procs, threads;
-    uint32_t cpus, reserved;
+    uint32_t cpus;
+    uint32_t abi_version; /* 1.0b: AURORA_ABI_VERSION (was reserved) */
+    uint64_t spare[4]; /* 1.0b: zero; room for 1.x fields */
 };
 
 struct aurora_klog {
@@ -598,6 +627,7 @@ struct aurora_klog {
     uint32_t kbd_dropped, mouse_dropped;
     uint32_t sockets;
     uint32_t kernel_table_pages; /* page-table pages of the kernel half (was reserved) */
+    uint64_t spare[4]; /* 1.0b: zero; room for 1.x fields */
 };
 
 #define AURORA_MAX_CPUS 16
@@ -609,6 +639,7 @@ struct aurora_cpus {
         uint32_t index, apic_id, online, reserved;
         uint64_t ticks, user_ticks, idle_ticks, kernel_ticks, switches, ipis, tlb_shootdowns;
     } cpu[AURORA_MAX_CPUS];
+    uint64_t spare[4]; /* 1.0b: zero; room for 1.x fields */
 };
 
 #define AURORA_MAX_PROCS 64
@@ -624,6 +655,7 @@ struct aurora_procs {
         char name[32];
         char args[96];
     } p[AURORA_MAX_PROCS];
+    uint64_t spare[4]; /* 1.0b: zero; room for 1.x fields */
 };
 
 #define AURORA_TESTOP_TLB 1 /* arg: 1 shootdown, 0 control run; out: int32[6] */
@@ -650,6 +682,7 @@ struct aurora_msg {
     uint64_t fds;  /* int32 array */
     uint32_t nfds; /* in: descriptors to send / room for received ones; out: received */
     uint32_t flags;
+    uint64_t spare[2]; /* 1.0b: must be zero (EINVAL otherwise) */
 };
 
 /* ---- 0.7: devices ---------------------------------------------------------
@@ -672,10 +705,12 @@ struct aurora_display_info {
     uint32_t generation;       /* increments on every mode change */
     uint32_t reserved;
     struct aurora_display_mode modes[AURORA_DISP_MODES];
+    uint64_t spare[4]; /* 1.0b: zero; room for 1.x fields */
 };
 struct aurora_display_attach {
     int32_t fd;                /* shared-memory object, or -1 to detach */
     uint32_t width, height, stride; /* stride in pixels */
+    uint32_t spare[4];         /* 1.0b: must be zero (EINVAL otherwise) */
 };
 #define AURORA_DISP_RECTS 32
 struct aurora_display_rect {
@@ -700,6 +735,7 @@ struct aurora_display_outputs {
         uint32_t enabled;      /* the host reports a connected display */
         uint32_t reserved;
     } out[AURORA_DISP_MAX_OUTPUTS];
+    uint64_t spare[4]; /* 1.0b: zero; room for 1.x fields */
 };
 
 /* /dev/input (one opener at a time): fixed-size records. Keys carry PS/2
@@ -775,6 +811,7 @@ struct aurora_usbraw_control {
     uint8_t reqtype, request;
     uint16_t value, index, length;
     uint32_t timeout_ms;        /* 0 = 2000 */
+    uint32_t reserved0;         /* must be 0 (was implicit padding) */
     uint64_t data;              /* user buffer of `length` bytes */
     int32_t actual;             /* out: bytes transferred */
     uint32_t reserved;
@@ -801,6 +838,9 @@ struct aurora_buf {
 #define AURORA_AT_UID 11
 #define AURORA_AT_GID 13
 #define AURORA_AT_RANDOM 25
+/* 1.0b: AURORA_ABI_VERSION of the running kernel (an Aurora number, not
+ * one of System V's) */
+#define AURORA_AT_ABI_VERSION 64
 
 /* ---- 0.8: hardware device nodes ------------------------------------------ */
 /* /dev/disk/<name> (root only): raw sectors at byte offsets that are
@@ -818,6 +858,7 @@ struct aurora_blkinfo {
     uint64_t first_lba;   /* partitions: start on the parent */
     uint8_t type_guid[16];
     uint8_t part_guid[16];
+    uint64_t spare[4]; /* 1.0b: zero; room for 1.x fields */
 };
 /* /dev/audio: signed 16-bit little-endian stereo PCM at 48 kHz. Writes
  * block while the device buffer is full. */
@@ -829,6 +870,7 @@ struct aurora_audioinfo {
     uint64_t written, played;   /* bytes */
     uint64_t underruns, interrupts;
     char codec[48];
+    uint64_t spare[4]; /* 1.0b: zero; room for 1.x fields */
 };
 
 /* 1.8 tracing. Records come from static tracepoints into one lock-free
@@ -881,6 +923,7 @@ struct aurora_trace_stats {
     uint32_t pad;
     uint64_t tsc_hz;
     uint64_t written[16], lost[16], read[16];
+    uint64_t spare[4]; /* 1.0b: zero; room for 1.x fields */
 };
 /* Tasks without a process (kernel tasks, idle) have tid 0x10000 + task id. */
 #define AURORA_TRACE_KTID 0x10000u
@@ -890,6 +933,7 @@ struct aurora_trace_bench {
     uint64_t cycles_empty;    /* loop without a tracepoint */
     uint64_t cycles_disabled; /* the same loop with a disabled tracepoint */
     uint64_t cycles_enabled;  /* the same loop with an enabled tracepoint */
+    uint64_t spare[4]; /* 1.0b: zero; room for 1.x fields */
 };
 
 /* 1.8 sampling profiler (D-1.8-2): NMIs from an HPET comparator routed
@@ -911,6 +955,7 @@ struct aurora_prof_stats {
     uint32_t pmu_version; /* CPUID 0xA EAX[7:0] (0 = no architectural PMU) */
     uint32_t hpet_pin, pad;
     uint64_t nmis[16], samples[16], lost[16];
+    uint64_t spare[4]; /* 1.0b: zero; room for 1.x fields */
 };
 
 /* 1.4: power status (SYS_POWER_STATUS). Values a machine does not have
@@ -940,6 +985,7 @@ struct aurora_power_status {
     uint32_t pstates;          /* frequency-scaling states known (0 = none) */
     uint64_t event_seq;        /* sequence number of the last /dev/power event */
     char battery_model[24];
+    uint64_t spare[4]; /* 1.0b: zero; room for 1.x fields */
 };
 
 /* User address space layout */
@@ -1026,6 +1072,7 @@ struct aurora_harden_result {
     uint64_t vector, error_code, cr2, rip; /* CPU fault details (kind = CPU) */
     uint64_t arg2;       /* in: SMAP/SMEP user address */
     char detail[96];
+    uint64_t spare[4]; /* 1.0b: zero; room for 1.x fields */
 };
 #define AURORA_HF_NONE 0
 #define AURORA_HF_CPU 1         /* a CPU exception */
@@ -1043,11 +1090,13 @@ struct aurora_harden_status {
     uint64_t getrandom_blocked; /* calls that had to wait for the seed */
     char meltdown[40];
     char cpu_vendor[16];
+    uint64_t spare[4]; /* 1.0b: zero; room for 1.x fields */
 };
 
 struct aurora_oom_stats {
     uint64_t kills, last_pid, last_pages;
     char last_name[32];
+    uint64_t spare[4]; /* 1.0b: zero; room for 1.x fields */
 };
 
 
@@ -1063,6 +1112,7 @@ struct aurora_media {
     char label[64];  /* volume label (UTF-8) */
     uint32_t flags;  /* AURORA_MEDIA_RO */
     uint32_t files, dirs, skipped; /* skipped: entries Aurora cannot show (names, limits) */
+    uint64_t spare[2]; /* 1.0b: zero; room for 1.x fields */
 };
 #define AURORA_MEDIA_RO 1u
 /* SYS_SNAPSHOT ops */
@@ -1078,6 +1128,7 @@ struct aurora_snapshot {
     int64_t time;     /* seconds since 1970 */
     uint32_t files;
     uint32_t flags;   /* AURORA_SNAP_MOUNTED, AURORA_SNAP_DAMAGED */
+    uint64_t spare[2]; /* 1.0b: zero; room for 1.x fields */
 };
 #define AURORA_SNAP_MOUNTED 1u
 #define AURORA_SNAP_DAMAGED 2u
@@ -1089,6 +1140,7 @@ struct aurora_quota {
     uint64_t used;    /* bytes of file data, in whole 4 KiB blocks */
     uint32_t has_limit;
     uint32_t pad;
+    uint64_t spare[2]; /* 1.0b: zero; room for 1.x fields */
 };
 
 /* ---- 1.3 accounts, elevation, sandboxing, audit ---------------------------------- */
@@ -1105,6 +1157,7 @@ struct aurora_account {
     uint32_t flags;           /* AURORA_ACCT_ADMIN, AURORA_ACCT_LOCKED */
     uint32_t reserved;
     char home[64];
+    uint64_t spare[2]; /* 1.0b: zero; room for 1.x fields */
 };
 #define AURORA_ACCT_ADMIN 1u
 #define AURORA_ACCT_LOCKED 2u /* no password set: cannot log in or be the target of su */
@@ -1160,6 +1213,7 @@ struct aurora_audit_stats {
     uint64_t seq;             /* sequence number of the last event */
     uint32_t persistent;      /* 1 when /home is on a disk */
     uint32_t reserved;
+    uint64_t spare[2];        /* 1.0b: zero; room for 1.x fields */
 };
 
 /* ---- 2.0d: asynchronous I/O rings ------------------------------------------

@@ -7,6 +7,63 @@ results come from QEMU, none from real hardware.
 
 ## [Unreleased]
 
+### Fixed (after 1.0-rc1, found by its suite matrix)
+- S3: the BSP could start suspend while an AP was still flushing its caches
+  (`smp_park_aps` waited for the park request to be taken, not for the AP
+  to be parked; power at -smp 4, "aps=3 parked=2"; T-14, D-1.0-29).
+- `bench settle` waited 120 guest-seconds for Welcome in release images,
+  which show the login screen (network2 `tcp-throughput` at -smp 4).
+
+## [1.0.0-rc1] - 2026-11-08
+
+First release candidate of Aurora 1.0: the integrated tree (0.8, 0.9,
+1.0d-g, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8) with its interfaces frozen. All
+results come from QEMU; nothing has run on real hardware (KNOWN-ISSUES.md).
+
+### Frozen (1.0b)
+- The system-call ABI, version 1.0 (`AURORA_ABI_VERSION`, reported in
+  `sysinfo.abi_version` and the new auxiliary-vector entry 64), the device
+  interfaces, the display-server protocol 1.0 and the audio protocol 1,
+  and the on-disk formats (PFS 3, crypt header 1, ESP layout 1, accounts,
+  audit log): `docs/abi/`. 1.x may only add; 2.0 breaks only through a
+  compatibility layer.
+- `tests/abi/abi-1.0.h` and `proto-1.0.h`: every structure layout, call
+  number, errno value and constant, compiled as static asserts into the
+  kernel, libc, the display code and the host tests.
+
+### Changed (interfaces, before freezing them; `docs/abi/changes-1.0.md`)
+- `spare` words at the end of extensible structures (zeroed on output,
+  required zero on input); explicit `pad` fields where there was implicit
+  padding (`aurora_spawn`, `aurora_netinfo`).
+- Descriptor-creating calls and `dup3` refuse unknown flags (`EINVAL`).
+- Every display-protocol message carries the protocol version in its
+  header (`PROTO_VERSION` 0x100); every audio-protocol message a version
+  byte. Receivers drop other major versions.
+
+### Added
+- `make conformance` (1.0c): `abitest` issues all 120 system calls and
+  every protocol message against a booted guest; binaries pinned at the
+  freeze (`tests/pinned-1.0/`, SHA-256 listed, carried unchanged by test
+  images under `/system/bin/pinned-1.0/`) run
+  against every later build.
+- `make soak-long` (1.0h): the scripted release soak at -smp 4 (workload
+  cycles, free memory back to its baseline, an idle check).
+- `docs/triage-1.0.md` (1.0a): every open issue sorted into must-fix,
+  known issue and post-1.0.
+
+### Fixed
+- The kernel heap now gives its free top back to the page allocator
+  (after a task is reaped and once a second while idle); before, a burst of
+  large buffers kept its pages for good and free memory never returned to
+  its baseline (found by the soak).
+- `dup3` with an invalid flag duplicated the descriptor anyway.
+- The test harness re-read the whole serial log on every poll, which made
+  multi-hour runs impossible.
+
+### Known issues
+- The full image needs 256 MiB; the 128 MiB UEFI boot fails (D-INT-3,
+  D-1.0-26). See KNOWN-ISSUES.md for the complete list.
+
 ## [0.9.0] - 2026-11-08
 
 The 0.8 drivers merged with the 0.9 hardening, on the local integration

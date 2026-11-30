@@ -20,6 +20,8 @@ struct heap_stats {
     /* 0.9c debug mode */
     size_t quarantine_bytes;
     size_t overflows_detected, uaf_detected, double_frees_detected;
+    /* 1.0a: the free top returned to the page allocator (heap_trim_*) */
+    size_t trims, trimmed_bytes;
 };
 
 /* 0.9c debug mode (set `debug` before heap_init, or heap_set_debug on an
@@ -47,6 +49,7 @@ struct heap {
     bool debug;
     struct heap_block *q_ring[HEAP_QUARANTINE_SLOTS];
     unsigned q_head, q_count;
+    bool trimming; /* between heap_trim_begin and heap_trim_end */
 };
 
 #define HEAP_ALIGN 16
@@ -62,6 +65,25 @@ size_t heap_block_size(struct heap *h, const void *p);
 /* Walks every block and verifies headers; returns false on corruption. */
 bool heap_check(struct heap *h);
 
+/* 1.0a (D-1.0-25): giving the free top of the heap back. A heap only
+ * grows at its end, so a burst of large allocations used to keep its pages
+ * for good. Two steps around the caller's unmapping, which must happen
+ * without the heap's lock (it may need a TLB shootdown):
+ *   heap_trim_begin  if the last block is free and at least
+ *                    min_release + 4096 bytes of it lie above a page
+ *                    boundary keep_slack bytes past its start, cuts
+ *                    [*lo, *hi) off it as a "hole" block (page-aligned,
+ *                    its header in the first page); returns false if
+ *                    there is nothing to give back or a trim is running.
+ *   (caller)         unmaps and frees [*lo + 4096, *hi).
+ *   heap_trim_end    if the hole is still the last block, the heap ends
+ *                    after its first page, which becomes free space again;
+ *                    otherwise (the heap grew meanwhile) the hole stays, a
+ *                    permanently used block whose pages past the first are
+ *                    gone. Allocation and freeing work throughout. */
+bool heap_trim_begin(struct heap *h, size_t keep_slack, size_t min_release, uintptr_t *lo, uintptr_t *hi);
+void heap_trim_end(struct heap *h, uintptr_t lo, uintptr_t hi);
+
 /* ---- Kernel global heap ------------------------------------------------- */
 #ifndef AURORA_HOST
 void kheap_init(void);
@@ -73,6 +95,9 @@ void kheap_stats(struct heap_stats *out);
 bool kheap_check(void);
 bool kheap_debug(void);
 void kheap_quarantine_flush(void);
+/* 1.0a: returns the free top of the heap to the page allocator; a no-op
+ * unless called with no spinlock held (it may shoot down TLBs). */
+void kheap_trim(void);
 #endif
 
 #endif

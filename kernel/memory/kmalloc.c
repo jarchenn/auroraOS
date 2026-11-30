@@ -89,6 +89,24 @@ void kfree(void *p)
     spin_unlock_irqrestore(&heap_lock, f);
 }
 
+void kheap_trim(void)
+{
+    if (!ready || lock_held_count())
+        return;
+    uintptr_t lo, hi;
+    uint64_t f = spin_lock_irqsave(&heap_lock);
+    /* keep 64 KiB of slack past the last free block's start; give back
+     * only when at least 128 KiB would come back */
+    bool go = heap_trim_begin(&kheap, 64u * 1024, 128u * 1024, &lo, &hi);
+    spin_unlock_irqrestore(&heap_lock, f);
+    if (!go)
+        return;
+    vmm_release(lo + PAGE_SIZE, hi - lo - PAGE_SIZE);
+    f = spin_lock_irqsave(&heap_lock);
+    heap_trim_end(&kheap, lo, hi);
+    spin_unlock_irqrestore(&heap_lock, f);
+}
+
 void kheap_stats(struct heap_stats *out)
 {
     uint64_t f = spin_lock_irqsave(&heap_lock);

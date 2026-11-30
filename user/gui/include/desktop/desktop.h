@@ -134,7 +134,7 @@ void ui_set_mode(int32_t w, int32_t h);
 void ui_set_keymap(const char *name);
 void ui_set_repeat(uint32_t delay_ms, uint32_t rate_hz);
 void ui_power(int how);
-typedef void (*ui_settings_fn)(const struct m_settings *s);
+typedef void (*ui_settings_fn)(const struct m_settings *s, const struct m_settings_osk *osk);
 /* 1.3: the login screen (apps/login). fn gets the server's answer. */
 typedef void (*ui_login_fn)(const struct m_login_result *r);
 void ui_login(const char *user, const char *password, bool create, ui_login_fn fn);

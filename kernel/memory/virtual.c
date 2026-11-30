@@ -93,6 +93,25 @@ bool vmm_map_fresh(uint64_t va, size_t bytes)
     return ok;
 }
 
+void vmm_release(uint64_t va, size_t bytes)
+{
+    enum { CHUNK = 64 };
+    phys_addr_t pas[CHUNK];
+    for (uint64_t off = 0; off < bytes; off += (uint64_t)CHUNK * PAGE_SIZE) {
+        uint64_t n = MIN((uint64_t)CHUNK, (bytes - off) / PAGE_SIZE);
+        uint64_t f = spin_lock_irqsave(&vmm_lock);
+        for (uint64_t i = 0; i < n; i++)
+            pas[i] = paging_unmap_4k(kernel_pml4, va + off + i * PAGE_SIZE);
+        spin_unlock_irqrestore(&vmm_lock, f);
+        /* other CPUs may still hold the translations: flush them before
+         * the pages can be handed out again */
+        tlb_shootdown(va + off, n, 0);
+        for (uint64_t i = 0; i < n; i++)
+            if (pas[i])
+                pmm_free_page(pas[i]);
+    }
+}
+
 uint64_t vmm_translate(uint64_t va) { return paging_translate(kernel_pml4, va); }
 
 uint64_t vmm_kernel_table_pages(void)

@@ -1,6 +1,9 @@
 /* mixer: the user-space audio service (0.8h; outputs and routing 2.2).
- * Started by init. Clients connect to the local socket "system.audio";
- * the protocol is in audioproto.h.
+ * Started by init. Clients connect to the local socket "system.audio".
+ * Since 1.0 every message in both directions starts with the tag and a
+ * version byte (mixproto.h, docs/abi/audio-protocol.md); the tags and
+ * payloads are in audioproto.h (2.2 added Q q K k and the sink's
+ * O o p a F v m X, as 1.x may add tags).
  *
  * Mixing: per period of 1024 frames, each client's samples are scaled by
  * its volume and (without absolute volume) the system volume, summed in 32
@@ -33,8 +36,8 @@
 #include <sys/ioctl.h>
 #include <time.h>
 #include <unistd.h>
+#include "mixproto.h"
 #include "audioproto.h"
-
 #define MAX_CLIENTS 8
 #define PERIOD 1024 /* frames */
 #define QBYTES (64 * 1024)
@@ -105,13 +108,14 @@ static bool sink_absvol(void) { return sink >= 0 && sink_info.absvol; }
 
 static void send_byte(struct client *c, char b, const void *extra, size_t n)
 {
-    char msg[256];
+    char msg[512];
     msg[0] = b;
-    if (n > sizeof msg - 1)
-        n = sizeof msg - 1;
+    msg[1] = MIX_PROTO_VERSION;
+    if (n > sizeof msg - MIX_HDR)
+        n = sizeof msg - MIX_HDR;
     if (n)
-        memcpy(msg + 1, extra, n);
-    write(c->fd, msg, 1 + n);
+        memcpy(msg + MIX_HDR, extra, n);
+    write(c->fd, msg, MIX_HDR + n);
 }
 
 /* The output's progress in bytes: written and played (for drains). */
@@ -242,11 +246,11 @@ static void sink_message(int i, const uint8_t *buf, ssize_t n)
     struct client *c = clients[i];
     switch (buf[0]) {
     case 'O': {
-        if (n < 1 + (ssize_t)sizeof sink_info)
+        if (n < MIX_HDR + (ssize_t)sizeof sink_info)
             return;
         if (sink >= 0 && sink != i)
             clients[sink]->sink = false; /* a new sink replaces the old one */
-        memcpy(&sink_info, buf + 1, sizeof sink_info);
+        memcpy(&sink_info, buf + MIX_HDR, sizeof sink_info);
         sink_info.name[sizeof sink_info.name - 1] = 0;
         sink_info.addr[sizeof sink_info.addr - 1] = 0;
         c->sink = true;
@@ -259,22 +263,22 @@ static void sink_message(int i, const uint8_t *buf, ssize_t n)
         return;
     }
     case 'a':
-        if (n >= 9 && i == sink) {
+        if (n >= MIX_HDR + 8 && i == sink) {
             uint64_t a;
-            memcpy(&a, buf + 1, 8);
+            memcpy(&a, buf + MIX_HDR, 8);
             if (a > sink_acked && a <= sink_sent)
                 sink_acked = a;
         }
         return;
     case 'F':
-        if (n >= 2 && i == sink) {
-            sink_info.absvol = buf[1] != 0;
+        if (n >= MIX_HDR + 1 && i == sink) {
+            sink_info.absvol = buf[MIX_HDR] != 0;
             aurora_test_event("MIXER_ABSVOL absvol=%d", sink_info.absvol);
         }
         return;
     case 'v':
-        if (n >= 2 && i == sink)
-            set_master(buf[1], "device");
+        if (n >= MIX_HDR + 1 && i == sink)
+            set_master(buf[MIX_HDR], "device");
         return;
     case 'X':
         if (i == sink) {
@@ -298,11 +302,18 @@ static void handle(int i)
             drop(i);
         return;
     }
+    if (n < MIX_HDR || buf[1] != MIX_PROTO_VERSION) { /* 1.0b */
+        uint8_t e = MIX_E_VERSION;
+        send_byte(c, 'E', &e, 1);
+        aurora_test_event("MIXER_PROTO_DROP tag=%u version=%u", buf[0], n >= MIX_HDR ? buf[1] : 0);
+        return;
+    }
     switch (buf[0]) {
     case 'P': {
-        size_t bytes = ((size_t)n - 1) & ~(size_t)3;
+        size_t bytes = ((size_t)n - MIX_HDR) & ~(size_t)3;
         if (bytes > QBYTES - c->len || c->nmsg >= 8) {
-            send_byte(c, 'E', NULL, 0); /* window exceeded */
+            uint8_t e = MIX_E_WINDOW;
+            send_byte(c, 'E', &e, 1); /* window exceeded */
             return;
         }
         if (!bytes) { /* nothing to queue: acknowledge once, keep no entry (an
@@ -311,25 +322,25 @@ static void handle(int i)
             break;
         }
         for (size_t k = 0; k < bytes; k++)
-            c->q[(c->head + c->len + k) % QBYTES] = buf[1 + k];
+            c->q[(c->head + c->len + k) % QBYTES] = buf[MIX_HDR + k];
         c->len += bytes;
         c->msg_left[c->nmsg++] = bytes;
         break;
     }
     case 'V':
-        if (n >= 2)
-            c->volume = buf[1] > 100 ? 100 : buf[1];
+        if (n >= MIX_HDR + 1)
+            c->volume = buf[MIX_HDR] > 100 ? 100 : buf[MIX_HDR];
         break;
     case 'M':
-        if (n >= 2)
-            set_master(buf[1], "client");
+        if (n >= MIX_HDR + 1)
+            set_master(buf[MIX_HDR], "client");
         break;
     case 'D':
         c->want_drain = true;
         break;
     case 'K':
-        if (n >= 2)
-            media_key(buf[1], c->sink ? "device" : "client");
+        if (n >= MIX_HDR + 1)
+            media_key(buf[MIX_HDR], c->sink ? "device" : "client");
         break;
     case 'Q':
         query(c);
@@ -443,10 +454,11 @@ static bool mix_period(void)
     }
     int o = output();
     if (o == OUT_SINK) {
-        static uint8_t msg[1 + PERIOD * 4];
+        static uint8_t msg[MIX_HDR + PERIOD * 4];
         msg[0] = 'p';
-        memcpy(msg + 1, out, frames * 4);
-        if (write(clients[sink]->fd, msg, 1 + frames * 4) == (ssize_t)(1 + frames * 4)) {
+        msg[1] = MIX_PROTO_VERSION;
+        memcpy(msg + MIX_HDR, out, frames * 4);
+        if (write(clients[sink]->fd, msg, MIX_HDR + frames * 4) == (ssize_t)(MIX_HDR + frames * 4)) {
             sink_sent += frames;
             written_total += frames * 4;
         }

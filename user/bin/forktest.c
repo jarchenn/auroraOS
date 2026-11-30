@@ -124,6 +124,15 @@ static int wide_round(int k)
     return bad ? -1 : 0;
 }
 
+/* 1.0a: the kernel heap maps pages as it grows and, since 1.0, gives its
+ * free top back (D-1.0-25): free pages plus the heap's mapped pages are what
+ * must come back; the heap's object count shows a kernel leak. */
+static long long conserved(struct snap s) { return (long long)s.free + (long long)(s.heap_mapped / 4096); }
+static int restored(struct snap before, struct snap after)
+{
+    return conserved(before) == conserved(after) && after.heap_allocs <= before.heap_allocs + 16;
+}
+
 /* Where a difference went; none of these is forktest's own memory. */
 static void report(const char *what, struct snap before, struct snap after)
 {
@@ -162,9 +171,10 @@ static int wide(int k, int rounds)
     for (int r = 0; r < rounds; r++) {
         printf("forktest: wide %d/%d, %d children: %llu -> %llu (%s)\n", r + 1, rounds, k,
                (unsigned long long)before.free, (unsigned long long)after[r].free,
-               before.free == after[r].free ? "baseline restored" : "LEAK");
-        report("wide", before, after[r]);
-        bad |= before.free != after[r].free;
+               restored(before, after[r]) ? "baseline restored" : "LEAK");
+        if (!restored(before, after[r]))
+            report("wide", before, after[r]);
+        bad |= !restored(before, after[r]);
     }
     return bad;
 }
@@ -192,10 +202,10 @@ int main(int argc, char **argv)
      * count must be back at its baseline: a per-cycle object leak would add
      * 1000; the slack of 16 covers objects the idle desktop and network
      * task hold at either instant. */
-    uint64_t heap_grew = (after.heap_mapped - before.heap_mapped) / 4096;
-    int ok = after.free + heap_grew == before.free && after.heap_allocs <= before.heap_allocs + 16;
+    long long heap_grew = ((long long)after.heap_mapped - (long long)before.heap_mapped) / 4096;
+    int ok = restored(before, after);
     /* two short lines: the Terminal wraps at 80 columns */
-    printf("forktest: heap +%llu pages, objects %llu -> %llu\n", (unsigned long long)heap_grew,
+    printf("forktest: heap %+lld pages, objects %llu -> %llu\n", heap_grew,
            (unsigned long long)before.heap_allocs, (unsigned long long)after.heap_allocs);
     printf("forktest: %d cycles, free pages before %llu after %llu (%s)\n", n, (unsigned long long)before.free,
            (unsigned long long)after.free, ok ? "baseline restored" : "LEAK");

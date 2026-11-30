@@ -271,7 +271,7 @@ were measured. See `docs/power.md`, D-1.4-1..10 and the 1.4 matrix in
 
 ```bash
 make                     # release image -> build/aurora.img
-make test                # host unit tests (17 suites, ASan + UBSan)
+make test                # host unit tests (33 suites incl. abi, ASan + UBSan; syscall reference; frozen ABI tables)
 make check               # ELF/image checks
 make smoke               # boots: UEFI 128/256/512 MiB, BIOS 256 MiB, panic diagnostic
 make integration         # 23 QMP-driven guest scenarios (test build)
@@ -306,7 +306,9 @@ python tools/desktop_test.py --update-goldens   # regenerate tests/golden (inspe
 python tools/aurora_cc.py prog.c -o prog   # cross-compile a program
 AURORA_TEST_SMP=4 make integration   # any guest suite at 4 CPUs
 make soak                # 240 s random input + idle
-make dist                # build/dist/aurora-os-0.9.0.zip
+make soak-long HOURS=6   # 1.0h release soak at -smp 4 (HOURS=72 is the requirement)
+make conformance         # 1.0c ABI conformance: frozen tables, abitest, pinned 1.0 binaries
+make dist                # build/dist/aurora-os-1.0.0-rc1.zip
 ```
 
 Test artefacts (JSON results, serial logs, screenshots) go to
@@ -494,6 +496,63 @@ in STATUS.md).
     must reach `input_note_key()` (automatic if `/dev/inputinject` uses
     `input_usb_event()`). Still needs a keyboard: firmware setup and boot
     menus, and choosing Limine's "(previous)" entry.
+
+22. **1.0 freeze and release candidate** (branch `roadmap-1.0-freeze`, from
+    `integration-1.6-1.8` at c3e5bcf; tag `1.0-rc1`, local, not pushed;
+    version `1.0.0-rc1`; STATUS.md "1.0", D-1.0-20..28):
+    * 1.0a: `docs/triage-1.0.md` sorts every open item (13 must-fix, 27
+      known issues, 29 post-1.0); `KNOWN-ISSUES.md` rewritten from it. The
+      1.6 idle-memory decline is gone (idle check +0 pages); the soak found
+      that the kernel heap never gave pages back: it now trims its free top
+      (`heap_trim_*`, `kheap_trim()` after task reaping and once a second
+      in the boot CPU's idle task, D-1.0-25). D-INT-3 (128 MiB) is a known
+      issue (D-1.0-26).
+    * 1.0b: `docs/abi/` documents and versions every stable interface;
+      `tests/abi/abi-1.0.h` and `proto-1.0.h` are the frozen tables (static
+      asserts in kernel, libc, display code and host test `abi`;
+      `tools/abi_freeze.py --check` in `make test`). The interface changes
+      made before freezing are listed precisely in
+      `docs/abi/changes-1.0.md` (spare words, pad fields, `abi_version`,
+      `AURORA_AT_ABI_VERSION`, refused unknown flags, the display header's
+      `version`, the audio protocol's version byte).
+    * 1.0c: `make conformance` (`tools/conformance_test.py`, `abitest`): all
+      120 calls and every protocol message; `tests/pinned-1.0/` (6 binaries,
+      SHA256SUMS) carried unchanged by test images under
+      `/system/bin/pinned-1.0/`.
+    * 1.0h: `make soak-long HOURS=N` (`tools/soak_test.py`); release
+      artifacts with the 1.0d tooling; the hours of soak that ran are in
+      STATUS.md; the 72-hour soak, the USB install on the reference
+      machine and 7 days of daily use are not done (the last two need
+      hardware).
+    After the tag, on the branch: da8372c (S3: wait for every AP to be
+    parked; power at -smp 4 had failed 6/7, T-14, D-1.0-29) and 901cbf3
+    (bench settle accepts the login screen); the next candidate (rc2)
+    should be tagged on them after a rerun of the matrix. `integration-1.6-1.8`
+    has its own fix for the same race (ab428cf, "APs counted parked only
+    once their cache flush is done"): expect a small conflict in
+    `kernel/arch/x86_64/smp.c` (`smp_park_aps`/`smp_park_self`) and keep
+    one of the two.
+    **Merge notes** (`docs/abi/changes-1.0.md` has the full list): the
+    2.0d/2.1/1.1 branches were started before the freeze. When merging
+    them: rebuild everything; every hand-built `msg_hdr` needs `version =
+    PROTO_VERSION` (use `proto_send()`); every mixer message needs the
+    version byte (`mixproto.h`); every `struct aurora_spawn` /
+    `aurora_thread` / `aurora_msg` / `aurora_resolve` / `aurora_pf_rule` /
+    `aurora_display_attach` must be zeroed before filling (non-zero spare
+    words are `EINVAL`); new structures get `spare` words and no implicit
+    padding (`abi_freeze.py --holes`); new calls raise `AURORA_ABI_MINOR`
+    and go into `abitest` and `tests/abi/abi-1.N.h` (`--write 1.N`).
+    Conflicts to expect: `kernel/include/abi/aurora_abi.h` (structure
+    tails), `kernel/core/syscall.c` (`sys_dup3`, `FD_FLAGS_OK`,
+    `sys_sendmsg`/`recvmsg`, `sys_resolve2`), `kernel/core/process.c`
+    (auxv count 11), `kernel/memory/{heap,kmalloc,virtual}.c`,
+    `kernel/core/sched.c` (`kheap_trim` calls), `tools/build.py` (VERSION,
+    `pinned_binaries`, the abi-freeze host step), `tools/qemu_harness.py`
+    (incremental `serial()`), `user/bin/forktest.c` (heap-aware baseline).
+    2.0a's `dma.h` and the IOMMU code do not touch these files' changed
+    lines; 2.0d's ring structures are new and must follow the rules. The
+    tables must keep holding after every merge: a merge that moves a
+    frozen field fails to compile.
 
 ## Toolchain on the dev machine (installed with winget)
 

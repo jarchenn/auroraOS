@@ -10,6 +10,7 @@
 #include "arch/percpu.h"
 #include "drivers/apic.h"
 #include "memory/virtual.h"
+#include "memory/heap.h"
 #include "drivers/cpuidle.h"
 #include "arch/smp.h"
 #include "lib.h"
@@ -50,8 +51,17 @@ uint64_t sched_context_switches(void) { return __atomic_load_n(&total_switches, 
 static void idle_main(void *arg)
 {
     UNUSED(arg);
-    for (;;)
+    uint64_t next_trim = 0;
+    for (;;) {
         cpuidle_enter(); /* the timer or a reschedule IPI wakes the idle task */
+        /* 1.0a: once a second while idle, give the kernel heap's free top
+         * back (no spinlock is held here, as the TLB shootdown needs) */
+        uint64_t now = time_ms();
+        if (now >= next_trim) {
+            next_trim = now + 1000;
+            kheap_trim();
+        }
+    }
 }
 
 void sched_init(void)
@@ -202,6 +212,7 @@ static void reap_dead(void)
         c->to_reap = NULL;
         vmm_kstack_free(d->slot);
         __atomic_store_n(&d->state, TASK_UNUSED, __ATOMIC_RELEASE);
+        kheap_trim(); /* 1.0a: a finished task's buffers may have left a free heap top */
     }
 }
 
