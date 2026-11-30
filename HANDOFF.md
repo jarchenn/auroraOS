@@ -1,5 +1,64 @@
 # Handoff
 
+## SSH server (Dropbear) — branch `roadmap-ssh`, built on `integration` at 7ae194a
+
+Aurora runs an SSH server: Dropbear 2026.94 (the release 1.5 already
+pinned for the client; SHA-256 `e098034a843699200c8c977a991fff73159735bf795d5f72ef672c41a6b1ae81`,
+the newest in the release SHA256SUM on 2026-11-30), built by
+`tools/dropbear_port.py` into `/system/bin/dropbear` and `scp` next to
+`dbclient`/`dropbearkey`. Off by default; `systemctl enable ssh` (root)
+writes `enabled yes` to `/home/.system/ssh/config` and init starts
+`/system/bin/sshd`, which generates the Ed25519/ECDSA host keys once
+(0600, dir 0700, on the data disk) and execs `dropbear -F` with
+`permit_root_login` (default `no`), `port`, `password_authentication`.
+Passwords go to the kernel (`SYS_AUTH` login: Argon2id, back-off, audit),
+public keys via `~/.ssh/authorized_keys`; each connection drops to the
+user after authentication (DROP_PRIVS). Design and limits: `docs/ssh.md`;
+decisions D-SSH-1..11; tests `make ssh` (`tools/ssh_test.py`, 15 cases,
+host OpenSSH + paramiko from network2's venv); evidence: STATUS.md "SSH
+server". No new system call.
+
+Changes outside the port: `kernel/net/tcp.c` (`tcp_bind`: an IPv6-only
+listener no longer blocks the IPv4 bind on the same port, D-SSH-9);
+`user/bin/init.c` (third supervised service, SIGUSR1 re-reads the
+setting, SIGUSR2 restarts, a stopped service is not restarted);
+`user/bin/systemctl.c` (`enable|disable|restart|status ssh`); new
+`tty`, `stty size`, `ps`, `sshd`. Dropbear source changes live in
+`tools/patches/dropbear-2026.94.py` (the repository's patch convention,
+applied by `fetch_deps.py`; `make deps` re-extracts when the patch file
+changes): the password check (D-SSH-3) and keeping a pty's output until it
+is read (D-SSH-8).
+
+**Merge notes:**
+
+- **integration-2.0 (capability handles, user-space drivers, ABI-freeze
+  checks):** no system call, ABI struct or ioctl was added or changed (the
+  port uses existing `SYS_AUTH`, `/dev/ptmx` + `AURORA_TIOCOPENSLAVE`,
+  `TIOCSCTTY`, `SYS_PROCLIST`), so the ABI-freeze check should not move.
+  If 2.0 turns descriptors into capability handles, `sshpty.c` (the slave
+  is a new descriptor from an ioctl on the master) and init's
+  `kill(pid, SIGTERM)` of its service are the two places to look. If 2.0
+  replaces init's service table with a supervisor, sshd is one more
+  service with the rule "start while the config says `enabled yes`;
+  re-read on request; do not restart when disabled". The `tcp_bind` fix
+  is in the kernel stack; if 2.0 moves the network stack to user space,
+  carry the V6ONLY conflict rule with it.
+- **roadmap-1.2 (dynamic linking, ports tree):** Dropbear should become a
+  port there: its `tools/fetch_deps.py` entry (version, URL, SHA-256),
+  `tools/patches/dropbear-2026.94.py` and `user/ports/dropbear/`
+  (config.h, localoptions.h, aurora_compat.h, aurora_port.c, sshpty.c,
+  dbselftest.c) are the port's recipe; `tools/dropbear_port.py`'s object
+  lists come from Dropbear's own Makefile.in files and map to a port build
+  script. With shared libraries, libtomcrypt/libtommath can stay static
+  inside the port (they are Dropbear's private copies). `sshd` and the
+  systemctl/init parts are system integration and stay in the base system.
+- **Process limits:** RLIMIT_NPROC (24 per user) caps one user at about
+  12 sessions; the kernel has 64 process slots (20 sessions used 51) and
+  32 TCP connections. Raising either is a separate decision.
+- **1.3 sandbox:** the pre-authentication process cannot be sandboxed
+  (SYS_AUTH refuses sandboxed callers); sessions are not sandboxed, like a
+  desktop login (D-SSH-5).
+
 ## 2.2 (Bluetooth audio) — branch `roadmap-2.2`, built on `roadmap-2.1`
 
 Aurora is an A2DP source: it pairs headphones/speakers (SSP Just Works,
@@ -418,7 +477,7 @@ in STATUS.md).
    stateful packet filter (`pfctl`), Dropbear's SSH client. **No TLS** until
    0.9 is merged; the stack's random numbers (and Dropbear's keys) come
    from a stopgap generator until then (D-1.5-4: one function to swap).
-   No SSH server, no Wi-Fi (`docs/wifi-evaluation.md`).
+   SSH server: see "SSH server" above (docs/ssh.md). No Wi-Fi (`docs/wifi-evaluation.md`).
 5. **PFS** rewrites the whole catalog on every commit and keeps each file in
    one extent (64 KiB per file, 512 entries). It is fine for notes, not for
    large data.

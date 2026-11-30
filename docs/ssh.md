@@ -58,8 +58,8 @@ the kernel CSPRNG (`getrandom`, 0.9). To see a fingerprint:
   Locked accounts (no password) cannot log in by password.
 * **Public keys** in `~/.ssh/authorized_keys` (Dropbear's checks: the
   home directory, `~/.ssh` and the file must belong to the user or root
-  and must not be writable by others). Ed25519, ECDSA and RSA keys;
-  `authorized_keys` options (`command=`, `no-pty`, ...) work.
+  and must not be writable by others). Dropbear accepts Ed25519, ECDSA and RSA keys and
+  `authorized_keys` options; the tests use Ed25519 keys without options.
 * **Root** cannot log in unless `permit_root_login` says so.
 * The user's shell is `/system/bin/sh`; Dropbear accepts only that shell.
 
@@ -68,7 +68,7 @@ the kernel CSPRNG (`getrandom`, 0.9). To see a fingerprint:
 Interactive sessions get a pseudo-terminal (`/dev/ptmx`); the shell runs
 as the session leader with it as controlling terminal (`tty` prints
 `/dev/tty`: Aurora's terminals have no other name), the client's window
-size changes reach it (`stty size`, SIGWINCH). Commands run as
+size changes reach it (`stty size`; the kernel signals SIGWINCH). Commands run as
 `sh -c COMMAND`; their exit status (or signal) goes back to the client.
 When a connection drops, the pty's master closes and the session gets
 SIGHUP; a command without a pty sees end-of-file on its input. Every
