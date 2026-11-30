@@ -11,7 +11,9 @@
  * Functions that change existing translations issue TLB shootdowns for the
  * address space themselves and free pages only afterwards. */
 
-#define UVM_MAX_VMAS 64
+/* 1.1: the region list grows on demand (toolchains map many files and
+ * thread stacks); 64 fixed slots until 1.0. */
+#define UVM_MAX_VMAS 8192
 
 enum vma_prot { VMA_R = 1, VMA_W = 2, VMA_X = 4 };
 enum vma_kind { VMA_ANON = 0, VMA_IMAGE = 1, VMA_STACK = 2, VMA_HEAP = 3, VMA_SHARED = 4 };
@@ -44,8 +46,8 @@ struct vma {
 struct mm {
     uint64_t *pml4;
     phys_addr_t pml4_phys;
-    struct vma vma[UVM_MAX_VMAS];
-    int nvma;
+    struct vma *vma; /* kmalloc'd, vcap entries */
+    int nvma, vcap;
     uint64_t brk_base, brk; /* heap: [brk_base, ALIGN_UP(brk)) */
     uint64_t faults, cow_copies;
     /* 0.9 */
@@ -85,6 +87,10 @@ void *mm_kptr(struct mm *m, uint64_t va, bool write);
  * built (not shared, maybe not loaded), allocating the page regardless of
  * the region's protection. */
 void *mm_populate(struct mm *m, uint64_t va);
+/* 1.1 loader: maps the existing physical page `pa` at va inside a region,
+ * read-only, as one more owner of the page (pmm_page_share); it is
+ * released like any other page. For read-only segments of /work files. */
+bool mm_share_page(struct mm *m, uint64_t va, phys_addr_t pa);
 
 #define SHM_MAX (64ull << 20)
 struct shm_obj *shm_create(uint64_t bytes); /* zeroed; NULL on OOM or > SHM_MAX */

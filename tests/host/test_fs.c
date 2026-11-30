@@ -2,6 +2,7 @@
 #include "harness.h"
 #include "fs/vfs.h"
 #include "fs/initramfs.h"
+#include "fs/workfs.h"
 #include "lib.h"
 #include <stdlib.h>
 
@@ -353,6 +354,84 @@ TEST(vfs_listing_sorted_and_generation)
     CHECK(memcmp(buf, text, len) == 0);
 }
 
+/* 1.1: /work, the page-backed file system for toolchains and build trees. */
+TEST(workfs_large_files_holes_and_many_entries)
+{
+    fresh_vfs();
+    struct vfs_stat st;
+    CHECK_EQ(vfs_stat("/work", &st), VFS_OK);
+    CHECK_EQ(st.type, VFS_DIR);
+    CHECK_EQ(st.mode, 01777);
+    /* a file far beyond the 64 KiB RAM-file limit, written in odd pieces */
+    size_t big = 5u * 1024 * 1024 + 123;
+    uint8_t *data = malloc(big), *back = malloc(big);
+    CHECK(data && back);
+    for (size_t i = 0; i < big; i++)
+        data[i] = (uint8_t)(i * 2654435761u >> 13);
+    CHECK_EQ(vfs_mkdir("/work/src"), VFS_OK);
+    CHECK_EQ(vfs_mkdir("/work/src/c++"), VFS_OK); /* '+' is a valid name character since 1.1 */
+    int fd = vfs_open("/work/src/c++/big.bin", VFS_O_WRITE | VFS_O_CREATE);
+    CHECK(fd >= 0);
+    for (size_t off = 0; off < big;) {
+        size_t n = MIN((size_t)77777, big - off);
+        CHECK_EQ(vfs_write(fd, data + off, n), (int)n);
+        off += n;
+    }
+    CHECK_EQ(vfs_close(fd), VFS_OK);
+    CHECK_EQ(vfs_stat("/work/src/c++/big.bin", &st), VFS_OK);
+    CHECK_EQ(st.size, big);
+    size_t len = 0;
+    CHECK_EQ(vfs_read_file("/work/src/c++/big.bin", back, big, &len), VFS_OK);
+    CHECK_EQ(len, big);
+    CHECK(memcmp(data, back, big) == 0);
+    /* whole-file view for the ELF loader */
+    const uint8_t *view;
+    void *cookie;
+    CHECK_EQ(vfs_map_file("/work/src/c++/big.bin", &view, &len, &cookie), VFS_OK);
+    CHECK_EQ(len, big);
+    CHECK(memcmp(view, data, big) == 0);
+    vfs_unmap_file(cookie);
+    /* holes read as zeros; truncation zeroes the tail of the last page */
+    fd = vfs_open("/work/sparse", VFS_O_WRITE | VFS_O_READ | VFS_O_CREATE);
+    CHECK(fd >= 0);
+    CHECK_EQ(vfs_seek(fd, 3 * 4096 + 10), VFS_OK);
+    CHECK_EQ(vfs_write(fd, "xyz", 3), 3);
+    CHECK_EQ(vfs_ftruncate(fd, 3 * 4096 + 11), VFS_OK);
+    CHECK_EQ(vfs_ftruncate(fd, 4 * 4096), VFS_OK);
+    CHECK_EQ(vfs_seek(fd, 0), VFS_OK);
+    uint8_t page[4 * 4096];
+    CHECK_EQ(vfs_read(fd, page, sizeof page), (int)sizeof page);
+    for (size_t i = 0; i < sizeof page; i++)
+        if (i != 3 * 4096 + 10 && page[i] != 0) {
+            CHECK(0);
+            break;
+        }
+    CHECK_EQ(page[3 * 4096 + 10], 'x');
+    CHECK_EQ(vfs_close(fd), VFS_OK);
+    /* many entries in one directory: no 512-node limit */
+    char name[64];
+    for (int i = 0; i < 2000; i++) {
+        snprintf(name, sizeof name, "/work/src/f%04d.o", i);
+        CHECK_EQ(vfs_write_file(name, name, strlen(name)), VFS_OK);
+    }
+    struct vfs_dirent d;
+    CHECK_EQ(vfs_readdir("/work/src", 1999, &d), VFS_OK);
+    CHECK_EQ(vfs_readdir("/work/src", 2001, &d), VFS_ENOENT); /* 2000 files + c++ */
+    struct workfs_stats ws;
+    workfs_stats(&ws);
+    CHECK(ws.pages >= big / 4096);
+    /* rename within /work, not across file systems; removal frees pages */
+    CHECK_EQ(vfs_rename("/work/src/c++/big.bin", "/work/big.bin"), VFS_OK);
+    CHECK_EQ(vfs_rename("/work/big.bin", "/tmp/big.bin"), VFS_EXDEV);
+    CHECK_EQ(vfs_remove("/work/big.bin"), VFS_OK);
+    struct workfs_stats ws2;
+    workfs_stats(&ws2);
+    CHECK(ws2.pages + big / 4096 <= ws.pages);
+    CHECK_EQ(vfs_remove("/work"), VFS_EINVAL); /* mount point */
+    free(data);
+    free(back);
+}
+
 void run_tests(void)
 {
     RUN(normalize_rules);
@@ -363,4 +442,5 @@ void run_tests(void)
     RUN(vfs_read_write_offsets);
     RUN(vfs_limits);
     RUN(vfs_listing_sorted_and_generation);
+    RUN(workfs_large_files_holes_and_many_entries);
 }

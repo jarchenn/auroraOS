@@ -453,6 +453,62 @@ real hardware, a real printer, a real mail server (by design), speech.
 The 128 MiB boot cases remain out of scope (D-INT-3).
 
 
+## 1.2: Shared libraries and a ports tree (branch `roadmap-1.2`)
+
+Built on `integration` (7ae194a) after merging `roadmap-1.1` (merge
+19adcdc; the selfhost build.mk catch-up merged as ec17072). Dynamic
+linking (docs/dynamic-linking.md, D-1.2-1..7) and 27 ports
+(docs/ports.md, D-1.2-8, D-1.2-10). No system call added (D-1.2-9).
+QEMU TCG on the Windows host; nothing here ran on hardware.
+
+| Roadmap item | Status | Evidence |
+|---|---|---|
+| A dynamic linker | **implemented+tested** | `/system/lib/ld.so` (`user/ld`, 22 KB static PIE); kernel `PT_INTERP` support with host tests (`elf/pie_interp`, 44/44 host suites). With `AURORA_DYNAMIC_SYSTEM=1` all 109 system programs were linked dynamically and the desktop booted at 256 MiB in 10 s (measurement build only) |
+| Lazy binding | **implemented+tested** | `dynlink` lazy-binding: `strtol` bound `(plt, lazy)` between dlprobe's "before" and "after"; bind-now: `LD_BIND_NOW=1` binds it `(plt, now)` before "before"; `_dl_runtime_resolve` keeps `%xmm0-7` (printf of a double after a lazy binding: `runtime`) |
+| A shared libc | **implemented+tested** | `/system/lib/libc.so` (827 KB: newlib libc+libm and libaurora, `-fPIC`, initial-exec TLS); TLS in two threads, constructors (`runtime`); every port links against it |
+| ASLR for every loaded library | **implemented+tested** | `dynlink` aslr: libc.so at three different page-aligned addresses in three runs (e.g. `0x1185fb7f8000`, `0x1289f1449000`, `0x125414deb000`), the program too; ld.so at its own kernel-chosen base |
+| Updating the shared libc fixes a bug in every dynamically linked program without rebuilding them | **pass** | `dynlink` libc-update: `dynrev`/`dynupper`/`dyncount` against `libc-bug.so` print `ba`, `lroW olleH`, `AB`, `HELLO WORL`, `2 ab`, `10 Hello Worl`; only `/work/lib/libc.so` replaced by the fixed libc: `cba`, `dlroW olleH`, `ABC`, `HELLO WORLD`, `3 abc`, `11 Hello World`; program CRC-32s unchanged (`fbcb6d3f`, `6a312414`, `8713ff44`) |
+| A ports format: source URL, checksum, patches, build steps | **implemented+tested** | `ports/<name>/Portfile` + `ports/ports.mk` + `port` (verify, extract, patch, copy); 27 ports, 8 with patches |
+| Every port builds from a clean tree with checksums verified | **pass (host)** | `tools/ports.py test`: 27/27 from an empty work tree, every log "SHA-256 verified"; a corrupted distfile refused (MISMATCH, nothing extracted); 234 s |
+| Built on the OS itself using 1.1 | **pass (10 of 27 on Aurora)** | `tools/ports_test.py` (`-smp 4`, 2 GiB): zlib, bzip2, lua, xxhash, cjson, inih, jsmn, tinyexpr, minilzo, md4c built on Aurora from SHA-256-verified distfiles with the 1.1 toolchain (relinked, D-1.2-10), **every program and library byte-identical to the host build**; times 3-92 s per port (zlib 34 s alone, 247 s while other guests ran; lua 90-92 s). The other 17 were built on the host only |
+| Ports run on Aurora | **pass** | `tools/ports_test.py` run-*: 27/27 test commands print the expected output (sqlite query, lua, mujs, gmake --version, round trips through bzip2/lz4/zstd/brotli/libdeflate, CoreMark validated in 14 s, ...) |
+| Re-measure 128 MiB with shared libc | **measured: no change** | D-1.2-7: initramfs 11.52 MB static vs 6.67 MB with every system program dynamic; at 128 MiB neither boots (no kernel output in 400 s after Limine starts), at 256 MiB both reach the desktop. Minimum stays 256 MiB (D-INT-3) |
+| Pinned 1.0 static binaries keep running | **pass** | `make conformance` at -smp 1 and 4 (matrix below) |
+
+Self-hosting after 1.2 (release image now holds ld.so and libc.so):
+`selfhost --host` 113/113 identical; on Aurora (`make selfhost`, -smp 4,
+-j4, 4 GiB) **287/287 identical** in 2173 s of build: `kernel.elf`
+`287d4cbde248dd56acc403ed536e6abe42a9a13d0700a49e0c5fce5c438430f1`,
+`initramfs.img` `f7bd5458d0a55681de5d0bde24d97089893295863d25bd07fe4fff866c14396b`,
+`aurora.img` `415ca6678ffd0eae3068b644b285709427996b5586a5faec2c9943d205aec762`;
+0 make retries, 0 compiler crashes. The clang self-rebuild (6+ h) was not
+re-run.
+
+Suite matrix on the 1.2 tip:
+
+```
+smoke              smp=1 exit=0     67s  smoke: 5/5 passed
+posix              smp=1 exit=0    683s  posix: 11/11 passed
+interaction        smp=1 exit=0    255s  interaction: 23/23 passed
+storage            smp=1 exit=0    355s  storage: 5/5 passed
+network            smp=1 exit=0    128s  network: 10/10 passed or skipped
+hardening          smp=1 exit=0    169s  hardening: 9/9 passed
+smp                smp=1 exit=0    406s  smp: 8/8 passed
+desktop            smp=1 exit=0     82s  desktop: 10/10 passed
+conformance        smp=1 exit=0    118s  conformance: 3/3 passed
+dynlink            smp=1 exit=0     26s  dynlink: 7/7 passed
+ports              smp=1 exit=0    459s  ports-guest: 37/37 passed (446 s)
+smoke              smp=4 exit=0     73s  smoke: 5/5 passed
+```
+
+The -smp 4 run of the 1.2 tip was still in progress when this was written; the suites listed above are all that had finished. The merge commit (19adcdc) passed smoke, posix, interaction, storage, network, hardening, smp and desktop at both -smp 1 and -smp 4.
+
+Not done in 1.2: `dlopen`, page sharing of library text between
+processes, RELRO, symbol versioning, `DT_RUNPATH`; the ports are not in
+the system image (tests carry them on a disk); 17 ports were not built on
+Aurora; the 1.1 toolchain package's crash on the merged kernel was worked
+around (relinked), not explained.
+
 ## 2.2: Bluetooth audio (A2DP source, AVRCP)
 
 Aurora plays to Bluetooth headphones and speakers (design: the "Audio"
@@ -2498,3 +2554,164 @@ in `tools/fuzz/corpus/syscall/README.md`, with a reproducer in `make hardening`
 (`regress-F-0.9-1-close-while-blocked`: close an fd under a blocked reader,
 20 rounds). The reproducer was checked both ways: with the fix reverted it
 panics with the same GP fault; with the fix it passes 20/20.
+
+## 1.1: Self-hosting
+
+Branch `roadmap-1.1` (from `merge-0.8-0.9`, version string still 0.9.0).
+The 1.0d reproducible-build pieces were brought in from `integration`
+(803d2f2) first: `aurora_env.py` (prefix maps, `SOURCE_DATE_EPOCH`, pinned
+LLVM lookup, `AURORA_BUILD_DIR`), `repro_test.py`, the FAT timestamps, and
+the path-independent stamps of `build.py`/`userland.py` (commits d61367e,
+941adc4, 0af5281, c69bf4a, 310fbdb; not the release/perf/1.0e/1.0f parts).
+Design and procedure: [docs/self-hosting.md](docs/self-hosting.md);
+decisions D-1.1-1..13.
+
+### Acceptance
+
+| Item | Status | Evidence |
+|---|---|---|
+| The kernel and full system image build on Aurora | **implemented+tested** | `tools/selfhost_test.py` (QEMU TCG `-smp 4 -m 4G`, `make -j4` on Aurora): unpack 237 MB of sources, third-party code and the toolchain into `/work` (16 s), build the host tools (abt, limine) with Aurora's clang (50 s), then the whole release build in **1068 s** (18 min, with the compiler rebuild running in a second guest beside it; 880 s alone): 99 kernel objects, newlib (991 objects), libaurora, BearSSL (277), Lua, GNU make, 68 programs, the desktop, initramfs, FAT image, `limine bios-install` |
+| ... byte-identical to the host-built reproducible image | **implemented+tested** | **171/171 files identical** (SHA-256) on 17064ca: `kernel.elf` `7c1a64ae644b67cdf19e7d1ac4ef39cfafd44bbebc44950d4f3839430743a9a8`, `initramfs.img` `739470b22b46f64beff5be1595d1f084e7e0cb7f471d9d9f278af312e2ed138a`, `aurora.img` `e9faaaa9b4ed3087e2d8fc34a26e7ace111348e110e0bce903315067aeb87748`, all 68 programs and 100 user objects; the host side is `tools/build.py build --variant release` with the same `SOURCE_DATE_EPOCH=1762560000` and `AURORA_BUILD_ID=selfhost` (`build/test-results/selfhost.json`). 0 make retries, 0 compiler crashes. Earlier runs of the procedure: 169/169 three times (one before the uvm fix below, with two clang crashes that the driver's make rerun resumed) |
+| Both host variants reproducible across checkouts (the 1.0d check) | **implemented+tested** | `tools/repro_test.py --copy-deps` on 17064ca: **2154 files identical, 0 differ** (release and test variants, two directories with different path lengths; 406 bookkeeping files differ only by the build path). The test variant needed D-1.1-12 (UBSan source paths, six named structs) |
+| The build needs no Python | **implemented+tested** | on Aurora: GNU make + abt + clang/ld.lld/llvm-ar only. `tools/selfhost_test.py --host`: the same makefile on the Windows host, 71/71 outputs identical to `build.py` |
+| Toolchain: clang + lld for Aurora, static, pinned, hash-verified | **implemented+tested** | llvm-project 23.1.5 (SHA-256 `fb50b1ea…`): clang 103 MB, ld.lld 67 MB, llvm-ar 11 MB, static PIE (`tools/toolchain.py`). The host compiler is the same source (D-1.1-2); its user-program output equalled the official LLVM 23.1.5 build's byte for byte (identical initramfs) |
+| make and the tools the build needs | **implemented+tested** | GNU make 4.4.1 (GPG-verified), `tar`, `abt`; zlib 1.3.1 |
+| Version control on the machine | **implemented+tested** | `tools/vcs_test.py`: **21/21** — clone over smart HTTP from `git http-backend` (a delta pack: 3 commits, 5 files), log/status/diff, commit on Aurora, a fresh repository with 2 commits; the host's git: `fsck --strict` clean on both, history, authors, dates, content and modes as the guest wrote them |
+| A compiler built on the OS rebuilds itself to an identical binary | **implemented+tested** | `make selfhost-clang` (`tools/selfhost_test.py --compiler --sample 0`, QEMU TCG `-smp 4 -m 4G`, `make -j4`): on Aurora, the clang from the toolchain package (the host's cross build) compiled all 2,452 objects of `bin/clang`'s closure, made its 97 libraries and linked it with ld.lld. **`bin/clang` built on Aurora: SHA-256 `1a2d350011ef07050a30dce10302b24b7bfa5b0716d1a1e294f0cbe0b1d0129e`, byte-identical to the clang that built it**; 2,452/2,452 objects and 97/97 libraries identical to the host's; the rebuilt `llvm-tblgen` (`959392c5…`) identical and its `IntrinsicEnums.inc` identical. Time on Aurora: 6 h 40 min (llvm-tblgen 1,176 s, the rest of clang 22,771 s, the last archive and the link 10 s). One run plus a resume, see below |
+
+### After the merge into the integration line (branch a12-buildmk)
+
+`tools/selfhost/build.mk` was brought up to the integration's release build
+(uACPI, Dropbear, HarfBuzz, the 1.6 desktop, Bluetooth, the updater,
+stripped programs, firmware), commit 9156ada on 19adcdc. Results:
+
+| Check | Result |
+|---|---|
+| `selfhost_test.py --host` (build.mk on the Windows host) | **112/112 identical** (kernel, initramfs, image, 109 programs); build.py 61-101 s, build.mk 72-87 s at `-j8` |
+| `selfhost_test.py` (Aurora, QEMU TCG `-smp 4 -m 4G`, `make -j4`) | **285/285 identical**: `kernel.elf` `d3ea833f36d95f0bd62d9a2c4c16611087876904db1b33d7a16c552c9dabcff5`, `initramfs.img` `ebaa2fc1b468d2396fd53bddaeaa9362eded903eb1cc79ff81ecd65130456238`, `aurora.img` `149e9e3840162424a7584138b57da8b323822da1956389d401d470addc905f42`, 109 programs, 173 user objects. Build on Aurora **1822 s** (30 min; tools 40 s before it); 0 make retries, 0 compiler crashes |
+
+Not built on Aurora (shipped from the host, see
+[docs/self-hosting.md](docs/self-hosting.md)): the unhinted DejaVu fonts
+and the CJK subset (tools/cjkfont.py), mediagen's sample media (11 files),
+and libc++'s headers for HarfBuzz. The 1.1 toolchain package does not run
+on the merged kernel (clang, ld.lld and llvm-ar jump to address 0 at
+start); the run used it relinked against the merged sysroot
+(`tools/selfhost/relink_toolchain.py`, no recompile). Not run: the clang
+self-rebuild (`--compiler`) on the merged tree.
+
+### The compiler rebuild in detail
+
+`tools/selfhost/llvm_rebuild.py` turns the host's CMake/Ninja build of the
+Aurora toolchain into a makefile with the same compile, archive and link
+commands (D-1.1-9). What was shipped from the host: the pinned
+llvm-project sources, the headers the compiles read (from Ninja's
+dependency log), the TableGen and CMake-configured headers (CMake and the
+TableGen runs are not repeated on Aurora, except the one regeneration
+check), and the sysroot (newlib, libaurora, libc++). Everything else, every
+object, precompiled header, library and program, was built on Aurora.
+
+Runs (all on the final kernel, 17064ca):
+
+1. **Run A** (02:17–08:58): llvm-tblgen compiled, linked and
+   identical; IntrinsicEnums.inc identical; all 2,452 objects built and
+   identical (one compare first showed `host: None`: the harness could not
+   read a host path longer than Windows' MAX_PATH; fixed, same hash
+   `e196b951…`); 96 of 97 libraries built and identical. One archive failed:
+   llvm-ar writes `<archive>.temp-archive-XXXXXXX.a`, and for
+   `libclangScalableStaticAnalysisSourceTransformation.a` that name is
+   longer than Aurora's 63-character file names. The makefile now makes
+   every archive under a short name and renames it (same bytes).
+2. **Run B** (`--resume` of run A's exported disk, 1 min): the objects and
+   libraries of run A go back into the build tree; make built the missing
+   archive and linked `bin/clang` (ld.lld on Aurora). Result as in the
+   table.
+
+Kernel memory during run A (`free -w 1800`): the heap mapped 17 MiB at the
+start and 35 MiB at the end (limit 2 × 96 MiB) with ~3–6 MiB in use; free
+RAM never below ~1.2 GiB of 4 GiB. Earlier attempts and what they found: a
+120-object sample (391/391 objects identical; llvm-tblgen's link needed the
+sysroot libraries); a full run that stopped after 4.3 hours on the heap
+fragmentation bug below; one header not shipped because the host's Ninja
+had not read that compile's depfile (`llvm_rebuild` now reads the `.d`
+file).
+
+### Kernel limits changed
+
+| Limit | Before | 1.1 |
+|---|---|---|
+| Large work trees | `/home` PFS: 64 KiB/file, 512 entries; `/tmp`: 2 MiB total | new `/work`: page-backed, files up to the VFS's 32-bit size, no entry limit (memory-bound) |
+| File name characters | `[A-Za-z0-9._-]` | `[A-Za-z0-9._+-]` |
+| Executable image | 8 MiB (copied into the kernel heap), ELF 16 MiB | 1 GiB, read in place or through a kernel view of /work pages; read-only segments of /work programs shared from the file's pages |
+| Regions per address space | 64 | grows on demand, 8192 |
+| One argv/envp string | 4 KiB | 128 KiB (`AURORA_ARG_MAX`) |
+| Kernel heap | one heap, ≤ 96 MiB | blocks ≥ 32 KiB from a second heap with its own limit (D-1.1-13) |
+| Memory | (no limit added) | guest runs at `-m 4G` |
+
+No new system calls (the 280–299 range is unused): everything the ports
+needed was library code (D-1.1-10) or existing calls.
+
+### Bugs found by the self-hosted build (fixed)
+
+* **Kernel heap fragmentation: ENOMEM on every exec after ~4 hours**
+  (`17064ca`, D-1.1-13). The first full clang rebuild stopped after 1,278
+  of clang's objects: exec's two 128 KiB argument buffers, freed into the
+  allocator's LIFO first-fit list, were split by the next small long-lived
+  allocation, so the heap mapped new space every few execs with ~3 MiB in
+  use until it reached its 96 MiB limit; from then on nothing could be
+  started (not even `echo`). Measured with the new `free -w` while
+  compiling clang's Sema library on Aurora: +2.2 MiB mapped per ~150
+  compiles before, +0.6 MiB after giving blocks of 32 KiB and more their own
+  heap.
+* **uvm: lost writes after brk shrank and grew** (`d68e2f4`). `release_range()`
+  left cleared PTEs unflushed and unreleased when its range ended in absent
+  page tables. Found as clang crashing in newlib's `free()` about once per
+  700 compiles (`image+3e123d4`/`3e125be`/`3e123d8`, all in `_free_r`
+  unlinking a zeroed chunk). After the fix: full builds with no crash and
+  no retry.
+* `sh` did not join backslash-newline continuations (make passes them).
+* One argument string was limited to 4 KiB (a 99-object link line).
+* clang could not find `ld.lld`: `dladdr` reported nothing; it now returns
+  the program path from argv[0].
+* The test variant was not reproducible across checkouts (UBSan source
+  paths and anonymous type names; D-1.1-12).
+* Precaution, not root-caused: one `ld.lld` link hung once (multi-threaded
+  linking) before the uvm fix; links run with `--threads=1` (identical
+  output). Not seen since.
+
+### Not done in 1.1
+
+* `/work` is not persistent; large repositories in `/home` wait for PFS
+  format 3 (1.7).
+* git: no branches, merge, fetch, push or HTTPS; clone stores loose objects.
+* make: no jobserver; one-second timestamps. `sh` script lines are limited
+  to 1023 characters.
+* The toolchain is a separate 200 MB package, not part of the boot image.
+* The test variant (UBSan, heap debug) is not built by `build.mk`; only
+  the release variant is compared on Aurora.
+* CMake does not run on Aurora: the compiler rebuild uses a makefile
+  generated from the host's Ninja build, and TableGen/configuration headers
+  generated on the host.
+
+### Regression suites on the final kernel (17064ca)
+
+| Suite | `-smp 1` | `-smp 4` |
+|---|---|---|
+| host unit tests (`make test`) | 17/17 suites | (host) |
+| `make check` | 29/29 | (host) |
+| smoke | 5/5 | 5/5 |
+| interaction | 23/23 | 23/23 |
+| posix | 10/10 | 10/10 |
+| desktop | 10/10 | 10/10 |
+| storage | 5/5 | 5/5 |
+| network | 10/10 | 10/10 |
+| smp | 8/8 | 8/8 |
+| hardening | 9/9 | 9/9 |
+| hardware | 12/12 | 12/12 |
+| tls | 5/5 | 5/5 |
+| crashcheck virtio (1,000 cuts × 2 models) | pass | pass |
+| crashcheck nvme (1,000 cuts × 2 models) | pass | pass |
+| selfhost / selfhost-host / vcs / repro | 171/171 / 71/71 / 21/21 / 2154 identical | |
+
+An earlier `-smp 4` lane (before the struct renames) had posix 9/10:
+`fork-1000` timed out at 993/1000 while the host ran other QEMU jobs; it
+passed on rerun and in the final lane.

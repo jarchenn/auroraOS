@@ -22,7 +22,7 @@
 #define MAX_PROCS 64
 #define PROC_MAX_FDS 64
 #define PROC_MAX_THREADS 16
-#define PROC_MAX_IMAGE (8u * 1024u * 1024u)
+#define PROC_MAX_IMAGE (1024u * 1024u * 1024u) /* 1.1: was 8 MiB (heap copy) */
 
 enum proc_state { PROC_FREE = 0, PROC_RUNNING, PROC_ZOMBIE };
 

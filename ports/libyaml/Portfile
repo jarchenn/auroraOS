@@ -1,0 +1,22 @@
+# LibYAML: the YAML 1.1 parser and emitter as libyaml.so, with upstream's
+# run-parser-test-suite (prints the parse events of a YAML stream in the
+# yaml-test-suite notation, from a file or stdin).
+# License: MIT
+NAME := libyaml
+VERSION := 0.2.5
+DISTFILE := yaml-0.2.5.tar.gz
+URL := https://pyyaml.org/download/libyaml/yaml-0.2.5.tar.gz
+# no SHA-256 published upstream; digest of the archive downloaded twice on 2026-11-30
+SHA256 := c642ae9b75fee120b2d96c712538bd2cf283228d2337df2cf2988e3c02678ef4
+WRKSRC := yaml-0.2.5
+# the version macros CMake/configure would put in config.h
+CFLAGS_PORT = -std=gnu99 -I $(SRC)/include -DYAML_VERSION_MAJOR=0 -DYAML_VERSION_MINOR=2 -DYAML_VERSION_PATCH=5 \
+  -DYAML_VERSION_STRING=\"0.2.5\"
+SHLIBS := yaml
+yaml_SRCS := src/api.c src/dumper.c src/emitter.c src/loader.c src/parser.c src/reader.c src/scanner.c src/writer.c
+PROGRAMS := run-parser-test-suite
+run-parser-test-suite_SRCS := tests/run-parser-test-suite.c
+run-parser-test-suite_LIBS := yaml
+# run on Aurora by tools/ports_test.py: output must contain TEST_EXPECT
+TEST_CMD := echo "{a: [1, two]}" | run-parser-test-suite
+TEST_EXPECT := =VAL :two

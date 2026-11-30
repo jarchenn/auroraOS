@@ -1,0 +1,16 @@
+Aurora has neither utimensat() nor utime(): don't copy timestamps to the output file.
+
+--- a/c/tools/brotli.c
++++ b/c/tools/brotli.c
+@@ -706,7 +706,10 @@
+ }
+ 
+ static int CopyTimeStat(const struct stat* statbuf, const char* output_path) {
+-#if HAVE_UTIMENSAT
++#if defined(__aurora__)
++  (void)statbuf; (void)output_path;
++  return 0;  /* Aurora has neither utimensat() nor utime() */
++#elif HAVE_UTIMENSAT
+   struct timespec times[2];
+   times[0].tv_sec = statbuf->st_atime;
+   times[0].tv_nsec = ATIME_NSEC(statbuf);

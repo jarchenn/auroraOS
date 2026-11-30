@@ -3,6 +3,7 @@
 #include "fs/initramfs.h"
 #include "fs/pfs.h"
 #include "fs/media.h"
+#include "fs/workfs.h"
 #include "kalloc.h"
 #include "lib.h"
 
@@ -23,6 +24,7 @@ static bool persistent;
 static uint32_t migrated_from; /* 1.0e: PFS version before the attach-time migration */
 static int last_commit_error;
 static struct vfs_node *tmp;
+static struct vfs_node *work; /* 1.1: page-backed /work */
 static uint32_t next_ino = 1;
 static int64_t (*clock_fn)(void);
 static const struct vfs_cred default_file = { 0, 0, 0644 }, default_dir = { 0, 0, 0755 };
@@ -286,7 +288,7 @@ const char *vfs_strerror(int err)
     case VFS_ENAMETOOLONG: return "name too long";
     case VFS_EMFILE: return "too many open files";
     case VFS_ENOMEM: return "out of memory";
-    case VFS_EFBIG: return "file too large (64 KiB limit)";
+    case VFS_EFBIG: return "file too large";
     case VFS_EBADARCHIVE: return "corrupt initramfs archive";
     case VFS_EBUSY: return "file is in use";
     case VFS_ENOTEMPTY: return "directory not empty";
@@ -331,6 +333,8 @@ static void free_tree(struct vfs_node *n)
         free_tree(n->children);
         if (n->capacity && n->data)
             kfree(n->data);
+        if (n->pages)
+            workfs_release(n);
         kfree(n);
         n = next;
     }
@@ -351,11 +355,16 @@ void vfs_init(void)
     root = vfs_node_new("", VFS_DIR, &initramfs_backend);
     home = vfs_node_new("home", VFS_DIR, &ramfs_backend);
     tmp = vfs_node_new("tmp", VFS_DIR, &ramfs_backend);
+    work = vfs_node_new("work", VFS_DIR, &workfs_backend);
     if (root && home)
         vfs_node_attach(root, home);
     if (root && tmp) {
         tmp->mode = 01777; /* world-writable, sticky */
         vfs_node_attach(root, tmp);
+    }
+    if (root && work) {
+        work->mode = 01777;
+        vfs_node_attach(root, work);
     }
     generation++;
 }
@@ -631,7 +640,13 @@ int vfs_read(int fd, void *buf, size_t n)
         n = avail;
     if (n > INT32_MAX)
         n = INT32_MAX;
-    memcpy(buf, node->data + f->offset, n);
+    if (node->fs->read) {
+        int r = node->fs->read(node, f->offset, buf, (uint32_t)n);
+        if (r)
+            return r;
+    } else {
+        memcpy(buf, node->data + f->offset, n);
+    }
     f->offset += (uint32_t)n;
     return (int)n;
 }
@@ -641,8 +656,8 @@ int vfs_write(int fd, const void *buf, size_t n)
     struct open_file *f = get_fd(fd);
     if (!f || !(f->flags & VFS_O_WRITE))
         return VFS_EBADF;
-    if (n > RAMFS_MAX_FILE)
-        return VFS_EFBIG;
+    if (n > (1u << 30))
+        return VFS_EFBIG; /* backends enforce their own file-size limits */
     if (f->flags & VFS_O_APPEND)
         f->offset = f->node->size;
     f->node->mtime = now_s();
@@ -762,7 +777,7 @@ static void detach(struct vfs_node *n)
 static const struct vfs_node *mount_of(const struct vfs_node *n)
 {
     for (; n; n = n->parent)
-        if (n == home || n == tmp || n->mount_root)
+        if (n == home || n == tmp || n == work || n->mount_root)
             return n;
     return root;
 }
@@ -781,7 +796,7 @@ int vfs_remove(const char *path)
     int r = resolve(path, &n, NULL);
     if (r)
         return r;
-    if (n == root || n == home || n == tmp || !n->parent || n->mount_root)
+    if (n == root || n == home || n == tmp || n == work || !n->parent || n->mount_root)
         return VFS_EINVAL; /* mount points cannot be removed */
     if (n->fs->readonly)
         return VFS_EROFS;
@@ -809,7 +824,7 @@ int vfs_rename(const char *from, const char *to)
     int r = resolve(from, &n, NULL);
     if (r)
         return r;
-    if (n == root || n == home || n == tmp || !n->parent || n->mount_root)
+    if (n == root || n == home || n == tmp || n == work || !n->parent || n->mount_root)
         return VFS_EINVAL;
     if (n->fs->readonly)
         return VFS_EROFS;
@@ -832,7 +847,7 @@ int vfs_rename(const char *from, const char *to)
             return VFS_EXDEV;
         if (node_open(existing))
             return VFS_EBUSY;
-        if (existing == home || existing == tmp || existing == root || existing->mount_root)
+        if (existing == home || existing == tmp || existing == work || existing == root || existing->mount_root)
             return VFS_EINVAL;
         victim = existing;
     }
@@ -893,12 +908,18 @@ int vfs_read_file(const char *path, void *buf, size_t cap, size_t *len)
         return VFS_EISDIR;
     if (n->size > cap)
         return VFS_EFBIG;
-    if (n->fs->load) {
-        r = n->fs->load(n);
+    if (n->fs->read) {
+        r = n->fs->read(n, 0, buf, n->size);
         if (r)
             return r;
+    } else {
+        if (n->fs->load) {
+            r = n->fs->load(n);
+            if (r)
+                return r;
+        }
+        memcpy(buf, n->data, n->size);
     }
-    memcpy(buf, n->data, n->size);
     *len = n->size;
     if (n->fs->release && !node_open(n))
         n->fs->release(n);
@@ -907,8 +928,8 @@ int vfs_read_file(const char *path, void *buf, size_t cap, size_t *len)
 
 int vfs_write_file(const char *path, const void *data, size_t len)
 {
-    if (len > RAMFS_MAX_FILE)
-        return VFS_EFBIG;
+    if (len > WORKFS_MAX_FILE)
+        return VFS_EFBIG; /* backends enforce their own limits */
     struct vfs_node *n;
     int r = resolve(path, &n, NULL);
     if (r == VFS_ENOENT) {
@@ -1351,4 +1372,63 @@ int vfs_snapshot_restore(const char *name, const char *relpath)
     kfree(f);
     kfree(buf);
     return r;
+}
+
+/* ---- whole-file mapping (1.1: exec of large programs) ---------------------- */
+
+struct file_view {
+    void *view;            /* workfs_map cookie */
+    const uint64_t *pages; /* the file's pages (0 = hole) */
+    uint32_t slots;
+};
+
+int vfs_map_file(const char *path, const uint8_t **data, size_t *len, void **cookie)
+{
+    struct vfs_node *n;
+    int r = resolve(path, &n, NULL);
+    if (r)
+        return r;
+    if (n->type == VFS_DIR)
+        return VFS_EISDIR;
+    *cookie = NULL;
+    *len = n->size;
+    if (!n->fs->read) {
+        if (n->fs->load) { /* 1.7 lazily loaded mounts */
+            r = n->fs->load(n);
+            if (r)
+                return r;
+        }
+        *data = n->data; /* initramfs or heap RAM file: already contiguous */
+        return VFS_OK;
+    }
+    uint32_t npages = (uint32_t)(ALIGN_UP((uint64_t)n->size, PAGE_SIZE) / PAGE_SIZE);
+    struct file_view *v = kzalloc(sizeof *v);
+    if (!v)
+        return VFS_ENOMEM;
+    const uint8_t *p = workfs_map(n, npages, &v->view);
+    if (!p) {
+        kfree(v);
+        return VFS_ENOMEM;
+    }
+    v->pages = n->pages;
+    v->slots = n->page_slots;
+    *data = p;
+    *cookie = v;
+    return VFS_OK;
+}
+
+void vfs_unmap_file(void *cookie)
+{
+    struct file_view *v = cookie;
+    if (!v)
+        return;
+    workfs_unmap(v->view);
+    kfree(v);
+}
+
+const uint64_t *vfs_file_view_pages(void *cookie, uint32_t *slots)
+{
+    struct file_view *v = cookie;
+    *slots = v ? v->slots : 0;
+    return v ? v->pages : NULL;
 }

@@ -184,8 +184,24 @@ int aurora_read_password(const char *prompt, char *buf, size_t cap, bool from_st
 
 /* POSIX 2008 names for newlib's __getline/__getdelim. */
 #include <stdio.h>
-ssize_t getline(char **p, size_t *n, FILE *f) { return __getline(p, n, f); }
+#ifdef AURORA_LIBC_TEST_BUG
+/* 1.2: a deliberate, known bug, compiled only into libc-bug.so (test
+ * images) for the libc-update acceptance test: the last character before
+ * each line's delimiter is lost. libc.so and libc.a never contain it. */
+ssize_t getdelim(char **p, size_t *n, int d, FILE *f)
+{
+    ssize_t r = __getdelim(p, n, d, f);
+    if (r >= 2 && (*p)[r - 1] == d) { /* "abc\n" -> "ab\n" */
+        (*p)[r - 2] = (char)d;
+        (*p)[--r] = 0;
+    }
+    return r;
+}
+ssize_t getline(char **p, size_t *n, FILE *f) { return getdelim(p, n, '\n', f); }
+#else
 ssize_t getdelim(char **p, size_t *n, int d, FILE *f) { return __getdelim(p, n, d, f); }
+ssize_t getline(char **p, size_t *n, FILE *f) { return __getline(p, n, f); }
+#endif
 
 /* errno lives in newlib's thread-local _tls_errno (_REENT_THREAD_LOCAL);
  * <errno.h> still reaches it through __errno(). */

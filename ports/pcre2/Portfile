@@ -1,0 +1,29 @@
+# PCRE2: Perl-compatible regular expressions, the 8-bit library
+# (libpcre2-8.so, Unicode support, no JIT) and pcre2grep.
+# License: BSD-3-Clause (with the PCRE2 exception for binary distribution)
+NAME := pcre2
+VERSION := 10.49
+DISTFILE := pcre2-10.49.tar.gz
+URL := https://github.com/PCRE2Project/pcre2/releases/download/pcre2-10.49/pcre2-10.49.tar.gz
+# published: the SHA-256 digest GitHub shows for this release asset (checked
+# 2026-11-30 via the releases API); two downloads gave the same digest
+SHA256 := 929f0b20e62879252a15886b06c89f1edef61a363cbd5826fb041080a5e557ae
+WRKSRC := pcre2-10.49
+# the files upstream ships for builds without configure/CMake (NON-AUTOTOOLS-BUILD)
+COPIES := src/config.h.generic:src/config.h src/pcre2.h.generic:src/pcre2.h \
+  src/pcre2_chartables.c.dist:src/pcre2_chartables.c
+CFLAGS_PORT = -std=gnu99 -I $(SRC)/src -DHAVE_CONFIG_H -DPCRE2_CODE_UNIT_WIDTH=8 -DSUPPORT_UNICODE \
+  -DHAVE_STDINT_H -DHAVE_INTTYPES_H -DHAVE_LIMITS_H -DHAVE_STDLIB_H -DHAVE_STRING_H -DHAVE_UNISTD_H \
+  -DHAVE_SYS_TYPES_H -DHAVE_SYS_STAT_H -DHAVE_DIRENT_H
+SHLIBS := pcre2-8
+pcre2-8_SRCS := $(addprefix src/pcre2_,auto_possess.c chkdint.c compile.c compile_cgroup.c compile_class.c \
+  config.c context.c convert.c dfa_match.c error.c extuni.c find_bracket.c jit_compile.c maketables.c match.c \
+  match_data.c match_next.c newline.c ord2utf.c pattern_info.c script_run.c serialize.c string_utils.c study.c \
+  substitute.c substring.c tables.c ucd.c valid_utf.c xclass.c chartables.c)
+PROGRAMS := pcre2grep
+pcre2grep_SRCS := src/pcre2grep.c
+pcre2grep_LIBS := pcre2-8
+# run on Aurora by tools/ports_test.py: output must contain TEST_EXPECT
+# (captured groups printed in reverse order: the output is not in the input)
+TEST_CMD := echo "key=value" | pcre2grep -o2 -o1 --om-separator=: "([a-z]+)=([a-z]+)"
+TEST_EXPECT := value:key

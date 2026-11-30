@@ -125,7 +125,17 @@ static void test_mmap(void)
     ok = ok && p[len - 1] == (uint8_t)(len - 1);
     ok = ok && mprotect(p, len, PROT_READ) == 0 && p[100] == 100;
     ok = ok && munmap(p, len) == 0;
-    check("mmap/mprotect/munmap anonymous", ok);
+    /* K-28 (closed by 1.1's growable region list): more than the 64
+     * mappings 1.0 allowed; alternating protections keep them separate. */
+    static uint8_t *many[200];
+    for (int i = 0; ok && i < 200; i++) {
+        many[i] = mmap(NULL, 4096, (i & 1) ? PROT_READ : PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        ok = many[i] != MAP_FAILED;
+    }
+    for (int i = 0; i < 200; i++)
+        if (many[i] && many[i] != MAP_FAILED)
+            ok = munmap(many[i], 4096) == 0 && ok;
+    check("mmap/mprotect/munmap anonymous, 200 mappings", ok);
     /* 0.7: shared memory. An anonymous shared mapping is shared with a
      * forked child; two mappings of one shm object see the same bytes;
      * files still cannot be mapped shared. */

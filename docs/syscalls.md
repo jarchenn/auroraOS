@@ -127,7 +127,7 @@ takes and return 0 (actions) or the value asked for (getters), or -errno.
 | No. | Call | Arguments | Result | Notes | libc |
 |---:|---|---|---|---|---|
 | 96 | `SYS_UPTIME` | () | milliseconds since boot |  | `aurora_uptime_ms` |
-| 97 | `SYS_SYSINFO` | (struct aurora_sysinfo *) | - |  | `aurora_sysinfo`, `sysconf` |
+| 97 | `SYS_SYSINFO` | (struct aurora_sysinfo *) | - |  | `aurora_sysinfo`, `fill_vfs`, `sysconf` |
 | 98 | `SYS_UNAME` | (struct aurora_utsname *) | - |  | `uname` |
 
 ### 0.7: shared memory, local message sockets, test markers
@@ -154,8 +154,8 @@ takes and return 0 (actions) or the value asked for (getters), or -errno.
 |---:|---|---|---|---|---|
 | 140 | `SYS_GETRANDOM_EX` | (void *buf, uint64 len, flags AURORA_GRND_*) | len |  | - |
 | 141 | `SYS_KCOV` | (op AURORA_KCOV_*, arg, void *out) | - | coverage of the calling thread | - |
-| 142 | `SYS_GETRLIMIT` | (resource, struct aurora_rlimit *) | - |  | - |
-| 143 | `SYS_SETRLIMIT` | (resource, const struct aurora_rlimit *) | - | raising needs root | - |
+| 142 | `SYS_GETRLIMIT` | (resource, struct aurora_rlimit *) | - |  | `getrlimit` |
+| 143 | `SYS_SETRLIMIT` | (resource, const struct aurora_rlimit *) | - | raising needs root | `setrlimit` |
 | 144 | `SYS_CLOCK_SETTIME` | (clock, const struct aurora_timespec *) | - | REALTIME only, root | - |
 | 145 | `SYS_HARDEN` | (op AURORA_HARDEN_*, arg, void *out) | - |  | - |
 

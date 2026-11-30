@@ -9,7 +9,8 @@
  * Every node has a mode (permission bits), an owner and a group (0.6). The
  * VFS stores them; the system call layer enforces them.
  * Paths are absolute after normalisation, at most VFS_PATH_MAX bytes, with
- * components of 1..VFS_NAME_MAX characters from [A-Za-z0-9._-]. */
+ * components of 1..VFS_NAME_MAX characters from [A-Za-z0-9._+-].
+ *   /work    page-backed RAM filesystem for large trees (1.1, fs/workfs.c) */
 
 #define VFS_NAME_MAX 63
 #define VFS_PATH_MAX 255
@@ -141,6 +142,16 @@ uint32_t vfs_generation(void); /* increments on every mutation */
 enum vfs_event { VFS_EV_CREATE = 1, VFS_EV_MKDIR, VFS_EV_WRITE, VFS_EV_REMOVE, VFS_EV_RENAME, VFS_EV_RESCAN };
 typedef void (*vfs_notify_fn)(int op, const char *path, const char *path2);
 void vfs_set_notify(vfs_notify_fn fn);
+
+/* 1.1: the whole file as one read-only buffer (in place for initramfs and
+ * heap RAM files, a temporary kernel mapping for /work files). Valid until
+ * vfs_unmap_file(cookie); the caller must not sleep or let the file change
+ * in between (the ELF loader runs under the big kernel lock). */
+int vfs_map_file(const char *path, const uint8_t **data, size_t *len, void **cookie);
+void vfs_unmap_file(void *cookie);
+/* The physical pages behind a /work mapping (NULL for in-place data): the
+ * loader maps read-only segments from them without copying. */
+const uint64_t *vfs_file_view_pages(void *cookie, uint32_t *slots);
 
 /* Persistent /home (0.3). When a data disk is attached, /home is stored on
  * it with the PFS format; every completed mutation is committed before the

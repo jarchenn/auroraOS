@@ -29,7 +29,7 @@ const char *elf_strerror(int err)
     case ELF_E_WX: return "segment both writable and executable";
     case ELF_E_ENTRY: return "entry point not in an executable segment";
     case ELF_E_TOOBIG: return "image too large";
-    case ELF_E_NOLOAD: return "no loadable segments, or dynamic linking required";
+    case ELF_E_NOLOAD: return "no loadable segments, or a bad interpreter (PT_INTERP)";
     case ELF_E_EXECSTACK: return "executable stack requested";
     case ELF_E_DYNAMIC: return "bad dynamic section";
     case ELF_E_RELOC: return "unsupported or out-of-range relocation";
@@ -74,8 +74,22 @@ int elf_validate(const uint8_t *d, size_t size, uint64_t base, uint64_t limit, s
         const uint8_t *ph = d + phoff + (uint64_t)i * phentsize;
         uint32_t type = rd32(ph);
         uint32_t flags = rd32(ph + 4);
-        if (type == PT_INTERP || (type == PT_DYNAMIC && !out->pie))
+        if (type == PT_DYNAMIC && !out->pie)
             return ELF_E_NOLOAD;
+        if (type == PT_INTERP) {
+            /* 1.2: only a PIE may name a dynamic linker; one absolute,
+             * NUL-terminated path inside the file. */
+            uint64_t off = rd64(ph + 8), filesz = rd64(ph + 32);
+            if (!out->pie || out->interp_len || off > size || filesz > size - off || filesz < 2 ||
+                filesz > ELF_INTERP_MAX + 1 || d[off] != '/' || d[off + filesz - 1] != 0)
+                return ELF_E_NOLOAD;
+            for (uint64_t k = 0; k + 1 < filesz; k++)
+                if (d[off + k] == 0)
+                    return ELF_E_NOLOAD;
+            out->interp_off = off;
+            out->interp_len = filesz - 1;
+            continue;
+        }
         if (type == PT_GNU_STACK && (flags & PF_X))
             return ELF_E_EXECSTACK;
         if (type == PT_DYNAMIC) {
@@ -176,8 +190,8 @@ int elf_relocate(const uint8_t *d, size_t size, const struct elf_image *img, uin
 {
     if (count)
         *count = 0;
-    if (!img->pie || !img->dyn_size)
-        return ELF_OK; /* fixed-address image: nothing to do */
+    if (!img->pie || !img->dyn_size || img->interp_len)
+        return ELF_OK; /* fixed-address image, or (1.2) relocated by its dynamic linker */
     uint64_t rela = 0, relasz = 0, relaent = 24;
     bool have_rela = false;
     for (uint64_t o = img->dyn_off; o + 16 <= img->dyn_off + img->dyn_size; o += 16) {

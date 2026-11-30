@@ -4126,3 +4126,322 @@ Design and procedures: `docs/updates.md`. Evidence: STATUS.md "2.3".
 * **Why:** `play` already streams through the mixer with flow control;
   no new audio code. No decoders for compressed formats were added (no
   pinned third-party decoder in this release).
+
+## 1.1 Self-hosting
+
+Decisions for release 1.1 (D-1.1-N).
+
+## D-1.1-1: a Python-free build path that the host uses too
+
+* **Choice:** `tools/selfhost/build.mk` (GNU make) builds the release image
+  with the LLVM tools and `abt` (`tools/native/abt.c`, one C program for
+  every non-compiler step). `tools/build.py` stays the host's build driver
+  but calls `abt` for assets, the test tone, the initramfs and the FAT
+  image. Lists both files hold (newlib configuration in
+  `user/libc/newlib.cfg`, file lists, flags) are marked "same as";
+  `tools/selfhost_test.py --host` fails when the two produce different bytes.
+* **Alternatives:** Lua build scripts (Lua runs on Aurora, but has no
+  directory listing, no zlib and no parallel jobs); generating a makefile
+  from build.py (a second, hidden source of truth); making build.py drive
+  make on the host (Windows make needs a POSIX shell, and the other 1.x
+  branches change build.py).
+* **Why:** one implementation of the packing steps means the host and Aurora
+  images cannot drift in those; the compile orchestration is checked by
+  comparing outputs, file by file.
+
+## D-1.1-2: the host compiler is built from the pinned LLVM source
+
+* **Choice:** `tools/toolchain.py host-llvm` builds clang/lld 23.1.5 from the
+  hash-verified llvm-project tarball with `LLVM_WINDOWS_PREFER_FORWARD_SLASH`
+  and the upstream repository/revision, into `build/host-llvm`, which
+  `aurora_env` now prefers. Every compile also maps clang's resource
+  directory to `/clang-resource`, and build.py passes forward-slash paths.
+* **Why:** the release binary of LLVM for Windows joins paths with `\`, so the
+  kernel's DWARF recorded `./kernel\arch/x86_64` where Aurora's clang records
+  `./kernel/arch/x86_64`, and the installed resource directory
+  (`C:\Program Files\LLVM\lib\clang\23\include`) appeared in kernel.elf. The
+  version string is unchanged (`392dfff9…`), and every user program built
+  by it was byte-identical to the release binary's output (checked: the
+  initramfs was identical).
+
+## D-1.1-3: the Aurora toolchain is cross-built, static, unpatched
+
+* **Choice:** clang, ld.lld and llvm-ar 23.1.5 are cross-compiled on the host
+  with CMake/Ninja (pinned, hash-verified release binaries on Windows)
+  against the Aurora sysroot: newlib + libaurora, libc++/libc++abi
+  (static, no exceptions, newlib locale support, `RUNTIMES_USE_LIBC=newlib`),
+  compiler-rt builtins. A CMake platform module (`tools/toolchain/Platform/
+  Aurora.cmake`) and toolchain file (`aurora.cmake`) describe Aurora. No
+  LLVM source file is modified: everything LLVM needed was added to Aurora's
+  libc (D-1.1-10).
+* **Why:** a static PIE is what the loader already runs; keeping LLVM
+  unpatched keeps the compiler on Aurora the same compiler as the host's.
+
+## D-1.1-4: sorting by path components
+
+* **Choice:** source lists are sorted by '/'-separated components compared as
+  bytes, in build.py (`source_key`) and abt (`abt ls`).
+* **Why:** link order decides the kernel's layout; Python's default Path
+  ordering is case-insensitive on Windows and string order differs from
+  component order ("a/b" vs "a-x").
+
+## D-1.1-5: /work, a page-backed RAM file system
+
+* **Choice:** a new backend (`kernel/fs/workfs.c`) mounted at `/work`: file
+  data in physical pages owned by the file (holes read as zeros), no node
+  limit, 32-bit sizes, '+' allowed in names (all file systems). Not
+  persistent; trees move in and out with tar on a raw disk or with git.
+* **Alternatives:** lifting PFS's limits (a new on-disk format: the 1.7
+  branch's PFS format 3), a disk-backed build file system (block cache,
+  allocator, crash semantics), growing the heap-backed RAM file system (the
+  kernel heap is capped at 96 MiB).
+* **Why:** the build needs ~700 MB of files for minutes, not durability; a
+  page store is small, fast and independent of the PFS work.
+
+## D-1.1-6: exec without a heap copy; shared read-only segments
+
+* **Choice:** `vfs_map_file` gives the ELF loader the file in place
+  (initramfs, RAM files) or as a read-only kernel view of its pages (/work:
+  `vmm_map_pages`, a 64 GiB window). Read-only segments of /work programs
+  whose file offset is page-congruent are mapped from the file's own pages
+  (`mm_share_page`, reference counted; /work releases rather than frees
+  pages). Image limits: 1 GiB (was 8 MiB copy / 16 MiB ELF). The region
+  list grows on demand (8192, was 64 fixed). One argument string may use the
+  whole 128 KiB argument space (was 4 KiB).
+* **Why:** clang is 103 MB; copying it into the 96 MiB heap was impossible
+  and copying 60 MB of text per compile would cost seconds under TCG.
+  Writing to a running program's file changes its text (no ETXTBSY yet).
+
+## D-1.1-7: GNU make without configure
+
+* **Choice:** GNU make 4.4.1 with a hand-written `user/ports/make/config.h`:
+  posix_spawn for jobs, no jobserver, no load/guile, one-second timestamps.
+* **Why:** configure needs a POSIX shell and tools on the build host; the
+  self-hosted build is one non-recursive makefile, so -jN within one make
+  is enough.
+
+## D-1.1-8: Aurora's own git client
+
+* **Choice:** `user/bin/git.c` (about 1,800 lines, zlib 1.3.1): git's on-disk
+  formats and smart HTTP v0 clone; loose objects only.
+* **Alternatives:** porting git (needs perl/sh scripts for many commands and
+  libcurl for HTTP), libgit2 (large, CMake).
+* **Why:** the required operations fit a small client, and compatibility is
+  testable: the host's real git fscks what Aurora writes (tools/vcs_test.py).
+
+## D-1.1-9: the compiler self-rebuild runs the host's build commands on Aurora
+
+* **Choice:** `tools/selfhost/llvm_rebuild.py` turns the host's Ninja build
+  of the Aurora toolchain into a makefile with the same compile, archive
+  and link commands; on Aurora the cross-built clang builds llvm-tblgen
+  and all of `bin/clang` (`--sample 0`), and the result is compared with
+  the clang that built it. TableGen and CMake-configured headers are
+  shipped from the host; the rebuilt llvm-tblgen regenerates
+  IntrinsicEnums.inc as a check. Archives are made under a short name and
+  renamed (llvm-ar's temporary name would exceed 63 characters).
+  `--resume` continues a stopped run from its exported disk. `--sample N`
+  keeps the one-hour reduced check.
+* **Why:** CMake does not run on Aurora and porting it is outside 1.1; the
+  commands, not the generator, decide the bytes. Measured under TCG
+  (`-smp 4`): 6 h 40 min for all of clang, inside the 12-hour budget, so
+  the full rebuild was run instead of a reduced target.
+
+## D-1.1-10: POSIX pieces in libaurora for the ports
+
+* **Choice:** rlimits, statvfs, wait3/wait4, confstr, msync/madvise (accepted,
+  no effect), getpw*_r, fchown (no-op for the current owner), dladdr (the
+  program path from argv[0]), dlopen/dlsym (fail), BSD socket calls
+  (ENOSYS: Aurora's network API is its own), SA_SIGINFO through a
+  user-space trampoline (si_pid unknown: 0), `__cxa_thread_atexit`, newlib's
+  x86 fenv with the default environment, `_POSIX_VERSION`.
+* **Why:** what LLVM, libc++ and make reference; each is either the real
+  behaviour or a documented, harmless subset.
+
+## D-1.1-11: sh line continuations
+
+* **Choice:** `sh` treats backslash-newline as a line continuation.
+* **Why:** make passes long recipe lines continued with `\` to the shell
+  (POSIX behaviour); Aurora's sh passed a literal newline.
+
+## D-1.1-12: the test variant is reproducible too
+
+* **Choice:** UBSan check metadata keeps only the last three path
+  components (`-fsanitize-undefined-strip-path-components=-3`), and the six
+  anonymous structs whose type names UBSan recorded are named
+  (`dev8_node`, `hda_widget`, `pci_irq_slot`, `coverage_cache_entry`,
+  `mmio_map`, `arp_entry`).
+* **Why:** `repro_test.py` (1.0d) found the test variant differed between
+  two checkouts: UBSan's source locations are not rewritten by
+  `-ffile-prefix-map`, and an anonymous type is named after its file path
+  (`struct (unnamed at C:/.../pci.c:270)`). The release variant was
+  already identical.
+* **Cost:** none at run time; UBSan reports show `kernel/dir/file.c`.
+
+## D-1.1-13: a second kernel heap for large blocks
+
+* **Choice:** `kmalloc` serves blocks of 32 KiB and more from a second heap
+  (upper half of the heap region, its own limit, the same allocator core);
+  `kfree` picks the heap by address; statistics are the sum of both.
+* **Why:** the full clang rebuild on Aurora stopped after ~4.3 hours with
+  every exec failing with ENOMEM. The allocator's free list is LIFO
+  first-fit, so the 128 KiB argument buffers each exec frees were split by
+  the next small long-lived allocation (a node for a file the build just
+  wrote); the heap kept mapping new space with ~3 MiB in use until it
+  reached its 96 MiB limit. Measured on Aurora (`free -w`) compiling
+  clang's Sema library at `-j4`: mapped heap +2.2 MiB in ~150 compiles
+  before, +0.6 MiB after (the growth of the live data).
+* **Rejected:** only raising the limit (postpones the failure); a new
+  allocator (larger change than the bug needs).
+
+## D-1.2-1: the kernel starts the dynamic linker; the program is mapped, not relocated
+
+* **Choice:** a PIE may carry one `PT_INTERP` (an absolute, NUL-terminated
+  path of at most 255 bytes inside the file; `kernel/core/elf.c`, host
+  tests `elf/pie_interp`). `load_image` maps such a program at its random
+  base without applying any relocation and loads the interpreter, which
+  must be a static PIE without `PT_INTERP` that the caller may execute, at
+  a second random base that does not overlap the program; the interpreter
+  is relocated like any static PIE and entered. `AT_PHDR`, `AT_ENTRY` and
+  `AT_BASE` keep describing the program (AT_BASE has meant "the program's
+  load bias" on Aurora since 0.9b, unlike System V where it is the
+  interpreter's base).
+* **Alternatives:** no kernel change (programs as static PIEs whose crt0
+  loads libraries); the kernel loading the libraries too.
+* **Why:** a few dozen lines in the loader, and everything else (search
+  paths, binding, TLS) stays in user space where a bug only hurts one
+  process. Keeping AT_BASE's meaning lets the same libc start code serve
+  static and dynamic programs. No system call was added.
+
+## D-1.2-2: ld.so is freestanding and copies libraries into each process
+
+* **Choice:** `/system/lib/ld.so` (`user/ld`) uses no libc, only raw system
+  calls (open, fstat, mmap, mprotect, munmap, getrandom, write, exit). A
+  library file is read through a private file mapping (a copy), its
+  segments copied into one fresh anonymous region, read-only segments
+  `mprotect`ed to R or R+X before any relocation is applied (relocations
+  may only touch writable segments; text relocations are refused). No
+  `dlopen`.
+* **Alternatives:** page sharing of library text between processes (a
+  shared file mapping, or 1.1's /work file-view pages); `dlopen`.
+* **Why:** Aurora has no shared file mappings for ordinary files; the
+  roadmap's acceptance needs load-time linking only. The cost is that each
+  process has its own copy of libc's text: memory use stays what a static
+  program's is (see D-1.2-7). `dlopen` would need dynamic TLS; listed as
+  a follow-up.
+
+## D-1.2-3: static TLS, and a versioned hand-over from ld.so to the libc
+
+* **Choice:** ld.so lays out every object's TLS block below the thread
+  pointer (variant II), the program's first so its local-exec offsets stay
+  valid, and resolves `R_X86_64_TPOFF64`. Shared libraries are compiled
+  with `-ftls-model=initial-exec`. ld.so writes the layout and the
+  preinit/init/fini arrays into the libc's `__aurora_dl`
+  (`user/libc/src/dl.h`, `version` 1; fields are only added at the end);
+  libc's `__aurora_start` builds every thread's TLS from it and runs the
+  constructors. A static program leaves `__aurora_dl` zero and works as
+  before.
+* **Why:** newlib keeps errno and its reentrancy state in TLS
+  (`_REENT_THREAD_LOCAL`), so a shared libc needs working TLS from the
+  first instruction; with libraries fixed at start-up, static TLS is
+  enough and needs no `__tls_get_addr`. The versioned struct lets ld.so
+  and libc.so be updated independently.
+
+## D-1.2-4: ASLR for every object
+
+* **Choice:** the program and ld.so get independent kernel-chosen bases;
+  each library gets the kernel's per-exec random mmap base plus a random
+  gap of up to 2^16 pages drawn by ld.so from `SYS_GETRANDOM`.
+* **Why:** the roadmap asks for ASLR of every loaded library; the gap
+  decorrelates libraries from each other without any new kernel interface.
+
+## D-1.2-5: lazy binding by default; LD_BIND_NOW, LD_DEBUG, LD_LIBRARY_PATH
+
+* **Choice:** `JUMP_SLOT`s are bound on first call through
+  `_dl_runtime_resolve`, which preserves all argument registers including
+  `%xmm0-7`; `LD_BIND_NOW` or `DF_BIND_NOW`/`DF_1_NOW` binds at start-up;
+  `LD_DEBUG=libs|bindings|all` reports loads and bindings on stderr;
+  `LD_LIBRARY_PATH` precedes `/system/lib` and `/system/ports/lib`.
+* **Why:** the roadmap names lazy binding; the debug output is what the
+  acceptance tests observe (binding between two markers of the program).
+  Aurora has no set-user-ID programs (`issetugid()` is 0), so honouring
+  `LD_LIBRARY_PATH` does not open a privilege escalation.
+
+## D-1.2-6: what goes into libc.so, and the deliberately buggy libc
+
+* **Choice:** libc.so is newlib's libc and libm and libaurora, compiled a
+  second time position independent. Like the static link (libaurora.a
+  before libc.a, first archive member wins), an object is left out when
+  libaurora or an earlier newlib object already defines one of its
+  symbols, and objects whose references nothing defines (long-double
+  complex functions, compiler-rt helpers, ndbm) are left out until nothing
+  changes. The result (26 objects) is committed as
+  `user/libc/shared-exclude.txt`, which `tools/selfhost/build.mk` uses on
+  Aurora (no llvm-nm there) and `tools/build.py` checks. For the
+  acceptance test, `libc-bug.so` (test images only) is the same libc with
+  `AURORA_LIBC_TEST_BUG`: getline/getdelim lose the character before each
+  line's delimiter.
+* **Why:** the shared libc must offer what static programs get, and must
+  link with `--no-undefined` programs. The bug lives in a separate,
+  clearly named test artifact; libc.so and libc.a never contain it.
+
+## D-1.2-7: system programs stay static; the 128 MiB question
+
+* **Choice:** `/system/bin` keeps its static programs; dynamic linking is
+  for ports and new programs. `AURORA_DYNAMIC_SYSTEM=1` links every system
+  program against libc.so for measurement only.
+* **Measured (release build, QEMU TCG, UEFI):** all 109 system programs
+  stripped: 16.3 MB static, 5.7 MB dynamic; compressed initramfs 11.52 MB
+  static, 6.67 MB dynamic (below the ~7 MiB block Limine found at 128 MiB
+  in D-INT-2). The dynamic image boots to the desktop at 256 MiB (10 s,
+  every system program dynamically linked). At 128 MiB **neither image
+  boots**: in 400 s OVMF starts Limine from the disk and the kernel never
+  prints a line, for the 6.67 MB initramfs as for the 11.52 MB one.
+* **Why:** shared libraries roughly halve the initramfs, but that alone does
+  not bring back 128 MiB: the minimum stays 256 MiB (D-INT-3 unchanged),
+  and what else blocks 128 MiB (the kernel image, the boot-time
+  allocations, Limine's own placement) was not investigated. Keeping the
+  system programs static keeps every 0.9-1.1 test, the pinned 1.0
+  binaries' environment and the boot path independent of ld.so; switching
+  is a one-line build option once there is a reason (page sharing between
+  processes would be one: D-1.2-2).
+
+## D-1.2-8: the ports tree: Portfiles, one make driver, one helper
+
+* **Choice:** `ports/<name>/Portfile` is a make fragment (version, URL,
+  SHA-256, source directory, patches, copies, flags, libraries, programs,
+  and a test command). `ports/ports.mk` builds any port with GNU make,
+  clang and ld.lld and no shell-dependent recipe; `user/bin/port.c`
+  verifies the SHA-256 (nothing is extracted from an unverified file),
+  extracts gzip'd tar (refusing absolute and `..` names), applies exact
+  unified diffs and copies headers. The same driver and helper run on the
+  host (`tools/ports.py`, the helper compiled with the host compiler) and
+  on Aurora (`/system/bin/port`, GNU make and clang from the 1.1
+  toolchain). Distfiles are downloaded on the host into
+  `third_party/distfiles` (never committed) and carried to Aurora on a
+  disk, where they are verified again. Configure scripts never run:
+  configuration headers are written by hand in `ports/<name>/files`.
+* **Alternatives:** a package format with binary packages and a database;
+  running upstream build systems.
+* **Why:** the roadmap asks for a bounded set of build recipes, not a
+  package ecosystem; Aurora's shell cannot run autoconf, and hand-written
+  file lists are what 1.1 already does for GNU make and zlib.
+
+## D-1.2-9: no new system calls
+
+* **Choice:** 1.2 uses only existing calls (open, fstat, mmap with a private
+  file mapping, mprotect, munmap, getrandom, write, exit). The 280-299 range
+  reserved for 1.2 stays unused.
+* **Why:** everything the dynamic linker needs already existed; the only
+  kernel change is in exec (D-1.2-1).
+
+## D-1.2-10: the 1.1 toolchain package, relinked, builds the ports on Aurora
+
+* **Choice:** the Aurora-side ports test uses the toolchain package with
+  clang/ld.lld/llvm-ar relinked against the merged sysroot
+  (`tools/selfhost/relink_toolchain.py`, from the merge of 1.1); the
+  package built by 1.1 crashes at its first instruction on the merged
+  kernel (cause not investigated). On Aurora 10 ports were built with it,
+  every result byte-identical to the host build of the same port.
+* **Why:** the roadmap asks for ports built on the OS itself using 1.1's
+  toolchain; under TCG building all 27 (sqlite alone takes 15-19 s on the
+  16-core host) was not attempted.

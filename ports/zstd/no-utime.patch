@@ -1,0 +1,14 @@
+Aurora has neither utimensat() nor utime(): don't copy timestamps to the output file.
+
+--- a/programs/util.c
++++ b/programs/util.c
+@@ -277,6 +277,9 @@
+         timebuf[1] = statbuf->st_mtim;
+         ret = utimensat(AT_FDCWD, filename, timebuf, 0);
+     }
++#elif defined(__aurora__)
++    (void)filename; (void)statbuf;
++    ret = 0;  /* Aurora has neither utimensat() nor utime() */
+ #else
+     {
+         struct utimbuf timebuf;

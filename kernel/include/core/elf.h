@@ -2,12 +2,12 @@
 #define AURORA_ELF_H
 #include "types.h"
 
-/* ELF64 executable validation (portable, host-tested). Accepts only static
- * x86-64 ET_EXEC images whose PT_LOAD segments lie inside the user range,
+/* ELF64 executable validation (portable, host-tested). Accepts x86-64
+ * ET_EXEC images and PIEs (static, or since 1.2 with PT_INTERP) whose PT_LOAD segments lie inside the user range,
  * do not overlap, are not both writable and executable, and whose entry
  * point is inside an executable segment. */
 #define ELF_MAX_SEGMENTS 8
-#define ELF_MAX_IMAGE_BYTES (16u * 1024u * 1024u)
+#define ELF_MAX_IMAGE_BYTES (1024u * 1024u * 1024u) /* 1.1: was 16 MiB (toolchains) */
 
 enum elf_err {
     ELF_OK = 0,
@@ -45,7 +45,13 @@ struct elf_image {
     /* 0.9b: position-independent executable (ET_DYN linked at 0) */
     bool pie;
     uint64_t dyn_off, dyn_size; /* PT_DYNAMIC in the file, 0 if none */
+    /* 1.2: PT_INTERP of a dynamically linked PIE (D-1.2-1): the absolute
+     * path of the dynamic linker at file offset interp_off, interp_len
+     * bytes without the NUL; 0 if none. Such an image is relocated by the
+     * dynamic linker, not by elf_relocate. */
+    uint64_t interp_off, interp_len;
 };
+#define ELF_INTERP_MAX 255
 
 /* Validates an executable. ET_EXEC images must lie in [user_base,
  * user_limit); ET_DYN (static PIE) images are checked against

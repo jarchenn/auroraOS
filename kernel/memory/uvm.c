@@ -65,11 +65,42 @@ static void flush_range(struct mm *m, uint64_t va, uint64_t pages)
     tlb_shootdown(va, pages, m->pml4_phys);
 }
 
+static int vma_reserve(struct mm *m, int need)
+{
+    if (need <= m->vcap)
+        return 0;
+    if (need > UVM_MAX_VMAS)
+        return -1;
+    int cap = m->vcap ? m->vcap : 16;
+    while (cap < need)
+        cap *= 2;
+    if (cap > UVM_MAX_VMAS)
+        cap = UVM_MAX_VMAS;
+    struct vma *v = kmalloc((size_t)cap * sizeof *v);
+    if (!v)
+        return -1;
+    if (m->nvma)
+        memcpy(v, m->vma, (size_t)m->nvma * sizeof *v);
+    if (m->vma)
+        kfree(m->vma);
+    m->vma = v;
+    m->vcap = cap;
+    return 0;
+}
+
 int mm_create(struct mm *m)
 {
     memset(m, 0, sizeof *m);
+    if (vma_reserve(m, 16))
+        return -1;
     m->pml4 = vmm_space_create(&m->pml4_phys);
-    return m->pml4 ? 0 : -1;
+    if (!m->pml4) {
+        kfree(m->vma);
+        m->vma = NULL;
+        m->vcap = 0;
+        return -1;
+    }
+    return 0;
 }
 
 /* ---- shared-memory objects ------------------------------------------------ */
@@ -134,6 +165,10 @@ void mm_destroy(struct mm *m)
     m->pml4 = NULL;
     m->pml4_phys = 0;
     m->nvma = 0;
+    if (m->vma)
+        kfree(m->vma);
+    m->vma = NULL;
+    m->vcap = 0;
 }
 
 struct vma *mm_find(struct mm *m, uint64_t addr)
@@ -184,11 +219,24 @@ static void release_range(struct mm *m, uint64_t start, uint64_t end)
             bstart = va;
         }
     }
+    /* 1.1 fix: a range that ends in a hole (absent page tables) left the
+     * loop above through `continue` with cleared PTEs neither flushed nor
+     * released. The pages leaked, and worse, this CPU's TLB still mapped
+     * them: after brk grew again the process kept using the old page until
+     * the entry was evicted or the process moved to another CPU, which then
+     * faulted in a fresh zero page - the writes in between were lost
+     * (heap corruption in clang during the self-hosted build, newlib's
+     * free() unlinking a chunk whose links had become zero). */
+    if (n) {
+        flush_range(m, bstart, (end - bstart) / PAGE_SIZE);
+        for (int i = 0; i < n; i++)
+            pmm_page_release(batch[i]);
+    }
 }
 
 static int vma_insert(struct mm *m, struct vma v)
 {
-    if (m->nvma >= UVM_MAX_VMAS)
+    if (vma_reserve(m, m->nvma + 1))
         return -1;
     int i = m->nvma;
     while (i > 0 && m->vma[i - 1].start > v.start) {
@@ -219,8 +267,9 @@ static int split_at(struct mm *m, uint64_t at)
             hi.start = at;
             if (hi.kind == VMA_SHARED) {
                 hi.pgoff += (at - v->start) / PAGE_SIZE;
-                if (m->nvma >= UVM_MAX_VMAS)
+                if (vma_reserve(m, m->nvma + 1))
                     return -1;
+                v = &m->vma[i]; /* the list may have moved */
                 shm_ref(hi.shm);
             }
             v->end = at;
@@ -336,6 +385,10 @@ int mm_clone(struct mm *dst, struct mm *src)
 {
     if (mm_create(dst))
         return -1;
+    if (vma_reserve(dst, src->nvma)) {
+        mm_destroy(dst);
+        return -1;
+    }
     /* 2.0d: regions of ring memory (nofork) are not inherited. */
     dst->nvma = 0;
     for (int i = 0; i < src->nvma; i++) {
@@ -518,6 +571,19 @@ void *mm_populate(struct mm *m, uint64_t va)
         *pte = pa | leaf_flags(v->prot, true);
     }
     return (uint8_t *)phys_to_virt(*pte & PTE_ADDR) + (va & (PAGE_SIZE - 1));
+}
+
+bool mm_share_page(struct mm *m, uint64_t va, phys_addr_t pa)
+{
+    struct vma *v = mm_find(m, va);
+    if (!v || v->kind == VMA_SHARED || (v->prot & VMA_W))
+        return false;
+    uint64_t *pte = pte_slot(m->pml4, ALIGN_DOWN(va, PAGE_SIZE), true);
+    if (!pte || (*pte & PTE_P))
+        return false;
+    pmm_page_share(pa);
+    *pte = pa | leaf_flags(v->prot, false);
+    return true;
 }
 
 uint64_t mm_brk(struct mm *m, uint64_t want)

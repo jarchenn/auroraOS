@@ -94,7 +94,28 @@ def repro_flags():
     flags = [f"-ffile-prefix-map={f}=." for f in _path_forms(ROOT)]
     if external_build():
         flags += [f"-ffile-prefix-map={f}=./build" for f in _path_forms(BUILD)]
+    # 1.1 (D-1.1-2): clang's own headers (stddef.h & co.) are recorded in
+    # the kernel's debug info; their directory depends on where the
+    # compiler is installed, on the host and on Aurora alike. Last, so it
+    # wins over the ROOT mapping when the compiler lives in the tree.
+    res = resource_dir()
+    if res:
+        flags += [f"-ffile-prefix-map={f}=/clang-resource" for f in _path_forms(Path(res))]
     return flags + ["-fdebug-compilation-dir=."]
+
+
+@functools.lru_cache(maxsize=None)
+def resource_dir():
+    """clang -print-resource-dir of the compiler in use, or None."""
+    cc = clang()
+    if not cc:
+        return None
+    try:
+        r = subprocess.run([cc, "-print-resource-dir"], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    out = r.stdout.strip()
+    return out if r.returncode == 0 and out else None
 
 
 def host_repro_flags(cc=None):
@@ -135,6 +156,8 @@ def source_date_epoch():
 # the third-party sources are pinned by digest in tools/fetch_deps.py.
 # `tools/build.py release` refuses to run with other versions.
 LLVM_PIN = "23.1.5"
+# Where tools/toolchain.py host-llvm puts its clang/lld (1.1).
+HOST_LLVM_BIN = ROOT / "build" / "host-llvm" / "bin"
 PYTHON_PIN = "3.12.10"
 ZLIB_PIN = "1.3.1"
 
@@ -157,7 +180,11 @@ def _llvm(name, envvar=None):
     if envvar and os.environ.get(envvar):
         return _find([name], (), env=envvar)
     cands = []
-    for c in [shutil.which(name)] + [str(Path(d) / (name + EXE)) for d in _WIN_LLVM]:
+    # 1.1 (D-1.1-2): the host build of the pinned LLVM source
+    # (tools/toolchain.py host-llvm) comes first; AURORA_LLVM_DIR overrides.
+    pref = [Path(os.environ["AURORA_LLVM_DIR"])] if os.environ.get("AURORA_LLVM_DIR") else []
+    pref.append(HOST_LLVM_BIN)
+    for c in [str(d / (name + EXE)) for d in pref] + [shutil.which(name)] + [str(Path(d) / (name + EXE)) for d in _WIN_LLVM]:
         if c and Path(c).exists() and c not in cands:
             cands.append(c)
     for c in cands:

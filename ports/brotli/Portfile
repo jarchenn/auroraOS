@@ -1,0 +1,31 @@
+# Brotli: upstream's three shared libraries (libbrotlicommon.so,
+# libbrotlidec.so, libbrotlienc.so) and the brotli CLI linked against them.
+# License: MIT
+NAME := brotli
+VERSION := 1.1.0
+DISTFILE := brotli-1.1.0.tar.gz
+URL := https://github.com/google/brotli/archive/refs/tags/v1.1.0.tar.gz
+# GitHub tag archive (the v1.1.0 release has only Windows binaries as
+# assets); no SHA-256 published upstream; digest of the archive downloaded
+# twice on 2026-11-30
+SHA256 := e720a6ca29428b803f4ad165371771f5398faba397edf6778837a18599ea13ff
+WRKSRC := brotli-1.1.0
+PATCHES := no-utime.patch
+CFLAGS_PORT = -std=gnu11 -I $(SRC)/c/include
+SHLIBS := brotlicommon brotlidec brotlienc
+brotlicommon_SRCS := $(addprefix c/common/,constants.c context.c dictionary.c platform.c shared_dictionary.c \
+  transform.c)
+brotlidec_SRCS := $(addprefix c/dec/,bit_reader.c decode.c huffman.c state.c)
+brotlienc_SRCS := $(addprefix c/enc/,backward_references.c backward_references_hq.c bit_cost.c block_splitter.c \
+  brotli_bit_stream.c cluster.c command.c compound_dictionary.c compress_fragment.c compress_fragment_two_pass.c \
+  dictionary_hash.c encode.c encoder_dict.c entropy_encode.c fast_log.c histogram.c literal_cost.c memory.c \
+  metablock.c static_dict.c utf8_util.c)
+PROGRAMS := brotli
+brotli_SRCS := c/tools/brotli.c
+brotli_LIBS := brotlicommon brotlidec brotlienc
+# run on Aurora by tools/ports_test.py: output must contain TEST_EXPECT
+# (compress at the best quality, test the stream, decompress to stdout)
+TEST_CMD := echo brotli on aurora > /tmp/br.txt && brotli -f -q 11 /tmp/br.txt && brotli -t /tmp/br.txt.br && brotli -d -c /tmp/br.txt.br
+TEST_EXPECT := brotli on aurora
+brotlidec_LIBS := brotlicommon
+brotlienc_LIBS := brotlicommon

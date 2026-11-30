@@ -1,0 +1,26 @@
+# miniz: zlib-compatible deflate/inflate plus ZIP reading and writing, as
+# libminiz.so, with upstream's example1 (in-memory round trips) and
+# example2 (writes, lists and reads a .zip) linked against it.
+# License: MIT
+NAME := miniz
+VERSION := 3.0.2
+DISTFILE := miniz-3.0.2.tar.gz
+URL := https://github.com/richgel999/miniz/archive/refs/tags/3.0.2.tar.gz
+# GitHub tag archive (the release ships only a .zip); no SHA-256 published
+# upstream; digest of the archive downloaded twice on 2026-11-30
+SHA256 := c4b4c25a4eb81883448ff8924e6dba95c800094a198dc9ce66a292ac2ef8e018
+WRKSRC := miniz-3.0.2
+# Aurora has no utime(): extracted files are not given the archived times
+PATCHES := no-utime.patch
+# files/miniz_export.h stands in for the header CMake would generate
+CFLAGS_PORT := -std=gnu99 -D_LARGEFILE64_SOURCE
+SHLIBS := miniz
+miniz_SRCS := miniz.c miniz_tdef.c miniz_tinfl.c miniz_zip.c
+PROGRAMS := miniz-example1 miniz-example2
+miniz-example1_SRCS := examples/example1.c
+miniz-example1_LIBS := miniz
+miniz-example2_SRCS := examples/example2.c
+miniz-example2_LIBS := miniz
+# run on Aurora by tools/ports_test.py: output must contain TEST_EXPECT
+TEST_CMD := miniz-example1
+TEST_EXPECT := Success.

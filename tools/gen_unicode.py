@@ -112,9 +112,10 @@ def main():
     lines += [f"    {{ 0x{a:X}, 0x{p:X} }}," for a, p in m]
     lines += ["};", f"const unsigned bidi_nmirrors = {len(m)};", ""]
     text = "\n".join(lines)
-    if not out.exists() or out.read_text() != text:
+    # LF line ends on every host, as abt unicode writes them (the selfhost build)
+    if not out.exists() or out.read_bytes() != text.encode():
         out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(text)
+        out.write_bytes(text.encode())
     print(f"  GEN {out.name}: {len(r)} bidi ranges, {len(b)} brackets, {len(m)} mirrors")
 
 

@@ -5,7 +5,8 @@
 struct vfs_node;
 
 /* Storage backend operations. Reads are served directly from node->data by
- * the VFS; backends implement mutation and enforce their own limits. */
+ * the VFS unless the backend has a read op (1.1: /work keeps pages, not a
+ * buffer); backends implement mutation and enforce their own limits. */
 struct fs_backend {
     const char *name;
     bool readonly;
@@ -28,6 +29,8 @@ struct fs_backend {
     void (*release)(struct vfs_node *node); /* its last handle was closed */
     /* rename on the backing store, before the VFS moves the node */
     int (*rename)(struct vfs_node *node, struct vfs_node *newdir, const char *newname);
+    /* Optional (1.1): read len bytes at off (within the file). */
+    int (*read)(struct vfs_node *node, uint32_t off, void *buf, uint32_t len);
 };
 
 struct vfs_node {
@@ -40,6 +43,9 @@ struct vfs_node {
     uint8_t *data;
     uint32_t size;
     uint32_t capacity; /* bytes owned by the node (0 for initramfs data) */
+    /* 1.1 /work: one physical page per 4 KiB of the file (0 = hole). */
+    uint64_t *pages;
+    uint32_t page_slots;
     /* Persistent backend bookkeeping (PFS extent of the committed copy). */
     uint32_t disk_start, disk_blocks, disk_crc;
     bool dirty;

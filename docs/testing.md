@@ -604,6 +604,23 @@ request ends twice or is lost, a result or length is impossible, and ASan
 catches any access outside the region. 30-minute libFuzzer run: 8,696,409
 executions, no finding; corpus minimized to 311 inputs.
 
+## 11. Self-hosting (1.1): `make selfhost`, `make selfhost-host`, `make selfhost-compiler`, `make vcs`
+
+| Command | What it checks |
+|---|---|
+| `make selfhost-host` (`tools/selfhost_test.py --host`) | `tools/selfhost/build.mk` run with GNU make on the host in a copy of the tree (with only the third-party parts the guest gets) produces the same kernel.elf, initramfs.img, aurora.img and every program as `tools/build.py` (SHA-256 per file). Minutes; no QEMU |
+| `make selfhost` (`tools/selfhost_test.py`) | the same build inside Aurora: the release image boots with an autorun script, unpacks the tree, third-party sources and the Aurora toolchain from a raw NVMe disk into `/work`, runs `make -j4` (default `-smp 4 -m 4G`), writes the outputs back; every file is compared with the host build. `--target kernel` for a quick run |
+| `make selfhost-compiler` (`--compiler`) | on Aurora, the cross-built clang compiles and links llvm-tblgen and `--sample N` (default 120) of clang's objects with the host's exact commands; objects, the program, and a tablegen output of the rebuilt llvm-tblgen are compared with the host's. `make selfhost-clang` (`--sample 0`): all of `bin/clang` (2,363 objects, 96 libraries, the link), and the clang built on Aurora is compared with the clang that built it; `--resume DISK` continues a stopped run |
+| `make vcs` (`tools/vcs_test.py`) | the git client clones from `git http-backend` (smart HTTP, a delta pack), shows log/status/diff, commits; a fresh repository gets two commits; the host's git runs `fsck --strict` and checks history, content, modes |
+
+The toolchain must exist first: `python tools/toolchain.py all` (about an
+hour on 12 host cores; needs ~6 GB of disk). Results go to
+`build/test-results/selfhost*.json` and `vcs.json`.
+
+`make test` includes `workfs_large_files_holes_and_many_entries` (a 5 MiB
+file in odd-sized writes, holes and truncation, 2,000 entries in one
+directory, the loader's whole-file view, rename across mounts).
+
 ## Manual checks
 
 | Check | Procedure | Observed |
@@ -811,3 +828,35 @@ Host servers: `tools/mail_test_server.py` (IMAPS + SMTPS, certificate for
 test` gains `apps24` (calculator evaluator incl. 20,000 random inputs,
 highlighter incl. random bytes, locale formatting and catalog parsing,
 mail helpers, IPP messages incl. every truncation of a response).
+
+## 26. Dynamic linking (1.2): `make dynlink` (`tools/dynlink_test.py`)
+
+The test image with an `autorun` script; dynamically linked programs from
+`user/dyn` (docs/dynamic-linking.md). `-smp` from `AURORA_TEST_SMP`.
+
+| Test | What is checked |
+|---|---|
+| libc-update | `dynrev`, `dynupper`, `dyncount` read two lines with getline; against `libc-bug.so` (copied to `/work/lib/libc.so`, `LD_LIBRARY_PATH=/work/lib`) their output is wrong; only `/work/lib/libc.so` is replaced by `/system/lib/libc.so` and the output is right; the three program files have the same CRC-32 before and after |
+| libc-update-every-program | each of the three programs' outputs differs between the two libcs |
+| lazy-binding | `LD_DEBUG=bindings`: `strtol` is bound `(plt, lazy)` between dlprobe's "before" and "after" markers |
+| bind-now | `LD_BIND_NOW=1`: the binding is reported `(plt, now)` before "before" |
+| runtime | a constructor ran, errno (TLS) in the main thread and in a second thread, printf of a double after a lazy binding |
+| aslr | `LD_DEBUG=libs` in three runs: libc.so and the program at three different page-aligned addresses |
+| static-unchanged | a static program still runs (the pinned 1.0 binaries: `make conformance`) |
+
+Results: `build/test-results/dynlink[-smpN].json`.
+
+## 27. Ports (1.2): `make ports` (host) and `make ports-guest` (`tools/ports_test.py`)
+
+`tools/ports.py test`: every port from an empty work tree (download if
+needed, SHA-256 verified by `port verify`, extract, patch, build), then
+one distfile corrupted on purpose must be refused (SHA-256 MISMATCH, nothing
+extracted). Results: `build/test-results/ports-host.json`.
+
+`tools/ports_test.py` (default `-smp 4`, 2 GiB): one NVMe disk carries the
+ports tree, the distfiles of the ports to build, the sysroot (headers,
+crt0.o, libc.so), the host-built ports and the 1.1 toolchain package
+(relinked, D-1.2-10). On Aurora: every port's `TEST_CMD` must print its
+`TEST_EXPECT` (run-*), then ten ports are built on Aurora with GNU make,
+clang and ld.lld from verified distfiles and compared with the host build
+by SHA-256 (build-*). Results: `build/test-results/ports-guest[-smpN].json`.

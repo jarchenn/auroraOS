@@ -1,0 +1,23 @@
+--- a/sqlite3.c
++++ b/sqlite3.c
+@@ -43157,6 +43157,8 @@
+     /* Always update the timestamp on the old file */
+ #ifdef HAVE_UTIME
+     utime(zLockFile, NULL);
++#elif defined(__aurora__)
++    /* Aurora has no utimes(): the lock file's timestamp is not refreshed */
+ #else
+     utimes(zLockFile, NULL);
+ #endif
+--- a/shell.c
++++ b/shell.c
+@@ -10488,6 +10488,9 @@
+     }else{
+       return 1;
+     }
++#elif defined(__aurora__)
++    /* Aurora has no utimes(): writefile() cannot set the modification time */
++    return 1;
+ #elif defined(AT_FDCWD) && 0 /* utimensat() is not universally available */
+     /* Recent unix */
+     struct timespec times[2];

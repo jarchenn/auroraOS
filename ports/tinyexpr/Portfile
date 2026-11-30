@@ -1,0 +1,17 @@
+# TinyExpr: a small recursive-descent math expression evaluator; its repl
+# (interactive, or -e EXPR) is the program.
+# License: Zlib
+NAME := tinyexpr
+VERSION := 1.1.1
+DISTFILE := tinyexpr-1.1.1.tar.gz
+URL := https://github.com/codeplea/tinyexpr/archive/refs/tags/v1.1.1.tar.gz
+# GitHub tag archive (no release asset); no SHA-256 published upstream;
+# digest of the archive downloaded twice on 2026-11-30
+SHA256 := 0eca2972395bfd49910f72993a990640540838776cc9bbcdbfc130d81a87c7d5
+WRKSRC := tinyexpr-1.1.1
+CFLAGS_PORT := -std=gnu11
+PROGRAMS := tinyexpr
+tinyexpr_SRCS := tinyexpr.c repl.c
+# run on Aurora by tools/ports_test.py: output must contain TEST_EXPECT
+TEST_CMD := tinyexpr -e "sqrt(3^2+4^2)*2^10+atan2(0,1)"
+TEST_EXPECT := 5120
