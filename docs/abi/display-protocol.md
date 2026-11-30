@@ -68,6 +68,8 @@ App to server (`C_*`, numbered from 1):
 | `C_A11Y_TREE` | `m_a11y_tree` + nodes | an app's answer to `S_A11Y_QUERY` |
 | `C_SET_IME` | `m_name` | input-method engine (`direct`, `kana`); any engine but `direct` also turns the input method on |
 | `C_LOGIN` | `m_login` | the login screen only; answered with `S_LOGIN_RESULT` (refused while a session runs) |
+| `C_NOTIFY` (40, 2.4, minor 2) | `m_notify` | post to the notification centre: app, title, body (UTF-8); `flags` and `spare` zero |
+| `C_A11Y_WATCH` (41, 2.4) | `m_op` | `op` 1: send this client `S_A11Y_EVENT`s (a screen reader), 0: stop |
 
 Server to app (`S_*`, numbered from 64):
 
@@ -92,6 +94,10 @@ Server to app (`S_*`, numbered from 64):
 | `S_A11Y_QUERY` | `m_a11y_query` | describe window `win` (answer `C_A11Y_TREE`) |
 | `S_A11Y_TREE` | `m_a11y_tree` + nodes | a forwarded answer to this app's `C_A11Y_QUERY` |
 | `S_LOGIN_RESULT` | `m_login_result` | answer to `C_LOGIN` |
+| `S_A11Y_EVENT` (100, 2.4) | `m_a11y_event` | to `C_A11Y_WATCH` clients: `A11Y_EV_FOCUS` (text = window title), `_KEY` (a key went to the focused window), `_NOTIFY` ("title: body"), `_MENU` (selected item), `_DESK` ("Desktop N"), `_QUIT` |
+
+2.4 values are fixed (like `C_SET_OSK = 60`) so that messages other
+branches append to the enums cannot move them (D-2.4-3).
 
 ## Surfaces
 

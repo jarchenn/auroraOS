@@ -239,3 +239,95 @@ lock, release). The boot passphrase prompt has its own kernel keypad
 (`struct m_op`: 0 auto, 1 always, 2 off, 3 show, 4 hide) and
 `osk_mode`, `osk_visible`, `osk_keyboard_seen` at the end of
 `struct m_settings`.
+
+
+## 2.4: desktop and apps
+
+### Window management
+
+* **Virtual desktops** (D-2.4-1): four; Ctrl+Alt+1..4 switch, Ctrl+Alt+
+  Shift+1..4 move the focused window, the squares in the menu bar show and
+  switch them. Focusing a window elsewhere (dock, Ctrl+1..5, Apps menu)
+  switches to its desktop. Alt+Tab stays on the current one.
+* **Snapping and tiling** (D-2.4-2): Ctrl+Alt+Left/Right (one output) snap
+  to a half of the work area, Ctrl+Alt+Down gives back the old size; a
+  title drag to the left/right screen edge snaps, to the top maximizes;
+  Ctrl+Alt+T tiles the desktop's windows. The application menu (F10, Right)
+  has the same commands.
+* **Notification centre** (D-2.4-3, `user/gui/server/notify.c`): apps call
+  `ui_notify(title, body)` (`C_NOTIFY`); a banner shows for 5 s, the bell
+  in the menu bar (or Ctrl+Alt+N) opens the list: Up/Down, Delete, Shift+
+  Delete, Escape. `notify TITLE [BODY]` posts from the Terminal.
+* **Apps menu** (F10 then Left, or the "Apps" title): every app; Ctrl+Alt+
+  Space opens Search, Ctrl+Alt+S the screen reader.
+
+### Search (D-2.4-4, D-2.4-5)
+
+`/dev/fsevents` reports file changes; `indexd` (one per session, as the
+user) indexes the names the user can see and answers on `search.<uid>`.
+The Search window lists matches as you type; Enter opens the file with
+the app for its kind (`app_for_path`: folders in Files, PNG/JPEG in
+Images, WAV in Music, C/Python/Lua/shell/Markdown/JSON in Code, the rest in
+Notes). From the shell: `indexd query TEXT`, `indexd stats`.
+
+### Files
+
+Space previews the selected file in a panel over the list (images scaled
+to fit, the start of a text file, size and modification date); Up/Down
+move on, Escape closes. Locations > Snapshots lists the PFS snapshots of
+/home; Enter mounts one read-only and opens it (root; others are told to
+ask an administrator, D-2.4-6).
+
+### New apps (all on the Apps menu, all keyboard-driven)
+
+| App | Program | Keys |
+|---|---|---|
+| Calculator | `calculator` | type the expression; Enter or = evaluates; Escape clears; Backspace; arrows + Space press buttons; Ctrl+C copies |
+| System Monitor | `monitor` | Up/Down/PgUp/PgDn select a process, S sort (CPU time, memory, PID), Delete sends SIGTERM, P pauses |
+| Music | `music` | Up/Down, Enter plays, Space pause/resume, N next, B previous, X stop; WAV 48 kHz in /system/share/music and ~/Music |
+| Code | `code` | as Notes (Ctrl+N/O/S, selection, clipboard) plus syntax colours (C, Python, Lua, shell), line numbers, auto-indent; Ctrl+P prints |
+| Mail | `mail` | account form (Tab, Enter); inbox Up/Down, Enter, Ctrl+N, F5, F2; message Ctrl+R, Escape; new message Tab, Ctrl+Enter sends, Escape |
+| Images | `viewer` (1.6) | Left/Right, 1, 0, +/-, Shift+arrows, Ctrl+O |
+| Search | `search` | type, Down/Tab to the results, Enter opens, Escape |
+
+Mail speaks IMAPS and SMTPS (implicit TLS, BearSSL) and trusts
+`/system/etc/cacert.pem` plus `~/.mail-ca.pem` (D-2.4-9); the account is
+`~/.mailrc` (mode 0600).
+
+### Terminal tabs
+
+Ctrl+T opens a tab in the current folder, Ctrl+PgUp/PgDn switch, Ctrl+W or
+`exit` closes the current tab (the window with the last). Each tab has its
+own scrollback, history, folder, pty and programs; programs in other tabs
+keep running.
+
+### Printing (D-2.4-12)
+
+`lp -s ipp://host[:port]/path` chooses the printer (`~/.printer`), `lp
+FILE...` prints, Ctrl+P in Notes and Code prints the text as it is. IPP/1.1
+Print-Job over HTTP; the printer renders the document.
+
+### Languages (D-2.4-8)
+
+Settings > Language > Region: English (US), English (UK), Deutsch
+(`~/.locale`). Numbers and dates follow it (separators, date order, 12/24
+hours; UTC). The menu bar follows within a second, apps when they start.
+Catalogs: `/system/share/locale/<lang>.cat` from `tools/locale_cat.py`.
+
+### Crash reports (D-2.4-10)
+
+A program that dies of SIGSEGV, SIGILL, SIGFPE, SIGBUS, SIGTRAP, SIGABRT or
+SIGSYS gets a report in `~/CrashReports/` with its backtrace symbolized
+from `/system/symbols/<program>.sym`, and a notification.
+
+### Screen reader (D-2.4-11)
+
+Ctrl+Alt+S starts and stops it. It says the focused window, then the
+focused control of that window (name, role, value, state) after each key,
+menu items as F10 moves, notifications and desktop switches. There is no
+speech synthesizer: utterances are lines in `~/.speech.log`.
+
+### Protocol additions (2.4, `PROTO_MINOR` 2)
+
+`C_NOTIFY = 40` (`m_notify`), `C_A11Y_WATCH = 41` (`m_op`),
+`S_A11Y_EVENT = 100` (`m_a11y_event`); docs/abi/display-protocol.md.

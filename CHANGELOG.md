@@ -11,6 +11,15 @@ results come from QEMU, none from real hardware.
   signed release feed over HTTPS (release key, replay and downgrade
   protection), boot counting with automatic rollback, Settings > About
   update status (docs/updates.md).
+- 2.4 desktop and apps: four virtual desktops, window snapping and tiling,
+  a notification centre; file-change notifications (`/dev/fsevents`) and
+  systemwide file search (Search window, `indexd`); previews and snapshot
+  browsing in Files; new apps Calculator, System Monitor, Music, Code
+  (syntax colours) and Mail (IMAP/SMTP over TLS); Terminal tabs; printing
+  over IPP (`lp`, Ctrl+P); German translation and locale-aware numbers and
+  dates; a crash reporter (`/dev/crashlog`, symbolized backtraces); a
+  screen reader (text output, no speech synthesizer). Apps now start with
+  default signal actions (SIGTERM could not end an app before).
 
 ## [1.0.0-rc2] - 2026-11-30
 

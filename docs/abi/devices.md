@@ -24,6 +24,8 @@ ignore lines and fields they do not know.
 | `/dev/pstore` | root | text: the panic log kept across a warm reboot |
 | `/dev/crashdump` | root | the ELF crash dump on the crash-dump partition (1.8) |
 | `/dev/kdebug` | root | test builds only |
+| `/dev/fsevents` (2.4) | everyone (8 openers) | text: file changes after the open, `seq TAB op TAB path [TAB path2]` with op `create`, `mkdir`, `write`, `remove`, `rename`, `rescan`, or `seq TAB dropped TAB count` after an overflow; blocking reads and poll(); a non-root reader sees only events in directories it may list (D-2.4-4) |
+| `/dev/crashlog` (2.4) | everyone (4 openers) | text: one line per process that died of a core signal after the open: `seq pid= uid= sig= name= bias= rip= rsp= frames=HEX,... reason=`; a non-root reader sees its own uid's (D-2.4-10) |
 
 Which device paths a sandboxed process may open is listed in its
 `struct aurora_sandbox.devs` (D-1.3-7).

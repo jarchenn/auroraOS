@@ -3370,3 +3370,196 @@ Design and procedures: `docs/updates.md`. Evidence: STATUS.md "2.3".
   TLS hides what a machine downloads and stops trivial tampering on the way.
   Python's `ssl` module and slirp's host address are what the 0.9g TLS
   tests already use.
+
+# 2.4: Desktop and apps
+
+## D-2.4-1: virtual desktops are a window property in the display server
+
+* **Choice:** four desktops; each window has a `desk` (new windows open on
+  the current one). Only the current desktop's windows are drawn, take
+  clicks, focus and Alt+Tab. Focusing a window on another desktop (the
+  dock, Ctrl+1..5, the Apps menu) switches to it. Ctrl+Alt+1..4 switch,
+  Ctrl+Alt+Shift+1..4 move the focused window; squares in the menu bar
+  show and switch the desktop. Windows stay where they are when moved.
+* **Why:** the server already owns z-order and focus; a per-window number
+  is the smallest change that keeps every app unaware of desktops. The dock
+  keeps showing apps on any desktop, because apps are single-instance and
+  a click must find the window.
+
+## D-2.4-2: snapping and tiling; Ctrl+Alt+Left/Right only snap with one output
+
+* **Choice:** Ctrl+Alt+Left/Right snap the focused window to the left or
+  right half of the work area, Ctrl+Alt+Down gives back its size and place
+  (or un-maximizes), dragging a title bar to the left or right screen edge
+  snaps (a ghost shows the target), to the top edge maximizes; Ctrl+Alt+T
+  tiles the desktop's windows in a grid (columns = ceil(sqrt(n))). Fixed-
+  size windows only move. With several outputs Ctrl+Alt+Left/Right keep
+  1.6's meaning (move the window to the next output).
+* **Why:** the 1.6 shortcut is tested and documented; with one output it
+  had no meaning, so snapping takes it there. The snap state is kept per
+  window so moving or resizing it gives back the old size.
+
+## D-2.4-3: the notification centre lives in the display server; 2.4 protocol values are fixed
+
+* **Choice:** `C_NOTIFY = 40` (struct m_notify: app, title, body, spare)
+  posts; the server keeps the last 32 in memory, shows a banner for 5 s
+  and lists them behind the menu-bar bell (Ctrl+Alt+N; Up/Down, Delete,
+  Shift+Delete, Escape). 2.4 also adds `C_A11Y_WATCH = 41` and
+  `S_A11Y_EVENT = 100` (D-2.4-11). `PROTO_MINOR` is 2. `notify TITLE
+  [BODY]` posts from the shell.
+* **Why:** the server already draws everything above windows and has the
+  only global view. Fixed values (as the OSK's `C_SET_OSK = 60`) because
+  other in-flight branches append to the enum; a merge then cannot shift
+  them. Nothing is persisted: notifications are about the running session.
+
+## D-2.4-4: file-change notifications are a device node, not new system calls
+
+* **Choice:** the VFS reports create, mkdir, write, remove, rename and
+  rescan (mounts, ejects, a new /home) to one listener
+  (`vfs_set_notify`); `/dev/fsevents` (a 0.8 registered device node, per-
+  open state) serves the last 128 events as text lines `seq TAB op TAB path
+  [TAB path2]`, blocking or with poll(). A reader more than 128 events
+  behind gets `dropped N` and rescans. Consecutive writes to one file are
+  one event. A non-root reader sees an event only if it may list the
+  directory (read and search on it, search on every ancestor); a rename
+  half-visible becomes a create or a remove. No system call from 400-419
+  was needed.
+* **Why:** the registered-node mechanism already gives per-open state,
+  blocking reads with signals, poll and permission at open; text lines need
+  no new ABI structure. Filtering by directory permission keeps other
+  users' file names private, as `ls` would.
+
+## D-2.4-5: the search index is a per-session user process; queries carry a key
+
+* **Choice:** `indexd` runs as the session user (started by the display
+  server at login): it opens `/dev/fsevents` first, scans what the user
+  can list (not /dev, not /snapshots), then follows the events. It answers
+  name queries (substring, case-insensitive, names starting with the query
+  first, 200 results) on the local socket `search.<uid>`; each query starts
+  with a random key that indexd writes to `~/.searchkey` (mode 0600).
+  `indexd probe PATH` measures creation-to-found in guest time
+  (CLOCK_MONOTONIC_RAW, HPET, D-2.2-11). Names only, no content index.
+* **Why:** running as the user means the index holds exactly what the user
+  may see. Local sockets have no peer credentials, and any user may connect
+  to a non-`system.` name; the key file is readable only by the user, so
+  only they can ask. The acceptance number (2 s) is about names.
+
+## D-2.4-6: Files browses snapshots through 1.7's root-only mount
+
+* **Choice:** Locations > Snapshots lists every snapshot (`SNAP_LIST`, any
+  user); Enter mounts it read-only (`SNAP_MOUNT`, root as in 1.7) and opens
+  it. A user who may not mount is told to ask an administrator (`sudo
+  snapshot mount NAME`). Space previews files, including old versions.
+* **Why:** a mount changes the global namespace (`/snapshots/NAME`); the
+  1.7 policy is unchanged. Test builds log in as root, so the test mounts.
+
+## D-2.4-7: the code editor is Notes built with NOTES_CODE
+
+* **Choice:** `user/gui/apps/code/code.c` includes `notes.c` with
+  `NOTES_CODE`: syntax colours from `syntax.c` (C, Python, Lua, shell:
+  comments, strings with escapes, numbers, keywords, C types and
+  preprocessor lines), a line-number gutter, Enter keeps the indentation,
+  "Code" titles. A separate program, window and process.
+* **Why:** editing, selection, clipboard, dialogs, keyboard access and the
+  input method are Notes' tested code; a second editor would duplicate it.
+  Limits: Notes' 16 KiB text buffer, no folding or search yet. Markers keep
+  Notes' `NOTES_` names.
+
+## D-2.4-8: one catalog per language, three locales, UTC dates
+
+* **Choice:** `_()` looks strings up in `/system/share/locale/<lang>.cat`
+  (lines `English TAB translation`, generated by `tools/locale_cat.py`;
+  German ships). Locales: en (US), en-GB, de: decimal and group separators,
+  date order, 12/24-hour clock (`gui/i18n.h`, own UTC conversion, no time
+  zones yet). The choice is `~/.locale` (Settings > Language > Region);
+  apps read it at start, the display server at login and when the file
+  changes (polled once a second). The login screen stays English.
+  Translated: the menu bar and menus, the notification centre, Files, the
+  new apps; not yet: Settings (except Region), Terminal, Notes, Welcome.
+* **Why:** a gettext-like lookup with no build-time tooling; the server is
+  shared by sessions, so it follows the session's file.
+
+## D-2.4-9: Mail uses implicit TLS and trusts the system bundle plus one user CA file
+
+* **Choice:** IMAPS (993) and SMTPS (465), TLS from the first byte
+  (BearSSL), no STARTTLS and no plain text; the certificate must chain to
+  `/system/etc/cacert.pem` or `~/.mail-ca.pem` and name the server. IMAP:
+  LOGIN, SELECT INBOX, FETCH headers and BODY[TEXT] with literals; SMTP:
+  EHLO, AUTH PLAIN, MAIL/RCPT/DATA with dot-stuffing. The account is
+  `~/.mailrc` (mode 0600, password included); a "Connect to" field dials an
+  address when DNS cannot find the server. One connection per action, in
+  the app's thread.
+* **Why:** implicit TLS cannot be downgraded; there is no keychain yet.
+  Tests use a host IMAPS/SMTPS server with a certificate from the update
+  test CA (`tools/update_keys.py`), never real mail servers.
+
+## D-2.4-10: user crash reports come from a kernel record and symbol files
+
+* **Choice:** when a process dies of a core signal (SEGV, ILL, FPE, BUS,
+  TRAP, ABRT, SYS) the kernel records, in the dying process's context,
+  the fault, load bias, rip/rsp and up to 24 return addresses from the
+  frame-pointer chain (copy_from_user; the walk ends on an unmapped or
+  non-ascending frame). `/dev/crashlog` serves records as text lines; a
+  non-root reader sees its own uid's. The crash reporter (per session)
+  symbolizes with `/system/symbols/<program>.sym` (`llvm-nm` of the
+  unstripped program at build time) and writes
+  `~/CrashReports/<program>-<seq>-<pid>.txt`, then notifies.
+* **Why:** 1.8's dumps are for kernel panics and need a debugger on the
+  host; programs are built with frame pointers, so a walk is exact and
+  cheap. Programs in the initramfs stay stripped; the symbol files add
+  1.7 MB uncompressed. Tail calls (-O2) leave out frames that ended in a
+  jump (a GUI app's `main` -> `app_main` -> `ui_run`).
+
+## D-2.4-11: the screen reader writes text; there is no speech synthesizer
+
+* **Choice:** `C_A11Y_WATCH` subscribes a client to `S_A11Y_EVENT`
+  (struct m_a11y_event: focus moved to a window, a key went to the focused
+  window, a menu item is selected, a notification, the desktop, quit).
+  The reader (`user/gui/apps/reader`, Ctrl+Alt+S) asks for the focused
+  window's tree after a focus change or key and says the deepest focused
+  node as "name, role, value, state". Utterances are lines in
+  `~/.speech.log` (and the serial log of test builds).
+* **Why:** 1.6's trees already describe every app; push events avoid
+  polling. Without a synthesizer (no third-party TTS was added) the text
+  stream is the honest output, and what a synthesizer or braille driver
+  would consume.
+
+## D-2.4-12: printing sends the file as it is over IPP/1.1 on HTTP
+
+* **Choice:** `lp` sends Print-Job with the document unchanged
+  (text/plain for text, else application/octet-stream) to
+  `ipp://host[:port]/path`; `lp -s` remembers the printer in `~/.printer`;
+  Notes and Code print with Ctrl+P. No ipps://, no job monitoring, no
+  rendering (PostScript/PDF) and no printer discovery.
+* **Why:** IPP Everywhere printers accept documents and render them; the
+  acceptance is byte-identical delivery, checked against an independent
+  host-side parser (`tools/ipp_test_server.py`).
+
+## D-2.4-13: apps start with the default signal actions
+
+* **Choice:** the display server spawns apps with SIGINT, SIGTERM, SIGHUP,
+  SIGCHLD and SIGPIPE back at SIG_DFL (`posix_spawnattr_setsigdefault`).
+* **Why:** init ignores SIGINT/SIGTERM/SIGHUP and the server SIGCHLD and
+  SIGPIPE, and ignored signals survive exec: before 2.4 no app could be
+  ended with SIGTERM (System Monitor), and an app's children were reaped
+  before it could wait for them (Music). Found by the 2.4 tests.
+
+## D-2.4-14: the new apps are APP_OTHER clients kept single-instance by name
+
+* **Choice:** `enum app_id` is unchanged (APP_OTHER = 6 is frozen ABI).
+  The server's Apps menu table maps program names to client names
+  (Calculator, Code, Mail, Music, Search, Monitor); a launch of a running
+  one goes to it as `S_OPEN`. WIN/FOCUS test markers append
+  `name= desk= snap=` (existing fields unchanged).
+* **Why:** a new app id would move APP_OTHER; client names already arrive
+  with C_HELLO.
+
+## D-2.4-15: Music plays through `play`; pause is the mixer's
+
+* **Choice:** Music runs `play FILE` for the current track and starts the
+  next when it exits; Space sends the mixer's pause/play (as a headset
+  button does, 2.2). WAV only (16-bit PCM, 48 kHz). Three generated tunes
+  ship in `/system/share/music` (`tools/sounds.py`).
+* **Why:** `play` already streams through the mixer with flow control;
+  no new audio code. No decoders for compressed formats were added (no
+  pinned third-party decoder in this release).
