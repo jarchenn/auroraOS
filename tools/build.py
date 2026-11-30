@@ -341,13 +341,45 @@ def build_kernel(variant: str) -> Path:
     if (not elf.exists() or any(o.stat().st_mtime > elf.stat().st_mtime for o in objs)
             or script.stat().st_mtime > elf.stat().st_mtime):
         print(f"  LD  {rel(elf)}")
-        # D-INT-10: the instrumented kernels' DWARF is compressed (LLDB and
-        # GDB read it), so three test generations fit the installer's ESP;
-        # the release kernel stays as it was (selfhost compares its bytes).
-        gz = [] if variant == "release" else ["--compress-debug-sections=zlib"]
         run([ld, "-nostdlib", "-static", "-z", "max-page-size=0x1000", "-z", "noexecstack",
-             "--build-id=none", "--no-undefined"] + gz + ["-T", str(script), "-o", str(elf)] + [str(o) for o in objs])
+             "--build-id=none", "--no-undefined", "-T", str(script), "-o", str(elf)] + [str(o) for o in objs])
+        if variant != "release":
+            compress_debug(elf)
     return elf
+
+
+def compress_debug(elf: Path):
+    """D-INT-10: zlib-compress the .debug_* sections of an instrumented kernel
+    (SHF_COMPRESSED, ELFCOMPRESS_ZLIB; LLDB and GDB read them), so three test
+    generations fit the installer's ESP (D-INT-3). Done here, not with
+    --compress-debug-sections, because the pinned host LLVM (1.1) is built
+    without zlib. The release kernel is never touched (selfhost compares it)."""
+    import zlib
+    d = bytearray(elf.read_bytes())
+    shoff, = struct.unpack_from("<Q", d, 0x28)
+    shnum, shstrndx = struct.unpack_from("<HH", d, 0x3c)
+    sh = [list(struct.unpack_from("<IIQQQQIIQQ", d, shoff + 64 * i)) for i in range(shnum)]
+    names = sh[shstrndx][4]
+    name = lambda h: d[names + h[0]:d.index(0, names + h[0])].decode()  # noqa: E731
+    tail = sorted((h for h in sh[1:] if not h[2] & 2 and h[1] != 8), key=lambda h: h[4])  # not ALLOC, not NOBITS
+    start = tail[0][4]
+    if any(h[2] & 2 and h[1] != 8 and h[4] + h[5] > start for h in sh[1:]):
+        sys.exit(f"error: {rel(elf)}: allocated data after the first non-allocated section")
+    out = bytearray(d[:start])
+    for h in tail:
+        data = bytes(d[h[4]:h[4] + h[5]])
+        if name(h).startswith(".debug_") and not h[2] & 0x800:
+            data = struct.pack("<IIQQ", 1, 0, len(data), h[8]) + zlib.compress(data, 9)
+            h[2] |= 0x800  # SHF_COMPRESSED
+            h[8] = 8
+        out += bytes(-len(out) % max(h[8], 1))
+        h[4], h[5] = len(out), len(data)
+        out += data
+    out += bytes(-len(out) % 8)
+    struct.pack_into("<Q", out, 0x28, len(out))
+    for h in sh:
+        out += struct.pack("<IIQQQQIIQQ", *h)
+    elf.write_bytes(bytes(out))
 
 
 def compile_obj(cc, flags, src: Path, objdir: Path, force: bool) -> Path:
