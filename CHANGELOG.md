@@ -7,6 +7,13 @@ results come from QEMU, none from real hardware.
 
 ## [Unreleased]
 
+### Fixed (after 1.0-rc1, found by its suite matrix)
+- S3: the BSP could start suspend while an AP was still flushing its caches
+  (`smp_park_aps` waited for the park request to be taken, not for the AP
+  to be parked; power at -smp 4, "aps=3 parked=2"; T-14, D-1.0-29).
+- `bench settle` waited 120 guest-seconds for Welcome in release images,
+  which show the login screen (network2 `tcp-throughput` at -smp 4).
+
 ## [1.0.0-rc1] - 2026-11-08
 
 First release candidate of Aurora 1.0: the integrated tree (0.8, 0.9,

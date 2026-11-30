@@ -271,6 +271,14 @@ in STATUS.md).
       STATUS.md; the 72-hour soak, the USB install on the reference
       machine and 7 days of daily use are not done (the last two need
       hardware).
+    After the tag, on the branch: da8372c (S3: wait for every AP to be
+    parked; power at -smp 4 had failed 6/7, T-14, D-1.0-29) and 901cbf3
+    (bench settle accepts the login screen); the next candidate (rc2)
+    should be tagged on them after a rerun of the matrix. `integration-1.6-1.8`
+    has its own fix for the same race (ab428cf, "APs counted parked only
+    once their cache flush is done"): expect a small conflict in
+    `kernel/arch/x86_64/smp.c` (`smp_park_aps`/`smp_park_self`) and keep
+    one of the two.
     **Merge notes** (`docs/abi/changes-1.0.md` has the full list): the
     2.0d/2.1/1.1 branches were started before the freeze. When merging
     them: rebuild everything; every hand-built `msg_hdr` needs `version =
