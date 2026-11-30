@@ -215,25 +215,28 @@ static int t_forge(void)
 
     /* Another process's handles: a child's values are dead here; ours are
      * dead in a spawned child even in the slot it inherited. */
-    int pfd[2];
-    EXPECT(pipe(pfd) == 0, "pipe");
+    /* two pipes: with one, the child could read back its own value (-smp 4) */
+    int pfd[2], gfd[2];
+    EXPECT(pipe(pfd) == 0 && pipe(gfd) == 0, "pipe");
     pid_t pid = fork();
     if (pid == 0) {
         int cf = scratch_file("/tmp/cap_forge_child.dat");
         int ch = aurora_handle_dup(cf, ALL, 0);
         write(pfd[1], &ch, sizeof ch);
         char w;
-        read(pfd[0], &w, 1); /* stay alive while the parent tries */
+        read(gfd[0], &w, 1); /* stay alive while the parent tries */
         _exit(0);
     }
     int ch = -1;
     EXPECT(read(pfd[0], &ch, sizeof ch) == sizeof ch && ch > 0, "child value");
     EXPECT(ERR(read(ch, &c, 1)) == -EBADF && ERR(aurora_handle_info(ch, &ai)) == -EBADF,
            "a child's handle value resolves in the parent");
-    write(pfd[1], "x", 1);
+    write(gfd[1], "x", 1);
     waitpid(pid, NULL, 0);
     close(pfd[0]);
     close(pfd[1]);
+    close(gfd[0]);
+    close(gfd[1]);
     int vals[2] = { value_of(fd), fd };
     int resolved = spawn_probe(vals, 2);
     EXPECT(resolved == 1, "spawned child: %d of {our value, inherited fd number} resolve (want only the number)",
