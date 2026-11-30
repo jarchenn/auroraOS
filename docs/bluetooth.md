@@ -1,4 +1,4 @@
-# Bluetooth (2.1): adapters, keyboards and mice
+# Bluetooth (2.1, 2.2): adapters, keyboards, mice and headphones
 
 Aurora 2.1 drives a USB Bluetooth adapter and pairs, bonds and reconnects
 Bluetooth Low Energy and classic (BR/EDR) keyboards and mice. Their input
@@ -203,3 +203,123 @@ Mini and M720 Triathlon:
 7. Pair the keyboard with a wrong passkey: refused, logged.
 8. `bt checkperm` as root: ok.
 Record dated results in STATUS.md (2.1, real hardware).
+
+## Audio (2.2): headphones and speakers
+
+Aurora is an **A2DP source**: it plays to Bluetooth headphones and
+speakers (classic BR/EDR). **Tested only against the simulated sink in
+`tools/btsim.py`; the Soundcore Motion+ and Pros3 tests have not been run**
+(STATUS.md, 2.2). Audio input (microphones, HFP/HSP) is deferred
+(D-2.2-10).
+
+```
+ players (play, ...) ─► mixer ("system.audio") ──'p' PCM, ≤ 8192 frames in flight──► btd (btaudio.c)
+                          │  routing (D-2.2-1)    ◄──'a' consumed / 'v' volume / 'K' keys──┘  │ ring, pacing, SBC encoder (sbc.c)
+                          ▼                                                                   ▼
+                     /dev/audio (HDA)                                   a2dp.c: AVDTP signalling + media channel (L2CAP PSM 0x19)
+                     when no headset                                    avrcp.c: AVCTP (PSM 0x17), absolute volume, buttons
+                                                                        sdp.c: our records (server) / the sink's (client)
+```
+
+* **Pairing.** Inquiry classifies class-of-device "audio/video" as
+  `audio`. Secure Simple Pairing is Just Works (headphones have no IO;
+  D-2.2-7); the unauthenticated key is stored with `auth=0`. SDP then
+  looks for the A2DP sink record (and AVRCP target / controller records);
+  without an A2DP sink the pairing fails ("no audio sink service").
+* **Stream set-up (AVDTP 1.3, initiator).** Signalling channel to PSM
+  0x19; DISCOVER (free audio sink endpoints); GET_CAPABILITIES until one
+  offers SBC; SET_CONFIGURATION (SBC, 48 kHz, joint stereo, 16 blocks, 8
+  subbands, loudness, bitpool min(sink max, 53): 119-byte frames, D-2.2-4);
+  OPEN; the second channel to PSM 0x19 is the media transport. Then
+  `connected ADDR audio br` and btd becomes the mixer's output. START when
+  there is audio, SUSPEND after 3 s of silence (D-2.2-9). A sink that
+  opens signalling itself is answered as acceptor (our endpoint: SEID 1,
+  audio source, SBC 48 kHz). Commands without an answer for 5 s end the
+  stream.
+* **Media packets.** RTP (version 2, payload type 96, sequence number,
+  timestamp in samples, SSRC 1), one SBC payload header byte (frame
+  count), then as many whole frames as the sink's MTU allows (7 with
+  895 bytes: 18.7 ms of audio per packet).
+* **SBC encoder** (`user/bt/sbc.c`, D-2.2-3): written for Aurora from the
+  A2DP specification, fixed point and exactly defined, so the Python
+  reference in `tools/sbc_ref.py` produces the same bytes.
+* **AVRCP** (`avrcp.c`, D-2.2-5, D-2.2-8): we register for the device's
+  volume changes and send SetAbsoluteVolume; the device's volume knob
+  changes the system volume and Aurora's volume changes the device's.
+  Without absolute volume the mixer scales the audio. Buttons (PASS
+  THROUGH): play, pause, stop, next, previous, volume up/down, mute go to
+  the mixer (not to `/dev/input`).
+* **SDP server** (`sdp.c`): three records: A2DP source, AVRCP controller
+  (category 2), AVRCP target (category 1); ServiceSearch,
+  ServiceAttribute and ServiceSearchAttribute with continuation.
+* **Routing** (`user/bin/mixer.c`, D-2.2-1): the headset is the output
+  while its stream is open; the speakers (HDA) come back when it goes;
+  nothing to configure.
+* **Reconnection** (D-2.2-6): bonded headsets are paged after the adapter
+  comes up and after a link loss (every 5 s for a minute, then every
+  30 s); `bt disconnect` stops that until `bt connect`.
+
+### Latency and buffering (D-2.2-2)
+
+| Stage | Bound |
+|---|---|
+| mixer → btd (`'p'` messages of ≤ 1024 frames) | ≤ 8192 frames unacknowledged = 170.7 ms |
+| btd ring | 16384 frames (341 ms) capacity; the stream starts at 100 ms buffered |
+| btd → controller | each SBC frame leaves ≤ 20 ms before it is due; one packet = 7 frames = 18.7 ms |
+| controller → headset | the controller's ACL buffers (8 × 1021 bytes on the CSR8510) and the headset's jitter buffer (its AVDTP delay report, if any, in `bt audio`) |
+
+So from a player's write to the radio at most about 290 ms, plus the
+headset's own buffer. Stalls: if btd is not scheduled for more than 500 ms
+it continues from "now" (`late` in `bt audio`); an underrun inserts
+silence (`silence_frames`, `underruns`).
+
+### Commands and protocol additions
+
+* `bt pair "Name"` works for headphones; `bt connect ADDR` pages a paired
+  headset; `bt audio` shows the stream (`audio state=streaming ... bitpool=53
+  frame=119 mtu=895 fpp=7 absvol=1 devvol=N packets=... dropped=...
+  delay_ms=...`) and btd's output side (`audio-out ring=... underruns=...
+  late=... silence_frames=...`).
+* Control socket: requests `connect ADDR`, `audio`; events `connected ADDR
+  audio br`, `audio-started|audio-suspended|audio-gone|audio-failed ADDR`,
+  `volume ADDR N`, `absvol ADDR 0|1`, `key ADDR play|pause|next|...`.
+* `play -q` prints the output (`output=bluetooth name=... master=N
+  absvol=1`), `play -m N` sets the system volume, `play -k next` sends a
+  media key, `play -t SECONDS FILES...` plays a list in a loop.
+* Settings > Bluetooth lists headphones ("headphones, connected, sound
+  output"), shows "Sound output: NAME (Bluetooth) - volume N %" and has
+  Quieter / Louder buttons.
+
+### Testing (2.2)
+
+`make test` adds the host suite `btaudio` (SBC against the reference's
+values, bit allocation, AVDTP as initiator and acceptor, AVRCP volume and
+buttons, the SDP server and the sink-record walk); `make fuzz` adds
+`btavdtp`, `btavrcp`, `btsdpsrv`; `make btaudio` runs the guest suite
+against `ClassicAudioSink` in `tools/btsim.py` (an A2DP sink with AVRCP
+that records every media packet with its arrival time), and `make
+btaudio-long` adds the 30-minute playback. Details: docs/testing.md
+section 14.
+
+### Real hardware (manual procedure, not yet run)
+
+With the RZ608 adapter and a Soundcore Motion+ (then the Pros3):
+
+1. Put the speaker in pairing mode (hold the Bluetooth button until it
+   blinks). In the Terminal: `bt pair "Soundcore Motion+"`, or Settings >
+   Bluetooth > Scan, select it, Pair. Expect `Paired: ... Just Works`,
+   then `Connected: ... audio br`, and in Settings "Sound output:
+   Soundcore Motion+ (Bluetooth)".
+2. `play /system/share/sounds/test.wav`: a one-second sweep plays on the
+   speaker, not on the PC's speakers. `bt audio`: note bitpool, MTU,
+   `delay_ms`, `dropped=0`, `underruns=0`.
+3. Turn the speaker's volume up and down: `play -q` follows
+   (`master=`), Settings > Bluetooth shows it. `play -m 30`: the speaker
+   gets quieter. Press play/pause on the speaker during `play -t 60 ...`.
+4. Switch the speaker off during playback: the sound continues on the
+   PC; switch it on: it reconnects within about 30 s and the sound moves
+   back.
+5. 30 minutes: `play -t 1800 /system/share/sounds/long.wav` (test image),
+   listen for dropouts; `bt audio` afterwards (`late`, `underruns`).
+6. Repeat with the Pros3 (pairing: open the case, hold the button).
+Record dated results in STATUS.md (2.2, real hardware).

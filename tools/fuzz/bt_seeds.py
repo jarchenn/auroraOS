@@ -85,6 +85,31 @@ def main():
     # bthid: descriptor + reports
     write("bthid", 0, bytes([20]) + btsim.KBD_MAP + bytes([8, 1, 2, 0, 4, 5, 0, 0, 0, 9, 1, 0, 0, 0, 0, 0, 0, 0, 0]))
     write("bthid", 1, bytes([12]) + btsim.MOUSE_MAP + bytes([5, 2, 1, 0xFB, 0xCF, 0x12, 5, 2, 0, 0, 0, 0]))
+    # 2.2 btavdtp: [selector][len] + signalling packet. A sink as initiator
+    # (discover, capabilities, configuration, open, start, delay report,
+    # suspend, close), then us as initiator (answers to our commands).
+    def sp(sel, b):
+        return bytes([sel, len(b)]) + b
+    sbc = b"\x01\x00\x07\x06\x00\x00\x11\x15\x02\x35"
+    write("btavdtp", 0, sp(0, b"\x10\x01") + sp(0, b"\x20\x02\x04") + sp(0, b"\x30\x03\x04\x24" + sbc) +
+          sp(0, b"\x40\x06\x04") + sp(8, b"\x50\x07\x04") + sp(0x50, b"\x60\x0d\x04\x05\xdc") +
+          sp(0x40, b"\x70\x09\x04") + sp(0, b"\x80\x08\x04"))
+    write("btavdtp", 1, sp(1, b"") + sp(4, b"\x02\x01\x10\x08\x14\x08") +
+          sp(4, b"\x02\x02\x01\x00\x07\x06\x00\x00\x3f\xff\x02\x35") + sp(4, b"\x02\x03") + sp(4, b"\x02\x06") +
+          sp(8 | 0x10, b"") + sp(4 | 0x40, b"\x02\x07") + sp(0x20 | 0x40, b"") + sp(4 | 0x80, b"\x03\x09\x31"))
+    # btavrcp: [selector][len] + AVCTP packet: INTERIM/CHANGED volume, PASS THROUGH, unit info, capabilities
+    write("btavrcp", 0, sp(1, b"\x02\x11\x0e\x0f\x48\x00\x00\x19\x58\x31\x00\x00\x02\x0d\x40") +
+          sp(1, b"\x02\x11\x0e\x0d\x48\x00\x00\x19\x58\x31\x00\x00\x02\x0d\x20") +
+          sp(4 | 1 | 2, b"\x02\x11\x0e\x09\x48\x00\x00\x19\x58\x50\x00\x00\x01\x50") +
+          sp(0, b"\x50\x11\x0e\x00\x48\x7c\x44\x00") + sp(0, b"\x60\x11\x0e\x00\x48\x7c\xc4\x00") +
+          sp(0, b"\x70\x11\x0e\x01\xff\x30\xff\xff\xff\xff\xff") +
+          sp(0, b"\x80\x11\x0e\x01\x48\x00\x00\x19\x58\x10\x00\x00\x01\x03"))
+    # btsdpsrv: requests (search, attribute, search-attribute with continuation) and a sink's records
+    write("btsdpsrv", 0, b"\x06\x00\x02\x00\x0f\x35\x03\x19\x11\x0e\x00\x14\x35\x05\x0a\x00\x00\xff\xff\x00")
+    write("btsdpsrv", 1, b"\x04\x00\x03\x00\x0c\x00\x01\x00\x03\x00\x40\x35\x03\x09\x03\x11\x00")
+    write("btsdpsrv", 2, b"\x02\x00\x01\x00\x08\x35\x03\x19\x11\x0a\x00\x10\x00")
+    spk = btsim.ClassicAudioSink.__new__(btsim.ClassicAudioSink)
+    write("btsdpsrv", 3, btsim.de_seq(*spk.sdp_record()))
     print("seeds written to", CORPUS)
 
 

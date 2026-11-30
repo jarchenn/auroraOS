@@ -43,6 +43,7 @@
 #include "core/random.h"
 #include "core/kcov.h"
 #include "core/clock.h"
+#include "drivers/hpet.h" /* 2.2: time_ns_fine for CLOCK_MONOTONIC_RAW */
 /* 2.0d */
 #include "core/sysio.h"
 #include "core/aio.h"
@@ -857,6 +858,12 @@ static long sys_clock_gettime(struct process *p, int clock, uint64_t uts)
         return copy_to_user(p, uts, &ts, sizeof ts);
     }
     case AURORA_CLOCK_MONOTONIC: ms = time_ms(); break;
+    case AURORA_CLOCK_MONOTONIC_RAW: { /* 2.2: the hardware counter (D-2.2-11) */
+        uint64_t ns = time_ns_fine();
+        ts.sec = (int64_t)(ns / 1000000000ull);
+        ts.nsec = (int64_t)(ns % 1000000000ull);
+        return copy_to_user(p, uts, &ts, sizeof ts);
+    }
     case AURORA_CLOCK_PROCESS_CPUTIME: ms = process_cpu_ticks(p) * 1000 / PIT_TARGET_HZ; break;
     case AURORA_CLOCK_THREAD_CPUTIME: ms = sched_current()->cpu_ticks * 1000 / PIT_TARGET_HZ; break;
     default: return AE_INVAL;

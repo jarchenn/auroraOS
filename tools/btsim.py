@@ -470,6 +470,9 @@ class Controller:
         bd = bytes(p[0:6])
         peer = self.find(bd)
         self.cs(op)
+        if peer is not None and getattr(peer, "link", None) is not None:
+            self.later(20, lambda: self.event(0x03, b"\x0b" + p16(0) + bd + b"\x01\x00"))  # connection exists
+            return
         if not peer or not isinstance(peer, ClassicHidDevice) or not peer.connectable:
             self.later(200, lambda: self.event(0x03, b"\x04" + p16(0) + bd + b"\x01\x00"))  # page timeout
             return
@@ -1320,6 +1323,7 @@ class ClassicHidDevice:
         self.reports_sent = 0
         self.leds = None
         self.record = self.sdp_record()
+        self.psms = (SDP_PSM, HIDC_PSM, HIDI_PSM)
 
     def sdp_record(self):
         return de_seq(
@@ -1439,7 +1443,7 @@ class ClassicHidDevice:
         c = self.chans.get(cid)
         if not c:
             return
-        if c["psm"] == SDP_PSM:
+        if c["psm"] == SDP_PSM and not c.get("mine"):
             self.sdp(cid, c, data)
         elif c["psm"] == HIDC_PSM:
             if data and data[0] >> 4 == 0x7:      # SET_PROTOCOL
@@ -1452,11 +1456,13 @@ class ClassicHidDevice:
             if len(data) >= 2 and data[0] == 0xA2:  # DATA Output: LEDs
                 self.leds = data[1]
                 self.log(f"{self.name}: LED output report {self.leds:#x}")
+        else:
+            self.on_chan_data(cid, c, data)
 
     def bsig(self, code, ident, b):
         if code == 0x02:    # Connection Request
             psm, scid = u16(b), u16(b, 2)
-            if psm not in (SDP_PSM, HIDC_PSM, HIDI_PSM):
+            if psm not in self.psms:
                 self.sig(0x03, ident, p16(0) + p16(scid) + p16(0x0002) + p16(0))
                 return
             dcid = self.next_cid
@@ -1496,7 +1502,9 @@ class ClassicHidDevice:
                 self.chan_ready(scid, c)
         elif code == 0x06:  # Disconnection Request
             dcid, scid = u16(b), u16(b, 2)
-            self.chans.pop(dcid, None)
+            gone = self.chans.pop(dcid, None)
+            if gone:
+                self.on_chan_closed(dcid, gone)
             self.sig(0x07, ident, p16(dcid) + p16(scid))
         elif code == 0x0A:  # Information Request
             t = u16(b)
@@ -1517,6 +1525,7 @@ class ClassicHidDevice:
         if not (c["cfg_in"] and c["cfg_out"]):
             return
         c["open"] = True
+        self.on_chan_open(cid, c)
         self.log(f"{self.name}: L2CAP PSM {c['psm']:#x} open (cid {cid:#x})")
         # Device-initiated reconnect: control first, then interrupt.
         if c["psm"] == HIDC_PSM and c["mine"] and not any(ch["psm"] == HIDI_PSM for ch in self.chans.values()):
@@ -1542,7 +1551,7 @@ class ClassicHidDevice:
         except IndexError:
             self.send(c["peer"], bytes([0x01]) + d[1:3] + b"\x00\x02" + b"\x00\x03")
             return
-        full = de_seq(self.record) if b"\x19\x11\x24" in pattern or b"\x19\x01\x00" in pattern else de_seq()
+        full = self.sdp_full(pattern)
         off = int.from_bytes(cont[1:3], "big") if cont and cont[0] == 2 else 0
         chunk = full[off:off + min(maxb, 64)]
         nxt = off + len(chunk)
@@ -1563,6 +1572,447 @@ class ClassicHidDevice:
             self.send(c["peer"], bytes([0xA1, mods, 0]) + bytes(keys[:6]) + bytes(6 - len(keys[:6])))
             self.reports_sent += 1
             return True
+
+    # -- hooks for subclasses (2.2) -----------------------------------------------------
+    def sdp_full(self, pattern):
+        return de_seq(self.record) if b"\x19\x11\x24" in pattern or b"\x19\x01\x00" in pattern else de_seq()
+
+    def on_chan_open(self, cid, c):
+        pass
+
+    def on_chan_closed(self, cid, c):
+        pass
+
+    def on_chan_data(self, cid, c, data):
+        pass
+
+
+# ---- 2.2: a classic A2DP sink with AVRCP ---------------------------------------------------
+
+AVDTP_PSM, AVCTP_PSM = 0x0019, 0x0017
+
+
+class ClassicAudioSink(ClassicHidDevice):
+    """A Bluetooth loudspeaker / headphones (BR/EDR): A2DP sink (AVDTP 1.3
+    acceptor with one SBC sink endpoint), AVRCP 1.6 target for absolute
+    volume (category 2) and controller for its buttons (category 1).
+    NoInputNoOutput, so Secure Simple Pairing is Just Works.
+
+    It records every media packet with the host time it arrived (the gap
+    measurement of the 30-minute test) and keeps the SBC frames of each
+    stream (START..SUSPEND) for the bit-exact check. Per packet it checks
+    only what is cheap (RTP header, sequence numbers, timestamps, the SBC
+    header of every frame and the frame lengths); the CRC and the decoding
+    are done afterwards by the test (tools/sbc_ref.py), so the simulator's
+    thread never falls behind the stream."""
+
+    SBC_CAPS = bytes([0x30 | 0x0F, 0xF0 | 0x0C | 0x03, 2, 53])   # 44.1/48 kHz, all modes/blocks/subbands/allocs, 2..53
+
+    def __init__(self, ctl, name, addr, log=None, absvol=True, media_mtu=895, keep_frames=True):
+        super().__init__(ctl, name, addr, log=log)
+        self.cod = bytes([0x14, 0x04, 0x24])     # audio/video: loudspeaker; services: rendering, audio
+        self.io_cap = 3                          # NoInputNoOutput
+        self.psms = (SDP_PSM, AVDTP_PSM, AVCTP_PSM)
+        self.absvol = absvol
+        self.media_mtu = media_mtu
+        self.keep_frames = keep_frames
+        self.volume = 64                         # 0..127
+        self.reg_label = None
+        self.host_volume_sets = []               # SetAbsoluteVolume values the host sent
+        self.key_responses = []
+        self.label = 0
+        self.violations = []
+        self.reset_stream()
+        self.sessions = []                       # finished streams: dict(start, end, packets, frames)
+        self.session = None
+        self.packets_total = 0
+        self.avdtp_log = []                      # (signal id, message type) the host sent
+        self.connects = 0
+
+    def reset_stream(self):
+        self.sig_cid = self.media_cid = self.avctp_cid = None
+        self.state = "idle"
+        self.config = None
+        self.int_seid = None
+
+    def violate(self, what):
+        self.violations.append(what)
+        self.log(f"{self.name}: VIOLATION: {what}")
+
+    def sdp_record(self):
+        a2dp = de_seq(
+            de_uint(0x0000, 2), de_uint(0x00010001, 4),
+            de_uint(0x0001, 2), de_seq(de_uuid16(0x110B)),
+            de_uint(0x0004, 2), de_seq(de_seq(de_uuid16(0x0100), de_uint(AVDTP_PSM, 2)),
+                                       de_seq(de_uuid16(0x0019), de_uint(0x0103, 2))),
+            de_uint(0x0009, 2), de_seq(de_seq(de_uuid16(0x110D), de_uint(0x0103, 2))),
+            de_uint(0x0100, 2), de_text(b"Audio Sink"),
+            de_uint(0x0311, 2), de_uint(0x0002, 2))                         # speaker
+        tg = de_seq(
+            de_uint(0x0000, 2), de_uint(0x00010002, 4),
+            de_uint(0x0001, 2), de_seq(de_uuid16(0x110C)),
+            de_uint(0x0004, 2), de_seq(de_seq(de_uuid16(0x0100), de_uint(AVCTP_PSM, 2)),
+                                       de_seq(de_uuid16(0x0017), de_uint(0x0104, 2))),
+            de_uint(0x0009, 2), de_seq(de_seq(de_uuid16(0x110E), de_uint(0x0106, 2))),
+            de_uint(0x0311, 2), de_uint(0x0002, 2))                         # category 2: absolute volume
+        ct = de_seq(
+            de_uint(0x0000, 2), de_uint(0x00010003, 4),
+            de_uint(0x0001, 2), de_seq(de_uuid16(0x110E), de_uuid16(0x110F)),
+            de_uint(0x0004, 2), de_seq(de_seq(de_uuid16(0x0100), de_uint(AVCTP_PSM, 2)),
+                                       de_seq(de_uuid16(0x0017), de_uint(0x0104, 2))),
+            de_uint(0x0009, 2), de_seq(de_seq(de_uuid16(0x110E), de_uint(0x0106, 2))),
+            de_uint(0x0311, 2), de_uint(0x0001, 2))                         # category 1: its buttons
+        return [a2dp, tg, ct]
+
+    def sdp_full(self, pattern):
+        if b"\x19\x01\x00" in pattern:
+            return de_seq(*self.record)
+        out = [r for r in self.record if any(u in r for u in (pattern[i:i + 3] for i in range(2, len(pattern), 3)))]
+        return de_seq(*out)
+
+    # -- connection life cycle -------------------------------------------------------------
+    def on_connect(self, link, incoming=False):
+        self.link = link
+        self.chans = {}
+        self.reset_stream()
+        self.connects += 1
+        self.log(f"{self.name}: connected (handle {link.handle:#x}{', it paged the host' if incoming else ''})")
+
+    def on_disconnect(self, link, reason):
+        if self.link is link:
+            self.end_session("disconnected")
+            self.link = None
+            self.chans = {}
+            self.reset_stream()
+            self.log(f"{self.name}: disconnected (reason {reason:#x})")
+
+    def on_encrypted(self, link):
+        self.log(f"{self.name}: link encrypted")
+        if self.host_sdp is None:    # like real sinks: look at the source's AVRCP record once
+            self.host_sdp = b""
+            self.open_chan(SDP_PSM)
+
+    def on_authenticated(self, link):
+        link.encrypted = True
+        self.ctl.event(0x08, b"\x00" + p16(link.handle) + b"\x02")
+
+    host_sdp = None   # the host's ServiceSearchAttribute response for AVRCP (bytes), once asked
+
+    def sdp_client_open(self, cid, c):
+        # ServiceSearchAttribute: pattern {0x110E}, max 0x0040 bytes, all attributes
+        req = b"\x35\x03\x19\x11\x0e" + b"\x00\x40" + b"\x35\x05\x0a\x00\x00\xff\xff"
+        self.sdp_cont = b"\x00"
+        self.sdp_cid = cid
+        self.send(c["peer"], b"\x06\x00\x01" + struct.pack(">H", len(req) + 1) + req + b"\x00")
+        self.sdp_req = req
+
+    def sdp_client_data(self, cid, c, d):
+        if len(d) < 7 or d[0] != 0x07:
+            self.violate(f"host SDP server answered {d[:8].hex()}")
+            return
+        cnt = int.from_bytes(d[5:7], "big")
+        self.host_sdp += d[7:7 + cnt]
+        cont = d[7 + cnt:]
+        if cont[:1] == b"\x02":
+            self.send(c["peer"], b"\x06\x00\x02" + struct.pack(">H", len(self.sdp_req) + len(cont)) + self.sdp_req +
+                      cont)
+            return
+        found = b"\x19\x11\x0e" in self.host_sdp
+        self.log(f"{self.name}: host SDP: {len(self.host_sdp)} bytes for AVRCP "
+                 f"({'controller found' if found else 'NO controller record'})")
+        self.sig(0x06, 0x30, p16(c["peer"]) + p16(cid))   # close the SDP channel
+        self.chans.pop(cid, None)
+
+    def out_of_range(self):
+        """The link drops (supervision timeout) and pages go unanswered."""
+        with self.ctl.lock:
+            self.connectable = False
+            if self.link:
+                link, self.link = self.link, None
+                self.end_session("link lost")
+                self.chans = {}
+                self.reset_stream()
+                self.ctl.peer_disconnect(link, 0x08)
+
+    def back_in_range(self):
+        with self.ctl.lock:
+            self.connectable = True
+
+    def sleep(self):
+        self.out_of_range()
+
+    def wake(self):
+        self.back_in_range()
+
+    # -- L2CAP channels ----------------------------------------------------------------------
+    def on_chan_open(self, cid, c):
+        if c["psm"] == AVDTP_PSM:
+            if self.sig_cid is None:
+                self.sig_cid = cid
+            elif self.media_cid is None:
+                if self.state != "opening":
+                    self.violate(f"media channel opened in state {self.state}")
+                self.media_cid = cid
+                self.state = "open"
+                self.log(f"{self.name}: AVDTP media channel open (MTU {self.media_mtu})")
+            else:
+                self.violate("a third AVDTP channel")
+        elif c["psm"] == AVCTP_PSM:
+            self.avctp_cid = cid
+        elif c["psm"] == SDP_PSM and c.get("mine"):
+            self.sdp_client_open(cid, c)
+
+    def on_chan_closed(self, cid, c):
+        if cid == self.media_cid:
+            self.end_session("media channel closed")
+            self.media_cid = None
+            self.state = "idle"
+        elif cid == self.sig_cid:
+            self.sig_cid = None
+        elif cid == self.avctp_cid:
+            self.avctp_cid = None
+
+    def bsig(self, code, ident, b):
+        # our MTU for incoming channels: the media channel advertises media_mtu
+        if code == 0x02 and u16(b) == AVDTP_PSM and self.sig_cid is not None:
+            psm, scid = u16(b), u16(b, 2)
+            dcid = self.next_cid
+            self.next_cid += 1
+            self.chans[dcid] = {"psm": psm, "peer": scid, "cfg_in": False, "cfg_out": False, "mine": False}
+            self.sig(0x03, ident, p16(dcid) + p16(scid) + p16(0) + p16(0))
+            self.ident = (self.ident + 1) & 0xFF or 1
+            self.sig(0x04, self.ident, p16(scid) + p16(0) + b"\x01\x02" + p16(self.media_mtu))
+            return
+        super().bsig(code, ident, b)
+
+    def on_chan_data(self, cid, c, data):
+        if c["psm"] == SDP_PSM and c.get("mine"):
+            self.sdp_client_data(cid, c, data)
+        elif cid == self.sig_cid:
+            self.avdtp(data)
+        elif cid == self.media_cid:
+            self.media(data)
+        elif cid == self.avctp_cid:
+            self.avctp(data)
+
+    # -- AVDTP acceptor ----------------------------------------------------------------------
+    def avdtp_send(self, label, msg, sig, payload=b""):
+        cid = self.sig_cid
+        if cid is None or cid not in self.chans:
+            return
+        self.send(self.chans[cid]["peer"], bytes([(label << 4) | msg, sig]) + payload)
+
+    def avdtp(self, d):
+        if len(d) < 2:
+            self.violate("short AVDTP packet")
+            return
+        label, ptype, msg, sig = d[0] >> 4, (d[0] >> 2) & 3, d[0] & 3, d[1] & 0x3F
+        p = d[2:]
+        if ptype != 0:
+            self.violate("fragmented AVDTP packet from the host")
+            return
+        if msg != 0:
+            return   # we send no commands
+        self.avdtp_log.append(sig)
+        acc = lambda payload=b"": self.avdtp_send(label, 2, sig, payload)   # noqa: E731
+        rej = lambda err, cat=None: self.avdtp_send(label, 3, sig, (bytes([cat]) if cat is not None else b"") + bytes([err]))  # noqa: E731,E501
+        if sig == 0x01:                                   # DISCOVER
+            acc(bytes([(1 << 2) | (2 if self.state not in ("idle",) else 0), (0 << 4) | (1 << 3)]))
+        elif sig in (0x02, 0x0C):                         # GET_(ALL_)CAPABILITIES
+            if not p or p[0] >> 2 != 1:
+                rej(0x12)
+                return
+            acc(b"\x01\x00" + b"\x07\x06\x00\x00" + self.SBC_CAPS)
+        elif sig == 0x03:                                 # SET_CONFIGURATION
+            if len(p) < 2 or p[0] >> 2 != 1:
+                rej(0x12, 0)
+                return
+            if self.state != "idle":
+                rej(0x13, 0)
+                return
+            caps, i, codec, transport = p[2:], 0, None, False
+            while i + 2 <= len(caps):
+                cat, ln = caps[i], caps[i + 1]
+                v = caps[i + 2:i + 2 + ln]
+                if cat == 0x01:
+                    transport = True
+                elif cat == 0x07:
+                    codec = v
+                i += 2 + ln
+            if not transport or not codec or len(codec) != 6 or codec[1] != 0:
+                self.violate(f"SET_CONFIGURATION without media transport or SBC: {p.hex()}")
+                rej(0x29, 0x07)
+                return
+            ie = codec[2:]
+            one = lambda v: v and not (v & (v - 1))    # noqa: E731
+            if not (one(ie[0] >> 4) and one(ie[0] & 0x0F) and one(ie[1] >> 4) and one((ie[1] >> 2) & 3) and
+                    one(ie[1] & 3)) or ie[2] > ie[3] or ie[3] > self.SBC_CAPS[3] or ie[2] < self.SBC_CAPS[2] or \
+                    (ie[0] & ~self.SBC_CAPS[0]) or (ie[1] & ~self.SBC_CAPS[1]):
+                self.violate(f"SET_CONFIGURATION with an invalid SBC configuration {ie.hex()}")
+                rej(0x29, 0x07)
+                return
+            self.config = bytes(ie)
+            self.int_seid = p[1] >> 2
+            self.state = "configured"
+            acc()
+            self.log(f"{self.name}: AVDTP configured: SBC {ie.hex()}")
+        elif sig == 0x06:                                 # OPEN
+            if self.state != "configured":
+                self.violate(f"OPEN in state {self.state}")
+                rej(0x31)
+                return
+            self.state = "opening"
+            acc()
+        elif sig == 0x07:                                 # START
+            if self.state != "open":
+                self.violate(f"START in state {self.state}")
+                rej(0x31, 1 << 2)
+                return
+            self.state = "streaming"
+            self.session = {"start": time.time(), "packets": [], "frames": [], "bytes": 0}
+            acc()
+            self.log(f"{self.name}: streaming")
+        elif sig == 0x09:                                 # SUSPEND
+            if self.state != "streaming":
+                self.violate(f"SUSPEND in state {self.state}")
+                rej(0x31, 1 << 2)
+                return
+            self.state = "open"
+            self.end_session("suspended")
+            acc()
+        elif sig in (0x08, 0x0A):                         # CLOSE, ABORT
+            self.end_session("closed")
+            self.state = "idle"
+            acc()
+        else:
+            self.avdtp_send(label, 1, sig)                # general reject
+
+    def end_session(self, why):
+        s = self.session
+        if s is None:
+            return
+        s["end"] = time.time()
+        s["why"] = why
+        self.sessions.append(s)
+        self.session = None
+        self.log(f"{self.name}: stream ended ({why}): {len(s['packets'])} packets, {len(s['frames'])} frames")
+
+    def media(self, d):
+        now = time.time()
+        if self.state != "streaming" or self.session is None:
+            self.violate(f"media packet in state {self.state}")
+            return
+        if len(d) < 13 or d[0] != 0x80 or (d[1] & 0x7F) != 96:
+            self.violate(f"bad RTP header {d[:13].hex()}")
+            return
+        if len(d) > self.media_mtu:
+            self.violate(f"media packet of {len(d)} bytes > MTU {self.media_mtu}")
+        seq, ts = struct.unpack_from(">HI", d, 2)
+        n = d[12] & 0x0F
+        frames = d[13:]
+        s = self.session
+        pk = s["packets"]
+        if pk:
+            pseq, pts, pn, _ = pk[-1][1], pk[-1][2], pk[-1][3], pk[-1][0]
+            if seq != (pseq + 1) & 0xFFFF:
+                self.violate(f"RTP sequence {pseq} -> {seq}")
+            if ts != (pts + pn * self.frame_samples) & 0xFFFFFFFF:
+                self.violate(f"RTP timestamp {pts} + {pn} frames -> {ts}")
+        if not n or d[12] & 0xF0:
+            self.violate(f"SBC payload header {d[12]:#x}")
+            return
+        if frames[:1] != b"\x9c":
+            self.violate("no SBC syncword at the start of the payload")
+            return
+        flen = len(frames) // n
+        if flen * n != len(frames):
+            self.violate(f"{len(frames)} bytes are not {n} whole frames")
+            return
+        for k in range(n):
+            if frames[k * flen] != 0x9C or frames[k * flen + 1:k * flen + 3] != frames[1:3]:
+                self.violate(f"frame {k} of a packet has another header")
+                return
+        pk.append((now, seq, ts, n))
+        s["bytes"] += len(frames)
+        if self.keep_frames:
+            s["frames"].append(bytes(frames))
+        self.packets_total += 1
+
+    @property
+    def frame_samples(self):
+        if not self.config:
+            return 128
+        blk = {0x8: 4, 0x4: 8, 0x2: 12, 0x1: 16}[self.config[1] >> 4]
+        return blk * (8 if (self.config[1] >> 2) & 3 == 1 else 4)
+
+    # -- AVRCP -----------------------------------------------------------------------------
+    def avctp_send(self, label, response, av):
+        cid = self.avctp_cid
+        if cid is None or cid not in self.chans:
+            return False
+        self.send(self.chans[cid]["peer"], bytes([(label << 4) | (2 if response else 0)]) + b"\x11\x0e" + av)
+        return True
+
+    def avctp(self, d):
+        if len(d) < 6:
+            self.violate("short AVCTP packet")
+            return
+        label, cr = d[0] >> 4, (d[0] >> 1) & 1
+        if d[1:3] != b"\x11\x0e":
+            self.violate(f"AVCTP PID {d[1:3].hex()}")
+            return
+        av = d[3:]
+        ctype, opcode = av[0] & 0x0F, av[2]
+        if cr:   # a response to our PASS THROUGH
+            self.key_responses.append((opcode, ctype, av[3] if len(av) > 3 else None))
+            return
+        if opcode != 0x00 or len(av) < 10 or av[3:6] != b"\x00\x19\x58":
+            self.avctp_send(label, True, bytes([0x08]) + av[1:])            # NOT IMPLEMENTED
+            return
+        pdu, plen = av[6], u16(av[8:10][::-1])
+        par = av[10:10 + plen]
+        hdr = lambda ct, pr: bytes([ct, 0x48, 0x00, 0x00, 0x19, 0x58, pdu, 0]) + struct.pack(">H", len(pr)) + pr  # noqa: E731,E501
+        if pdu == 0x31 and par[:1] == b"\x0d":                              # RegisterNotification(VOLUME_CHANGED)
+            if not self.absvol:
+                self.avctp_send(label, True, hdr(0x0A, b"\x00"))
+                return
+            self.reg_label = label
+            self.avctp_send(label, True, hdr(0x0F, bytes([0x0D, self.volume])))   # INTERIM
+        elif pdu == 0x50 and plen >= 1:                                     # SetAbsoluteVolume
+            if not self.absvol:
+                self.avctp_send(label, True, hdr(0x08, b""))
+                return
+            self.volume = par[0] & 0x7F
+            self.host_volume_sets.append(self.volume)
+            self.log(f"{self.name}: host set the volume to {self.volume}/127")
+            self.avctp_send(label, True, hdr(0x09, bytes([self.volume])))   # ACCEPTED
+        elif pdu == 0x10:                                                   # GetCapabilities
+            self.avctp_send(label, True, hdr(0x0C, b"\x03\x01\x0d"))
+        else:
+            self.avctp_send(label, True, hdr(0x0A, b"\x00"))                # REJECTED
+
+    def set_volume(self, v):
+        """The user turns the device's volume knob: CHANGED to the host."""
+        with self.ctl.lock:
+            self.volume = max(0, min(127, v))
+            if self.reg_label is None:
+                return False
+            label, self.reg_label = self.reg_label, None
+            av = bytes([0x0D, 0x48, 0x00, 0x00, 0x19, 0x58, 0x31, 0, 0, 2, 0x0D, self.volume])
+            return self.avctp_send(label, True, av)
+
+    def press(self, op):
+        """A button: PASS THROUGH pressed, then released (we are the controller)."""
+        with self.ctl.lock:
+            for released in (0, 0x80):
+                self.label = (self.label + 1) & 0x0F
+                if not self.avctp_send(self.label, False, bytes([0x00, 0x48, 0x7C, op | released, 0])):
+                    return False
+            return True
+
+    def streaming(self):
+        with self.ctl.lock:
+            return self.state == "streaming"
 
 
 # ---- usbredir --------------------------------------------------------------------------
@@ -1743,8 +2193,10 @@ class UsbRedirDevice:
             if ep & 0x80:
                 self.bulk_wait.append((pid, length))
             else:
-                self.ctl.acl_out(b[10:])
+                # answer first, then process: QEMU (and the guest, which waits for
+                # the transfer) need not wait for the simulator's L2CAP work
                 self.send(self.BULK, pid, self.bulk_hdr(ep, 0, length))
+                self.ctl.acl_out(b[10:])
         elif typ == self.INTERRUPT:
             ep, _st, length = struct.unpack("<BBH", b[:4])
             self.send(self.INTERRUPT, pid, struct.pack("<BBH", ep, 0, length))
@@ -1823,7 +2275,8 @@ class World:
         self.mouse = LeHidDevice(self.ctl, "mouse", "Aurora Sim Mouse", "C4:11:22:33:44:02", addr_type=1, sc=False,
                                  log=self.log)
         self.ckbd = ClassicHidDevice(self.ctl, "Aurora Sim Classic Keyboard", "00:1F:20:11:22:33", log=self.log)
-        self.ctl.peers = [self.kbd, self.mouse, self.ckbd]
+        self.spk = ClassicAudioSink(self.ctl, "Aurora Sim Speaker", "00:1F:20:AA:BB:01", log=self.log)   # 2.2
+        self.ctl.peers = [self.kbd, self.mouse, self.ckbd, self.spk]
         self.usb = UsbRedirDevice(self.ctl, vid, pid, log=self.log)
 
     def log(self, msg):

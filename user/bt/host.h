@@ -16,6 +16,7 @@
 #define AURORA_BT_HOST_H
 #include "bt.h"
 #include "drivers/hid.h"
+#include "sbc.h"
 #if defined(_WIN32) && defined(SYS_OPEN)
 #undef SYS_OPEN /* mingw's <stdio.h> has one; the host tests include both */
 #endif
@@ -28,8 +29,9 @@
 #define BT_MAX_REPORTS 8
 #define BT_RMAP_MAX 512
 #define BT_NAME_MAX 40
+#define BT_MAX_CHAN 6        /* per link: SDP client + server, AVDTP signalling + media, AVCTP (2.2) */
 
-enum bt_kind { BT_KIND_UNKNOWN = 0, BT_KIND_KEYBOARD, BT_KIND_MOUSE, BT_KIND_OTHER };
+enum bt_kind { BT_KIND_UNKNOWN = 0, BT_KIND_KEYBOARD, BT_KIND_MOUSE, BT_KIND_OTHER, BT_KIND_AUDIO /* 2.2 */ };
 enum bt_log { BT_LOG_DEBUG = 0, BT_LOG_INFO, BT_LOG_WARN, BT_LOG_ERROR };
 enum bt_rec { BT_REC_EVENT = 1, BT_REC_ACL = 2 };
 
@@ -82,6 +84,7 @@ struct bt_chan {
     uint8_t sdu[1024];       /* LE CoC: SDU being received */
     uint16_t sdu_len, sdu_need;
     uint8_t tx[1026];        /* LE CoC: SDU being sent (length prefix + data) */
+    bool incoming;           /* the peer opened it (2.2: SDP server vs client) */
     uint16_t tx_len, tx_off;
     uint32_t sent_sdus, recv_sdus;
 };
@@ -104,6 +107,48 @@ struct bt_hid {              /* the input side of a HID device (LE or classic) *
 };
 
 struct bt_smp;               /* smp.c */
+
+/* 2.2: A2DP source stream state (a2dp.c, AVDTP 1.3) on a classic link. */
+struct bt_a2dp {
+    uint8_t state;           /* enum in a2dp.c */
+    bool initiator;          /* we opened the signalling channel */
+    uint16_t sig_lcid, media_lcid;
+    uint8_t label;           /* next transaction label for our commands */
+    uint8_t wait_sig, wait_label; /* our outstanding command (0 = none) */
+    uint64_t wait_ms, since_ms;
+    uint8_t seps[8], nseps, sep_cur; /* the sink's candidate endpoints (SEIDs) */
+    uint8_t rseid;           /* remote SEID of the stream */
+    uint8_t caps[4];         /* its SBC capabilities (codec information elements) */
+    struct sbc_cfg cfg;      /* the configuration in use */
+    uint8_t cfg_ie[4];
+    uint16_t media_mtu;      /* the sink's MTU on the media channel */
+    uint16_t seq;            /* RTP sequence number */
+    uint32_t ts;             /* RTP timestamp (samples) */
+    uint16_t delay_tenths_ms; /* the sink's delay report (AVDTP 1.3), 0 = none */
+    uint32_t packets, dropped, starts, suspends;
+    uint64_t bytes;
+    char error[48];
+};
+
+/* 2.2: AVRCP over AVCTP (avrcp.c): we are the controller for absolute
+ * volume (category 2) and the target for the device's buttons (category 1). */
+struct bt_avrcp {
+    uint16_t lcid;
+    uint8_t label;
+    bool abs_vol;            /* the sink accepted RegisterNotification(VOLUME_CHANGED) */
+    bool answered;           /* the sink answered the registration (either way) */
+    uint8_t reg_label, set_label; /* labels of the outstanding registration / SetAbsoluteVolume */
+    bool set_pending;
+    int16_t dev_vol;         /* the device's volume, 0..127, -1 unknown */
+    int16_t want_vol;        /* volume to send once the current SetAbsoluteVolume is answered, -1 none */
+    uint32_t keys, volume_changes;
+};
+
+/* What SDP found on an audio device (sdp_audio_info). */
+struct bt_sdp_audio {
+    bool a2dp_sink, avrcp_tg, avrcp_ct;
+    uint16_t avdtp_psm, avdtp_ver, a2dp_ver, avrcp_ver, tg_features;
+};
 
 #define BT_SMP_STATE_SIZE 640
 struct bt_conn {
@@ -138,7 +183,7 @@ struct bt_conn {
     _Alignas(8) uint8_t smp[BT_SMP_STATE_SIZE];
     bool pairing;
     /* classic */
-    struct bt_chan chans[4];
+    struct bt_chan chans[BT_MAX_CHAN];
     uint16_t next_cid;
     uint8_t sdp_buf[1024];
     uint16_t sdp_len;
@@ -148,6 +193,13 @@ struct bt_conn {
     /* HID */
     struct bt_hid hid;
     uint8_t leds;
+    /* 2.2 audio */
+    bool audio;              /* the device is an audio sink */
+    uint8_t sdp_what;        /* what our SDP client is looking for (SDP_WANT_*) */
+    struct bt_sdp_audio sdpa;
+    struct bt_a2dp a2dp;
+    struct bt_avrcp avrcp;
+    uint64_t audio_wait_ms;  /* incoming link: when to open AVDTP ourselves if the device does not */
 };
 
 struct bt_platform {
@@ -171,6 +223,20 @@ struct bt_platform {
     bool (*firmware)(void *ctx, const char *name, const uint8_t **data, size_t *len);
     /* Resets the adapter's USB port (hung adapter). */
     int (*reset_port)(void *ctx);
+    /* 2.2: audio stream events (enum bt_audio_ev; arg depends on the event).
+     * May be NULL (no audio service). */
+    void (*audio)(void *ctx, int ev, int arg, const char *addr, const char *name);
+};
+
+/* 2.2 audio events for bt_platform.audio */
+enum bt_audio_ev {
+    BT_AUDIO_READY = 1,   /* a sink's stream is configured and open (arg: absolute volume supported) */
+    BT_AUDIO_STARTED,     /* the stream started (after bt_host_audio_start or the sink's START) */
+    BT_AUDIO_SUSPENDED,   /* suspended (by us or the sink) */
+    BT_AUDIO_GONE,        /* the stream or the link went away */
+    BT_AUDIO_VOLUME,      /* the device changed its volume: arg = 0..100 */
+    BT_AUDIO_KEY,         /* a button on the device: arg = AVRCP operation id (0x44 play ...) */
+    BT_AUDIO_ABSVOL,      /* absolute volume support became known: arg = 0/1 */
 };
 
 enum bt_adapter_state { BT_OFF = 0, BT_INIT, BT_ON, BT_FAILED };
@@ -231,6 +297,16 @@ struct bt_host {
     /* counters */
     uint64_t events, acl_in, acl_out, bad_packets;
     uint32_t pairings_ok, pairings_failed, reconnects;
+    /* 2.2: paging bonded audio devices (automatic reconnection) */
+    bool paging;
+    bt_addr_t page_addr;
+    uint64_t page_ms;
+    struct {
+        bool want;           /* reconnect this bond when it is away */
+        uint64_t next_ms, lost_ms;
+        uint32_t attempts;
+    } autoc[BT_MAX_BONDS];
+    uint32_t audio_reconnects;
 };
 
 /* ---- the service's entry points ------------------------------------------------ */
@@ -253,6 +329,28 @@ int bt_host_l2test(struct bt_host *h, const bt_addr_t *a, uint16_t psm, uint16_t
 size_t bt_host_status(struct bt_host *h, char *out, size_t cap);
 /* LED bits from the display server (1 scroll, 2 num, 4 caps). */
 void bt_host_set_leds(struct bt_host *h, uint8_t bits);
+/* 2.2: connect (page) a bonded classic audio device now. */
+int bt_host_connect(struct bt_host *h, const bt_addr_t *a);
+
+/* ---- 2.2 audio (A2DP source, AVRCP) ------------------------------------------------ */
+/* The link whose A2DP stream is open (one at a time), or NULL. */
+struct bt_conn *bt_host_audio_conn(struct bt_host *h);
+/* Starts / suspends the stream (AVDTP START / SUSPEND). 0 = sent or already
+ * in that state, -1 = no open stream. */
+int bt_host_audio_start(struct bt_host *h);
+int bt_host_audio_suspend(struct bt_host *h);
+bool bt_host_audio_streaming(struct bt_host *h);
+/* Media packets the transport can take now (ACL queue room). */
+int bt_host_audio_room(struct bt_host *h);
+/* One media packet: n SBC frames of frame_len bytes each (RTP header and
+ * SBC payload header added here); samples = PCM frames per SBC frame.
+ * Returns 0, -1 (no stream) or -2 (no room: dropped and counted). */
+int bt_host_audio_send(struct bt_host *h, const uint8_t *frames, int n, int frame_len, int samples);
+/* SBC frames that fit one media packet with the sink's MTU. */
+int bt_host_audio_frames_per_packet(struct bt_host *h);
+/* System volume 0..100 to the device (AVRCP SetAbsoluteVolume when supported). */
+int bt_host_audio_volume(struct bt_host *h, int vol);
+size_t bt_host_audio_status(struct bt_host *h, char *out, size_t cap);
 
 /* ---- internal, shared between the files ---------------------------------------- */
 void bt_log(struct bt_host *h, int level, const char *fmt, ...) __attribute__((format(printf, 3, 4)));
@@ -317,11 +415,55 @@ int smp_confirm_reply(struct bt_host *h, struct bt_conn *c, bool yes);
 size_t smp_state_size(void);
 
 /* sdp.c */
+enum { SDP_WANT_HID = 0, SDP_WANT_AUDIO = 1 };
 void sdp_start(struct bt_host *h, struct bt_conn *c, struct bt_chan *ch);
+/* 2.2: our SDP server (A2DP source, AVRCP controller and target records). */
+void sdp_server(struct bt_host *h, struct bt_conn *c, struct bt_chan *ch, const uint8_t *d, size_t n);
+/* The response to one request PDU, at most `max` bytes of attribute data
+ * per PDU; returns its length (0 = nothing to send). */
+size_t sdp_server_respond(const uint8_t *req, size_t n, uint16_t max, uint8_t *out, size_t cap);
+/* Walks a ServiceSearchAttribute response for the A2DP sink and AVRCP records. */
+int sdp_audio_info(const uint8_t *d, size_t n, struct bt_sdp_audio *out);
 void sdp_data(struct bt_host *h, struct bt_conn *c, struct bt_chan *ch, const uint8_t *d, size_t n);
 /* Data-element walk: finds the HID descriptor (0x22) in an attribute list
  * (a ServiceSearchAttribute response, all records). */
 int sdp_find_hid_descriptor(const uint8_t *d, size_t n, uint8_t *out, size_t cap, uint16_t *psm_ctrl, uint16_t *psm_intr);
+
+/* a2dp.c (2.2, AVDTP 1.3 as the source) */
+#define PSM_AVDTP 0x0019
+#define PSM_AVCTP 0x0017
+void a2dp_connect(struct bt_host *h, struct bt_conn *c);
+void a2dp_chan_open(struct bt_host *h, struct bt_conn *c, struct bt_chan *ch);
+void a2dp_chan_closed(struct bt_host *h, struct bt_conn *c, struct bt_chan *ch);
+void a2dp_sig(struct bt_host *h, struct bt_conn *c, const uint8_t *d, size_t n);
+void a2dp_tick(struct bt_host *h, struct bt_conn *c);
+bool a2dp_is_open(const struct bt_conn *c);
+bool a2dp_is_streaming(const struct bt_conn *c);
+int a2dp_start(struct bt_host *h, struct bt_conn *c);
+int a2dp_suspend(struct bt_host *h, struct bt_conn *c);
+const char *a2dp_state_name(const struct bt_conn *c);
+/* Finds the SBC codec information elements in a service capability list
+ * (0 found, -1 not SBC / malformed). */
+int a2dp_find_sbc(const uint8_t *caps, size_t n, uint8_t ie[4]);
+/* Picks our configuration from a sink's SBC capabilities (48 kHz, 8
+ * subbands, joint stereo preferred, 16 blocks, loudness, bitpool <= 53). */
+int a2dp_choose(const uint8_t caps[4], struct sbc_cfg *cfg, uint8_t ie[4]);
+
+/* avrcp.c (2.2, AVCTP 1.4 + an AVRCP 1.6 subset) */
+void avrcp_connect(struct bt_host *h, struct bt_conn *c);
+void avrcp_chan_open(struct bt_host *h, struct bt_conn *c, struct bt_chan *ch);
+void avrcp_chan_closed(struct bt_host *h, struct bt_conn *c, struct bt_chan *ch);
+void avrcp_data(struct bt_host *h, struct bt_conn *c, struct bt_chan *ch, const uint8_t *d, size_t n);
+int avrcp_set_volume(struct bt_host *h, struct bt_conn *c, int vol100);
+/* AVRCP's 0..127 volume <-> the system's 0..100 (a round trip from 0..100 is exact). */
+static inline int avrcp_to_vol(int v127) { return (v127 * 100 + 63) / 127; }
+static inline int vol_to_avrcp(int v100) { return (v100 * 127 + 50) / 100; }
+
+/* host.c, called by a2dp.c / avrcp.c */
+void host_audio_ready(struct bt_host *h, struct bt_conn *c);
+void host_audio_event(struct bt_host *h, struct bt_conn *c, int ev, int arg);
+void host_audio_failed(struct bt_host *h, struct bt_conn *c, const char *why);
+struct bt_chan *l2cap_chan_lcid(struct bt_conn *c, uint16_t lcid);
 
 /* hidmap.c */
 int hidmap_init(struct bt_hid *hd, const uint8_t *rmap, size_t n);

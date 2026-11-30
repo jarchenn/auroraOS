@@ -30,6 +30,15 @@
 
 #define MAX_CLIENTS 8
 
+/* btaudio.c (2.2): the mixer's Bluetooth output */
+void btaudio_init(struct bt_host *h);
+void btaudio_event(void *ctx, int ev, int arg, const char *addr, const char *name);
+void btaudio_mixer_ready(void);
+void btaudio_tick(void);
+int btaudio_fd(void);
+int btaudio_timeout_ms(void);
+size_t btaudio_status(char *out, size_t cap);
+
 static struct bt_host H;
 static int raw_fd = -1, inj_fd = -1, listen_fd = -1;
 static struct aurora_usbraw_info info;
@@ -222,10 +231,11 @@ static bool open_adapter(void)
                info.cls, info.sub, info.proto);
         aurora_test_event("BT_ADAPTER vid=%04x pid=%04x node=%d", info.vendor, info.product, n);
         struct bt_platform pf = { NULL, pf_control, pf_bulk_out, pf_now, pf_sleep, pf_random, pf_input,
-                                  pf_log, pf_notify, pf_save, pf_firmware, pf_reset };
+                                  pf_log, pf_notify, pf_save, pf_firmware, pf_reset, btaudio_event };
         struct bt_bond bonds[BT_MAX_BONDS];
         int nb = bt_store_load(store_path, bonds, BT_MAX_BONDS);
         bt_host_init(&H, &pf, info.vendor, info.product);
+        btaudio_init(&H);
         if (nb > 0)
             bt_host_set_bonds(&H, bonds, nb);
         memset(bonds, 0, sizeof bonds);
@@ -240,6 +250,7 @@ static void lost_adapter(const char *why)
 {
     printf("btd: adapter gone (%s)\n", why);
     aurora_test_event("BT_ADAPTER_GONE");
+    btaudio_event(NULL, BT_AUDIO_GONE, 0, "", ""); /* 2.2: the mixer falls back to the speakers */
     /* Release whatever keys the devices were holding. */
     for (int i = 0; i < BT_MAX_CONN; i++)
         if (H.conns[i].used) {
@@ -308,7 +319,15 @@ static void command(int i, char *line)
             reply(i, "adapter state=absent\nend\n");
             return;
         }
-        bt_host_status(&H, s, sizeof s);
+        size_t k = bt_host_status(&H, s, sizeof s);
+        if (k < sizeof s)
+            bt_host_audio_status(&H, s + k, sizeof s - k); /* 2.2: one "audio ..." line */
+        client_send(i, s);
+        client_send(i, "end\n");
+    } else if (!strcmp(argv[0], "audio")) { /* 2.2: the stream and the output's statistics */
+        static char s[1024];
+        size_t k = raw_fd >= 0 ? bt_host_audio_status(&H, s, sizeof s) : 0;
+        btaudio_status(s + k, sizeof s - k);
         client_send(i, s);
         client_send(i, "end\n");
     } else if (!strcmp(argv[0], "subscribe") || !strcmp(argv[0], "agent")) {
@@ -329,6 +348,8 @@ static void command(int i, char *line)
             reply(i, "ok\n");
     } else if (!strcmp(argv[0], "forget") && have_addr) {
         reply(i, bt_host_forget(&H, &a) ? "error not paired\n" : "ok\n");
+    } else if (!strcmp(argv[0], "connect") && have_addr) { /* 2.2: page a bonded headset */
+        reply(i, bt_host_connect(&H, &a) ? "error not a paired audio device\n" : "ok\n");
     } else if (!strcmp(argv[0], "disconnect") && have_addr) {
         reply(i, bt_host_disconnect(&H, &a) ? "error not connected\n" : "ok\n");
     } else if (!strcmp(argv[0], "passkey") && have_addr && argc == 3) {
@@ -422,7 +443,11 @@ int main(void)
                 p[n] = (struct pollfd){ clients[i].fd, POLLIN, 0 };
                 who[n++] = i;
             }
-        poll(p, (nfds_t)n, 50);
+        if (btaudio_fd() >= 0) { /* 2.2: PCM from the mixer */
+            p[n] = (struct pollfd){ btaudio_fd(), POLLIN, 0 };
+            who[n++] = -4;
+        }
+        poll(p, (nfds_t)n, raw_fd >= 0 ? btaudio_timeout_ms() : 50);
         for (int k = 0; k < n; k++) {
             if (!p[k].revents)
                 continue;
@@ -435,6 +460,8 @@ int main(void)
                 uint8_t leds;
                 if (read(inj_fd, &leds, 1) == 1 && raw_fd >= 0)
                     bt_host_set_leds(&H, leds);
+            } else if (who[k] == -4) {
+                btaudio_mixer_ready();
             } else if (who[k] == -3) {
                 int fd = aurora_accept(listen_fd, O_CLOEXEC | O_NONBLOCK);
                 int slot = -1;
@@ -453,8 +480,10 @@ int main(void)
                 read_client(who[k]);
             }
         }
-        if (raw_fd >= 0)
+        if (raw_fd >= 0) {
             bt_host_tick(&H);
+            btaudio_tick();
+        }
     }
     /* SIGTERM: release held keys and say goodbye to the devices. */
     printf("btd: stopping\n");

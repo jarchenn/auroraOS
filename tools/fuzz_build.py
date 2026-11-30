@@ -67,9 +67,14 @@ TARGETS = {
     "btsmp": ("fuzz_bt.c", "BT", ["-DBT_TARGET=4"]),
     "btsdp": ("fuzz_bt.c", "BT", ["-DBT_TARGET=5"]),
     "bthid": ("fuzz_bt.c", "BT", ["-DBT_TARGET=6"]),
+    # 2.2: Bluetooth audio (AVDTP, AVRCP, the SDP server)
+    "btavdtp": ("fuzz_bt.c", "BT", ["-DBT_TARGET=7"]),
+    "btavrcp": ("fuzz_bt.c", "BT", ["-DBT_TARGET=8"]),
+    "btsdpsrv": ("fuzz_bt.c", "BT", ["-DBT_TARGET=9"]),
 }
 
 BT_SOURCES = ["user/bt/hci.c", "user/bt/l2cap.c", "user/bt/att.c", "user/bt/smp.c", "user/bt/sdp.c",
+              "user/bt/a2dp.c", "user/bt/avrcp.c", "user/bt/sbc.c",  # 2.2
               "user/bt/hidmap.c", "user/bt/host.c", "user/bt/bond.c", "user/bt/btcrypto.c",
               "kernel/drivers/hid_parse.c", "kernel/lib/string.c"]
 

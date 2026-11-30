@@ -372,9 +372,10 @@ USER_SHARED = {
 # 2.1: the portable Bluetooth library (also built for the host tests and
 # the fuzz targets) and the service around it.
 BT_LIB = ["user/bt/hci.c", "user/bt/l2cap.c", "user/bt/att.c", "user/bt/smp.c", "user/bt/sdp.c",
+          "user/bt/a2dp.c", "user/bt/avrcp.c", "user/bt/sbc.c",  # 2.2
           "user/bt/hidmap.c", "user/bt/host.c", "user/bt/bond.c", "user/bt/btcrypto.c",
           "kernel/drivers/hid_parse.c"]
-BT_PROGRAMS = {"btd": ["user/bt/btd.c", "user/bt/bondstore.c"] + BT_LIB}
+BT_PROGRAMS = {"btd": ["user/bt/btd.c", "user/bt/btaudio.c", "user/bt/bondstore.c"] + BT_LIB}
 
 
 # 0.7 desktop: the display server and the apps, all user processes. They
@@ -468,6 +469,8 @@ def build_initramfs(variant: str, programs: dict) -> Path:
     extra.update(userland.port_data(with_tests=(variant == "test")))
     extra["system/share/sounds/test.wav"] = sounds.test_wav()  # 0.8h
     extra.update(media16.initramfs_files(variant))  # 1.6: CJK font, licences, sample media
+    if variant == "test":  # 2.2: a 4-second sound for the Bluetooth audio suite (media keys, link drops)
+        extra["system/share/sounds/long.wav"] = sounds.wav_bytes(sounds.test_samples(4.0))
     # 2.1a: MediaTek MT7921 Bluetooth firmware from linux-firmware (pinned
     # and hash-checked by `make deps`; optional: without it the RZ608 path
     # reports "firmware missing" and the firmware-free adapters still work).

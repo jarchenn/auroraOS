@@ -58,15 +58,15 @@ static void reject(struct bt_host *h, struct bt_conn *c, uint8_t ident, uint16_t
 
 struct bt_chan *l2cap_chan_psm(struct bt_conn *c, uint16_t psm)
 {
-    for (int i = 0; i < 4; i++)
+    for (int i = 0; i < BT_MAX_CHAN; i++)
         if (c->chans[i].used && c->chans[i].psm == psm)
             return &c->chans[i];
     return NULL;
 }
 
-static struct bt_chan *chan_lcid(struct bt_conn *c, uint16_t lcid)
+struct bt_chan *l2cap_chan_lcid(struct bt_conn *c, uint16_t lcid)
 {
-    for (int i = 0; i < 4; i++)
+    for (int i = 0; i < BT_MAX_CHAN; i++)
         if (c->chans[i].used && c->chans[i].lcid == lcid)
             return &c->chans[i];
     return NULL;
@@ -74,7 +74,7 @@ static struct bt_chan *chan_lcid(struct bt_conn *c, uint16_t lcid)
 
 static struct bt_chan *chan_ident(struct bt_conn *c, uint8_t ident)
 {
-    for (int i = 0; i < 4; i++)
+    for (int i = 0; i < BT_MAX_CHAN; i++)
         if (c->chans[i].used && c->chans[i].ident == ident && c->chans[i].state == CH_WAIT_RSP)
             return &c->chans[i];
     return NULL;
@@ -82,7 +82,7 @@ static struct bt_chan *chan_ident(struct bt_conn *c, uint8_t ident)
 
 static struct bt_chan *chan_new(struct bt_conn *c, uint16_t psm)
 {
-    for (int i = 0; i < 4; i++)
+    for (int i = 0; i < BT_MAX_CHAN; i++)
         if (!c->chans[i].used) {
             struct bt_chan *ch = &c->chans[i];
             memset(ch, 0, sizeof *ch);
@@ -93,7 +93,7 @@ static struct bt_chan *chan_new(struct bt_conn *c, uint16_t psm)
                 if (c->next_cid < 0x0040 || c->next_cid > 0x007F)
                     c->next_cid = 0x0040;
                 uint16_t cand = c->next_cid++;
-                if (!chan_lcid(c, cand))
+                if (!l2cap_chan_lcid(c, cand))
                     ch->lcid = cand;
             }
             ch->lmtu = 672;
@@ -188,6 +188,7 @@ static void br_signal(struct bt_host *h, struct bt_conn *c, uint8_t code, uint8_
             return;
         }
         ch->rcid = scid;
+        ch->incoming = true;
         ch->state = CH_CONFIG;
         bt_put16(r, ch->lcid);
         bt_put16(r + 4, 0);
@@ -199,7 +200,7 @@ static void br_signal(struct bt_host *h, struct bt_conn *c, uint8_t code, uint8_
         if (n < 8)
             return;
         uint16_t dcid = bt_get16(d), scid = bt_get16(d + 2), res = bt_get16(d + 4);
-        ch = chan_lcid(c, scid);
+        ch = l2cap_chan_lcid(c, scid);
         if (!ch || ch->state != CH_WAIT_RSP || ch->ident != ident)
             return;
         if (res == 1) /* pending */
@@ -217,7 +218,7 @@ static void br_signal(struct bt_host *h, struct bt_conn *c, uint8_t code, uint8_
     case SIG_CONF_REQ: {
         if (n < 4)
             return reject(h, c, ident, 0);
-        ch = chan_lcid(c, bt_get16(d));
+        ch = l2cap_chan_lcid(c, bt_get16(d));
         if (!ch || (ch->state != CH_CONFIG && ch->state != CH_OPEN)) {
             uint8_t r[6];
             bt_put16(r, bt_get16(d));
@@ -255,7 +256,7 @@ static void br_signal(struct bt_host *h, struct bt_conn *c, uint8_t code, uint8_
     case SIG_CONF_RSP: {
         if (n < 6)
             return;
-        ch = chan_lcid(c, bt_get16(d));
+        ch = l2cap_chan_lcid(c, bt_get16(d));
         if (!ch || ch->state != CH_CONFIG)
             return;
         if (bt_get16(d + 4) != 0) {
@@ -271,7 +272,7 @@ static void br_signal(struct bt_host *h, struct bt_conn *c, uint8_t code, uint8_
         if (n < 4)
             return reject(h, c, ident, 0);
         uint16_t dcid = bt_get16(d), scid = bt_get16(d + 2);
-        ch = chan_lcid(c, dcid);
+        ch = l2cap_chan_lcid(c, dcid);
         if (!ch || ch->rcid != scid)
             return reject(h, c, ident, 2);
         uint8_t r[4];
@@ -284,7 +285,7 @@ static void br_signal(struct bt_host *h, struct bt_conn *c, uint8_t code, uint8_
     case SIG_DISC_RSP: {
         if (n < 4)
             return;
-        ch = chan_lcid(c, bt_get16(d + 2));
+        ch = l2cap_chan_lcid(c, bt_get16(d + 2));
         if (ch && ch->state == CH_WAIT_DISC)
             chan_free(h, c, ch, false);
         return;
@@ -494,7 +495,7 @@ static void le_signal(struct bt_host *h, struct bt_conn *c, uint8_t code, uint8_
         if (n < 4)
             return;
         ch = NULL;
-        for (int i = 0; i < 4; i++)
+        for (int i = 0; i < BT_MAX_CHAN; i++)
             if (c->chans[i].used && c->chans[i].le_coc && c->chans[i].rcid == bt_get16(d))
                 ch = &c->chans[i];
         if (!ch)
@@ -545,7 +546,7 @@ void l2cap_frame(struct bt_host *h, struct bt_conn *c, const uint8_t *d, size_t 
             if (len >= 4 && bt_get16(p + 2) + 4u <= len) /* one command per LE signalling frame */
                 le_signal(h, c, p[0], p[1], p + 4, bt_get16(p + 2));
         } else {
-            struct bt_chan *ch = chan_lcid(c, cid);
+            struct bt_chan *ch = l2cap_chan_lcid(c, cid);
             if (ch && ch->le_coc && ch->state == CH_OPEN)
                 coc_data(h, c, ch, p, len);
         }
@@ -566,7 +567,7 @@ void l2cap_frame(struct bt_host *h, struct bt_conn *c, const uint8_t *d, size_t 
         }
         return;
     }
-    struct bt_chan *ch = chan_lcid(c, cid);
+    struct bt_chan *ch = l2cap_chan_lcid(c, cid);
     if (ch && ch->state == CH_OPEN && !ch->le_coc)
         host_chan_data(h, c, ch, p, len > ch->lmtu ? ch->lmtu : len);
 }

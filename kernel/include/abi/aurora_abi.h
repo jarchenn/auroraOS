@@ -410,6 +410,11 @@ struct aurora_timespec {
 #define AURORA_CLOCK_MONOTONIC 4
 #define AURORA_CLOCK_PROCESS_CPUTIME 2
 #define AURORA_CLOCK_THREAD_CPUTIME 3
+/* 2.2 (D-2.2-11): the hardware counter (HPET, or the TSC when invariant),
+ * nanoseconds since boot. CLOCK_MONOTONIC counts timer interrupts and loses
+ * time when they are delivered late (QEMU TCG under load); this one does
+ * not. Falls back to CLOCK_MONOTONIC without an HPET. */
+#define AURORA_CLOCK_MONOTONIC_RAW 5
 
 /* Terminal ioctls and termios (Aurora layout; libc's <termios.h> uses it
  * directly). */

@@ -12,6 +12,9 @@
 #include <aurora.h>
 #include <stdio.h>
 #include <string.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <stdlib.h>
 #include <sys/utsname.h>
 #include <unistd.h>
 #include "btproto.h"
@@ -134,8 +137,8 @@ static void render_about(struct surface *s)
     draw_round_rect(s, rect_make(20, y - 4, s->w - 40, 60), 6, t->warning_bg, 255, 0xF);
     app_draw_wrapped(s, FONT_UI, 30, y + 2, s->w - 60, 17,
                      "Software rendering only. Text shaping covers the scripts of the shipped fonts "
-                     "(Latin, Greek, Cyrillic, Arabic, Hebrew, Japanese). Bluetooth: keyboards and mice only. "
-                     "Tested only in QEMU.",
+                     "(Latin, Greek, Cyrillic, Arabic, Hebrew, Japanese). Bluetooth: keyboards, mice and "
+                     "headphones (sound output only). Tested only in QEMU.",
                      t->warning_text);
 }
 
@@ -340,6 +343,8 @@ static void render(struct window *w, struct surface *s)
 static struct {
     struct tk_panel p;
     struct tk_widget *state, *power, *scan, *list, *pair, *forget, *note, *passkey;
+    struct tk_widget *audio, *quieter, *louder; /* 2.2: the sound output and the system volume */
+    int master;
     int fd;
     char buf[1024];
     size_t len;
@@ -360,10 +365,99 @@ static const char *bt_item(void *ctx, int i, int *icon)
     return B.rows[i];
 }
 
+/* 2.2: the mixer's output and the system volume ('Q' on "system.audio"). */
+static int mixer_query(char *out, size_t cap)
+{
+    int fd = aurora_local_connect("system.audio", O_CLOEXEC | O_NONBLOCK);
+    if (fd < 0)
+        return -1;
+    write(fd, "Q", 1);
+    struct pollfd p = { fd, POLLIN, 0 };
+    char buf[256];
+    ssize_t n = -1;
+    if (poll(&p, 1, 300) > 0)
+        n = read(fd, buf, sizeof buf - 1);
+    close(fd);
+    if (n < 1 || buf[0] != 'q')
+        return -1;
+    buf[n] = 0;
+    snprintf(out, cap, "%s", buf + 1);
+    return 0;
+}
+
+static void bt_audio_refresh(void)
+{
+    char q[256], name[48] = "-", out[16] = "none", line[160];
+    int master = -1, absvol = 0;
+    if (mixer_query(q, sizeof q) != 0) {
+        tk_set_text(B.audio, "Sound output: the audio service is not running.");
+        return;
+    }
+    char *o = strstr(q, "output="), *nm = strstr(q, "name="), *m = strstr(q, "master="), *a = strstr(q, "absvol=");
+    if (o)
+        sscanf(o, "output=%15s", out);
+    if (nm)
+        sscanf(nm, "name=%47[^=]", name);
+    char *cut = strstr(name, " master");
+    if (cut)
+        *cut = 0;
+    if (m)
+        master = atoi(m + 7);
+    if (a)
+        absvol = atoi(a + 7);
+    B.master = master;
+    if (!strcmp(out, "bluetooth"))
+        snprintf(line, sizeof line, "Sound output: %s (Bluetooth)  -  volume %d%%", name, master);
+    else
+        snprintf(line, sizeof line, "Sound output: %s  -  volume %d%%",
+                 !strcmp(out, "speakers") ? "Speakers" : "none (connect headphones)", master);
+    tk_set_text(B.audio, line);
+    static char shown[160];
+    if (strcmp(shown, line)) { /* report changes only (test builds) */
+        snprintf(shown, sizeof shown, "%s", line);
+        TEST_EVENT("SETTINGS_AUDIO out=%s master=%d absvol=%d", out, master, absvol);
+    }
+}
+
+static void bt_volume(int delta)
+{
+    if (B.master < 0)
+        return;
+    int v = B.master + delta;
+    v = v < 0 ? 0 : v > 100 ? 100 : v;
+    int fd = aurora_local_connect("system.audio", O_CLOEXEC);
+    if (fd < 0)
+        return;
+    uint8_t m[2] = { 'M', (uint8_t)v };
+    write(fd, m, 2);
+    write(fd, "Q", 1); /* a round trip: applied when the answer comes */
+    char buf[256];
+    struct pollfd p = { fd, POLLIN, 0 };
+    if (poll(&p, 1, 300) > 0)
+        read(fd, buf, sizeof buf);
+    close(fd);
+    bt_audio_refresh();
+}
+
+static void bt_quieter(struct tk_widget *w, void *ctx)
+{
+    (void)w;
+    (void)ctx;
+    bt_volume(-10);
+}
+
+static void bt_louder(struct tk_widget *w, void *ctx)
+{
+    (void)w;
+    (void)ctx;
+    bt_volume(10);
+}
+
 static void bt_refresh(void)
 {
     static char st[4096];
     B.dirty = false;
+    bt_audio_refresh();
     if (bt_request("status", st, sizeof st, 500) || !st[0]) {
         B.present = false;
         tk_set_text(B.state, "The Bluetooth service is not running.");
@@ -403,8 +497,10 @@ static void bt_refresh(void)
         char bat[16] = "";
         if (battery >= 0)
             snprintf(bat, sizeof bat, ", %d%%", battery);
-        snprintf(B.rows[n], sizeof B.rows[n], "%s  (%s %s)  %s%s", name, link, kind,
-                 connected ? "connected" : bonded ? "paired" : "not paired", bat);
+        bool headphones = !strcmp(kind, "audio"); /* 2.2 */
+        snprintf(B.rows[n], sizeof B.rows[n], "%s  (%s %s)  %s%s", name, link, headphones ? "headphones" : kind,
+                 connected ? (headphones ? "connected, sound output" : "connected") : bonded ? "paired" : "not paired",
+                 bat);
         n++;
     }
     B.n = n;
@@ -555,6 +651,14 @@ static void build_bt(struct window *w)
     B.passkey->style = 3;
     B.note = tk_add(&B.p, TK_LABEL, rect_make(24, 404, 500, 22), "");
     B.note->style = 1;
+    /* 2.2: where sound goes and the system volume */
+    B.quieter = tk_add(&B.p, TK_BUTTON, rect_make(294, 330, 110, 28), "Quieter");
+    B.quieter->on_activate = bt_quieter;
+    B.louder = tk_add(&B.p, TK_BUTTON, rect_make(414, 330, 110, 28), "Louder");
+    B.louder->on_activate = bt_louder;
+    B.audio = tk_add(&B.p, TK_LABEL, rect_make(24, 430, 500, 22), "");
+    B.audio->style = 1;
+    B.master = -1;
 }
 
 static void render_bluetooth(struct surface *s)

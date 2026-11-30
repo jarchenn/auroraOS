@@ -15,6 +15,15 @@ enum { BR_IDLE = 0, BR_AUTH, BR_ENCRYPT, BR_SDP, BR_HIDC, BR_HIDI, BR_READY, BR_
 #define PSM_HIDI 0x0013
 #define CMD_TIMEOUT_MS 4000
 #define CONNECT_TIMEOUT_MS 15000
+/* 2.2: reconnecting bonded audio devices (D-2.2-6) */
+#define AUDIO_RETRY_FAST_MS 5000    /* page every 5 s for the first minute after a loss */
+#define AUDIO_RETRY_SLOW_MS 30000   /* then every 30 s */
+#define AUDIO_FAST_WINDOW_MS 60000
+#define AUDIO_INCOMING_WAIT_MS 1500 /* a device that connected to us gets this long to open AVDTP itself */
+#define PAGE_TIMEOUT_MS 12000
+
+static void audio_conn_gone(struct bt_host *h, struct bt_conn *c, uint8_t reason);
+static void audio_tick(struct bt_host *h);
 
 /* ---- helpers --------------------------------------------------------------------- */
 
@@ -45,7 +54,7 @@ void bt_rand(struct bt_host *h, uint8_t *b, size_t n) { h->pf.random(h->pf.ctx, 
 
 static const char *kind_name(uint8_t k)
 {
-    return k == BT_KIND_KEYBOARD ? "keyboard" : k == BT_KIND_MOUSE ? "mouse" : k == BT_KIND_OTHER ? "other" : "unknown";
+    return k == BT_KIND_KEYBOARD ? "keyboard" : k == BT_KIND_MOUSE ? "mouse" : k == BT_KIND_OTHER ? "other" : k == BT_KIND_AUDIO ? "audio" : "unknown";
 }
 
 struct bt_conn *host_conn(struct bt_host *h, uint16_t handle)
@@ -180,10 +189,13 @@ void bt_host_init(struct bt_host *h, const struct bt_platform *pf, uint16_t vend
 void bt_host_set_bonds(struct bt_host *h, const struct bt_bond *b, int n)
 {
     memset(h->bonds, 0, sizeof h->bonds);
+    memset(h->autoc, 0, sizeof h->autoc);
     for (int i = 0; i < n && i < BT_MAX_BONDS; i++)
         if (b[i].valid) {
             h->bonds[i] = b[i];
             dev_from_bond(h, i);
+            /* 2.2: bonded headphones are connected when the adapter comes up */
+            h->autoc[i].want = b[i].br && b[i].kind == BT_KIND_AUDIO;
         }
 }
 
@@ -457,6 +469,13 @@ static void went_on(struct bt_host *h)
     bt_notify(h, "state on %s", a);
     update_page_scan(h);
     reconsider(h);
+    uint64_t now = bt_now(h);
+    for (int i = 0; i < BT_MAX_BONDS; i++)
+        if (h->autoc[i].want) { /* 2.2: page bonded headphones shortly after power on */
+            h->autoc[i].lost_ms = now;
+            h->autoc[i].next_ms = now + 1000;
+        }
+    h->paging = false;
 }
 
 void bt_host_power(struct bt_host *h, bool on)
@@ -505,6 +524,7 @@ static struct bt_conn *conn_new(struct bt_host *h, uint16_t handle, bool le, con
             c->since_ms = bt_now(h);
             c->next_cid = 0x0040;
             c->dev = -1;
+            c->avrcp.want_vol = c->avrcp.dev_vol = -1; /* 2.2: no volume to send yet */
             smp_init(h, c);
             struct bt_dev *d = le ? dev_find(h, a, false) : dev_add(h, a, BT_ADDR_BREDR, true);
             if (!d && le)
@@ -536,6 +556,8 @@ static void conn_gone(struct bt_host *h, struct bt_conn *c, uint8_t reason)
         host_pair_result(h, c, false, "disconnected during pairing");
     else if (c->pairing && !c->le && c->br_step < BR_READY && c->reason == R_PAIR)
         host_pair_result(h, c, false, "disconnected during pairing");
+    if (c->audio)
+        audio_conn_gone(h, c, reason);
     struct bt_dev *d = host_dev_of(h, c);
     bt_log(h, BT_LOG_INFO, "disconnected %s (%s, reason %#x)", a, d && d->name[0] ? d->name : "?", reason);
     bt_notify(h, "disconnected %s %#x", d ? (bt_addr_fmt(&d->addr, a), a) : a, reason);
@@ -677,7 +699,16 @@ void host_security_request(struct bt_host *h, struct bt_conn *c, uint8_t auth)
 bool host_accept_psm(struct bt_host *h, struct bt_conn *c, uint16_t psm)
 {
     struct bt_dev *d = host_dev_of(h, c);
-    if (c->le || (psm != PSM_HIDC && psm != PSM_HIDI))
+    if (c->le)
+        return false;
+    if (psm == PSM_SDP)
+        return true; /* 2.2: our SDP server (public records, no security needed) */
+    if (psm == PSM_AVDTP || psm == PSM_AVCTP) /* 2.2: a bonded audio device on an authenticated link */
+        return c->audio && d && d->bond >= 0 && h->bonds[d->bond].valid &&
+               (c->encrypted || c->authenticated || c->reason == R_INCOMING);
+    if (psm != PSM_HIDC && psm != PSM_HIDI)
+        return false;
+    if (c->audio)
         return false;
     /* Only bonded devices (HID 1.1: security mode 4). The device may open
      * its channels before our Encryption Change event is processed (they
@@ -705,6 +736,16 @@ void host_chan_open(struct bt_host *h, struct bt_conn *c, struct bt_chan *ch)
         bt_notify(h, "l2cap-open %#x", ch->psm);
         return;
     }
+    if (ch->psm == PSM_SDP && ch->incoming)
+        return; /* our server: requests arrive as data */
+    if (ch->psm == PSM_AVDTP) {
+        a2dp_chan_open(h, c, ch);
+        return;
+    }
+    if (ch->psm == PSM_AVCTP) {
+        avrcp_chan_open(h, c, ch);
+        return;
+    }
     if (ch->psm == PSM_SDP && c->br_step == BR_SDP) {
         sdp_start(h, c, ch);
     } else if (ch->psm == PSM_HIDC && c->br_step == BR_HIDC) {
@@ -717,6 +758,16 @@ void host_chan_open(struct bt_host *h, struct bt_conn *c, struct bt_chan *ch)
 
 void host_chan_closed(struct bt_host *h, struct bt_conn *c, struct bt_chan *ch)
 {
+    if (ch->psm == PSM_AVDTP) {
+        a2dp_chan_closed(h, c, ch);
+        return;
+    }
+    if (ch->psm == PSM_AVCTP) {
+        avrcp_chan_closed(h, c, ch);
+        return;
+    }
+    if (ch->psm == PSM_SDP && ch->incoming)
+        return;
     if (!c->le && (ch->psm == PSM_HIDC || ch->psm == PSM_HIDI) && c->br_step == BR_READY) {
         struct aurora_input_event ev[24];
         int k = hidmap_release_all(&c->hid, ev, 24);
@@ -731,6 +782,30 @@ void host_chan_closed(struct bt_host *h, struct bt_conn *c, struct bt_chan *ch)
 
 void host_sdp_done(struct bt_host *h, struct bt_conn *c, struct bt_chan *ch, bool ok)
 {
+    if (c->sdp_what == SDP_WANT_AUDIO) { /* 2.2 */
+        int r = ok ? sdp_audio_info(c->sdp_buf, c->sdp_len, &c->sdpa) : -1;
+        c->br_step = BR_IDLE;
+        l2cap_close(h, c, ch);
+        if (r != 0 || !c->sdpa.a2dp_sink || (c->sdpa.avdtp_psm && c->sdpa.avdtp_psm != PSM_AVDTP)) {
+            bt_log(h, BT_LOG_WARN, "sdp: no usable A2DP sink record (%d, PSM %#x)", r, c->sdpa.avdtp_psm);
+            if (c->reason == R_PAIR)
+                host_pair_result(h, c, false, "no audio sink service");
+            return;
+        }
+        bt_log(h, BT_LOG_INFO, "sdp: A2DP sink (A2DP %x.%x, AVDTP %x.%x); AVRCP target %s (version %x.%x, features %#x)",
+               c->sdpa.a2dp_ver >> 8, c->sdpa.a2dp_ver & 0xFF, c->sdpa.avdtp_ver >> 8, c->sdpa.avdtp_ver & 0xFF,
+               c->sdpa.avrcp_tg ? "present" : "absent", c->sdpa.avrcp_ver >> 8, c->sdpa.avrcp_ver & 0xFF,
+               c->sdpa.tg_features);
+        if (c->reason == R_PAIR) {
+            int bi = host_bond_of(h, c);
+            host_pair_result(h, c, true, bi >= 0 && h->bonds[bi].auth
+                                             ? "Secure Simple Pairing, authenticated"
+                                             : "Secure Simple Pairing, Just Works (unauthenticated)");
+        }
+        c->br_step = BR_READY;
+        a2dp_connect(h, c);
+        return;
+    }
     uint16_t pc = PSM_HIDC, pi = PSM_HIDI;
     int n = ok ? sdp_find_hid_descriptor(c->sdp_buf, c->sdp_len, c->hid.rmap, sizeof c->hid.rmap, &pc, &pi) : -1;
     c->br_step = BR_IDLE; /* closing the SDP channel is not a refusal (host_chan_closed) */
@@ -763,7 +838,19 @@ void host_chan_data(struct bt_host *h, struct bt_conn *c, struct bt_chan *ch, co
         return;
     }
     if (ch->psm == PSM_SDP) {
-        sdp_data(h, c, ch, d, n);
+        if (ch->incoming)
+            sdp_server(h, c, ch, d, n);
+        else
+            sdp_data(h, c, ch, d, n);
+        return;
+    }
+    if (ch->psm == PSM_AVDTP) {
+        if (ch->lcid == c->a2dp.sig_lcid)
+            a2dp_sig(h, c, d, n); /* data on the media channel (from a sink) is ignored */
+        return;
+    }
+    if (ch->psm == PSM_AVCTP) {
+        avrcp_data(h, c, ch, d, n);
         return;
     }
     if (ch->psm == PSM_HIDI && n >= 1 && d[0] == 0xA1 && c->hid.ready && c->encrypted) { /* DATA | Input */
@@ -841,6 +928,8 @@ static void cmd_status(struct bt_host *h, uint16_t op, uint8_t st)
     if (op == 0x200D) {
         h->connecting = false;
         reconsider(h);
+    } else if (op == 0x0405 && h->paging) {
+        h->paging = false; /* 2.2: the page was refused (e.g. already connected); the next tick retries */
     } else if (op == 0x0405 && h->pair_dev >= 0) {
         char a[18];
         bt_addr_fmt(&h->devs[h->pair_dev].addr, a);
@@ -1031,6 +1120,20 @@ static void encryption_change(struct bt_host *h, const uint8_t *p, size_t n)
         host_disconnect(h, c, 0x05);
         return;
     }
+    if (c->audio) { /* 2.2 */
+        if (c->reason == R_PAIR && c->br_step == BR_ENCRYPT) {
+            c->br_step = BR_SDP;
+            c->sdp_what = SDP_WANT_AUDIO;
+            l2cap_connect(h, c, PSM_SDP);
+        } else if (c->reason == R_AUTO) {
+            c->br_step = BR_READY;
+            a2dp_connect(h, c);
+        } else if (c->reason == R_INCOMING) {
+            c->br_step = BR_READY;
+            c->audio_wait_ms = bt_now(h) + AUDIO_INCOMING_WAIT_MS; /* the device may set up the stream itself */
+        }
+        return;
+    }
     if (c->reason == R_PAIR && c->br_step == BR_ENCRYPT) {
         c->br_step = BR_SDP;
         l2cap_connect(h, c, PSM_SDP);
@@ -1053,10 +1156,16 @@ static void br_conn_complete(struct bt_host *h, const uint8_t *p, size_t n)
     memcpy(a.b, p + 3, 6);
     struct bt_dev *pd = h->pair_dev >= 0 ? &h->devs[h->pair_dev] : NULL;
     bool pairing = pd && pd->br && bt_addr_eq(&pd->addr, &a);
+    bool paged = h->paging && bt_addr_eq(&h->page_addr, &a); /* 2.2: our reconnection attempt */
+    if (paged)
+        h->paging = false;
     if (p[0]) {
         char as[18];
         bt_addr_fmt(&a, as);
-        bt_log(h, BT_LOG_WARN, "br: connection to %s failed (status %#x)", as, p[0]);
+        if (paged)
+            bt_log(h, BT_LOG_INFO, "br: %s did not answer the page (status %#x)", as, p[0]);
+        else
+            bt_log(h, BT_LOG_WARN, "br: connection to %s failed (status %#x)", as, p[0]);
         if (pairing) {
             bt_notify(h, "pair-failed %s cannot connect (%#x)", as, p[0]);
             h->pair_dev = -1;
@@ -1076,13 +1185,17 @@ static void br_conn_complete(struct bt_host *h, const uint8_t *p, size_t n)
     }
     struct bt_dev *d = host_dev_of(h, c);
     bool bonded = d && d->bond >= 0 && h->bonds[d->bond].valid;
-    c->reason = pairing ? R_PAIR : bonded ? R_INCOMING : R_NONE;
+    c->reason = pairing ? R_PAIR : bonded ? (paged ? R_AUTO : R_INCOMING) : R_NONE;
+    c->audio = d && d->kind == BT_KIND_AUDIO;
     char as[18];
     bt_addr_fmt(&a, as);
     bt_log(h, BT_LOG_INFO, "br: connected to %s (handle %#x, %s)", as, handle,
-           pairing ? "pairing" : bonded ? "bonded device reconnecting" : "unknown");
-    if (pairing) {
-        c->pairing = true;
+           pairing ? "pairing" : paged && bonded ? "reconnecting to it" : bonded ? "bonded device reconnecting" : "unknown");
+    if (pairing || (bonded && c->audio)) {
+        /* we authenticate pairing devices and (2.2) bonded audio devices,
+         * whichever side paged: the link key from the bond answers the
+         * controller's Link Key Request */
+        c->pairing = pairing;
         c->br_step = BR_AUTH;
         uint8_t q[2];
         bt_put16(q, handle);
@@ -1119,6 +1232,8 @@ static void classic_event(struct bt_host *h, uint8_t code, const uint8_t *p, siz
         d->connectable = d->discoverable = true;
         if ((cod[1] & 0x1F) == 0x05) /* major class peripheral */
             d->kind = (cod[0] & 0x40) ? BT_KIND_KEYBOARD : (cod[0] & 0x80) ? BT_KIND_MOUSE : BT_KIND_OTHER;
+        else if ((cod[1] & 0x1F) == 0x04) /* 2.2: major class audio/video (headphones, loudspeakers) */
+            d->kind = BT_KIND_AUDIO;
         if (code == 0x2F && n >= 15 + 240) {
             const uint8_t *eir = p + 15;
             for (size_t i = 0; i + 1 < 240;) {
@@ -1195,7 +1310,7 @@ static void classic_event(struct bt_host *h, uint8_t code, const uint8_t *p, siz
         memcpy(q, p, 6);
         q[6] = 0x01; /* DisplayYesNo */
         q[7] = 0x00; /* no OOB */
-        q[8] = 0x05; /* MITM, general bonding */
+        q[8] = c->audio ? 0x04 : 0x05; /* general bonding; MITM for keyboards (2.2: headphones have no IO, D-2.2-7) */
         hci_cmd(h, 0x042B, q, 9);
         return;
     }
@@ -1238,7 +1353,11 @@ static void classic_event(struct bt_host *h, uint8_t code, const uint8_t *p, siz
         if (!c || c->reason != R_PAIR)
             return;
         uint8_t type = p[22];
-        if (type == 0x03 || type == 0x04 || type == 0x07) {
+        if (type == 0x03) {
+            bt_log(h, BT_LOG_WARN, "br: combination (legacy) link key; not stored");
+            return;
+        }
+        if ((type == 0x04 || type == 0x07) && !c->audio) {
             /* unauthenticated keys are refused for keyboards (MITM required) */
             bt_log(h, BT_LOG_WARN, "br: link key type %u is not authenticated; not stored", type);
             return;
@@ -1249,8 +1368,8 @@ static void classic_event(struct bt_host *h, uint8_t code, const uint8_t *p, siz
         memcpy(h->bonds[bi].linkkey, p + 6, 16);
         h->bonds[bi].keytype = type;
         h->bonds[bi].br = true;
-        h->bonds[bi].auth = true;
-        h->bonds[bi].sc = type == 0x08;
+        h->bonds[bi].auth = type == 0x05 || type == 0x08;
+        h->bonds[bi].sc = type == 0x07 || type == 0x08;
         c->link_key_used = true;
         return;
     }
@@ -1265,9 +1384,21 @@ static void classic_event(struct bt_host *h, uint8_t code, const uint8_t *p, siz
             snprintf(m, sizeof m, "authentication failed (status %#x)", p[0]);
             if (c->reason == R_PAIR)
                 host_pair_result(h, c, false, m);
+            else if (c->audio) {
+                bt_log(h, BT_LOG_WARN, "br: %s", m); /* the device may have lost the bond */
+                host_disconnect(h, c, 0x05);
+            }
             return;
         }
         c->authenticated = true;
+        if (c->audio && c->reason != R_PAIR) { /* 2.2: reconnection with the stored key: encrypt */
+            c->br_step = BR_ENCRYPT;
+            uint8_t q[3];
+            bt_put16(q, c->handle);
+            q[2] = 1;
+            hci_cmd(h, 0x0413, q, 3);
+            return;
+        }
         if (c->reason == R_PAIR) {
             if (!c->link_key_used) {
                 host_pair_result(h, c, false, "no authenticated link key");
@@ -1440,6 +1571,7 @@ void bt_host_tick(struct bt_host *h)
             if (h->conns[i].used && h->conns[i].le)
                 gatt_tick(h, &h->conns[i]);
         }
+    audio_tick(h);
 }
 
 /* ---- user requests --------------------------------------------------------------------- */
@@ -1531,6 +1663,7 @@ int bt_host_forget(struct bt_host *h, const bt_addr_t *a)
         host_disconnect(h, c, 0x13);
     /* Overwrite the keys before releasing the record. */
     memset(&h->bonds[bi], 0, sizeof h->bonds[bi]);
+    memset(&h->autoc[bi], 0, sizeof h->autoc[bi]);
     for (int i = 0; i < BT_MAX_DEV; i++)
         if (h->devs[i].used && h->devs[i].bond == bi)
             h->devs[i].bond = -1;
@@ -1555,6 +1688,9 @@ int bt_host_disconnect(struct bt_host *h, const bt_addr_t *a)
             c = &h->conns[i];
     if (!c)
         return -1;
+    int bi = d && d->bond >= 0 ? d->bond : -1;
+    if (bi >= 0)
+        h->autoc[bi].want = false; /* 2.2: the user disconnected it: do not page it back */
     host_disconnect(h, c, 0x13);
     return 0;
 }
@@ -1649,11 +1785,303 @@ size_t bt_host_status(struct bt_host *h, char *out, size_t cap)
                          "device addr=%s link=%s kind=%s bonded=%d connected=%d encrypted=%d ready=%d battery=%d "
                          "rssi=%d name=%s\n",
                          a, d->br ? "br" : "le", kind_name(d->kind), d->bond >= 0 && h->bonds[d->bond].valid,
-                         c != NULL, c && c->encrypted, c && c->hid.ready, d->battery == 255 ? -1 : d->battery, d->rssi,
+                         c != NULL, c && c->encrypted, c && (c->audio ? a2dp_is_open(c) : c->hid.ready),
+                         d->battery == 255 ? -1 : d->battery, d->rssi,
                          d->name[0] ? d->name : "-");
         if (r < 0)
             break;
         n += (size_t)r;
     }
     return n < cap ? n : cap - 1;
+}
+
+/* ---- 2.2: audio sinks (A2DP source, AVRCP) ------------------------------------------------
+ * One stream at a time: the first audio device whose stream opens is the
+ * output (D-2.2-1). The service (btd) is told through pf.audio and drives
+ * the stream with bt_host_audio_*. Bonded audio devices are reconnected by
+ * paging them (D-2.2-6): shortly after the adapter comes up, and after the
+ * link is lost (every 5 s for a minute, then every 30 s), unless the user
+ * disconnected or forgot them. */
+
+static int bond_of_conn(struct bt_host *h, struct bt_conn *c)
+{
+    struct bt_dev *d = host_dev_of(h, c);
+    return d && d->bond >= 0 && h->bonds[d->bond].valid ? d->bond : -1;
+}
+
+static void audio_platform(struct bt_host *h, struct bt_conn *c, int ev, int arg)
+{
+    if (!h->pf.audio)
+        return;
+    char a[18];
+    struct bt_dev *d = host_dev_of(h, c);
+    bt_addr_fmt(d ? &d->addr : &c->peer, a);
+    h->pf.audio(h->pf.ctx, ev, arg, a, d && d->name[0] ? d->name : "Bluetooth audio");
+}
+
+static void conn_addr(struct bt_host *h, struct bt_conn *c, char a[18])
+{
+    struct bt_dev *d = host_dev_of(h, c);
+    bt_addr_fmt(d ? &d->addr : &c->peer, a);
+}
+
+void host_audio_ready(struct bt_host *h, struct bt_conn *c)
+{
+    char a[18];
+    conn_addr(h, c, a);
+    struct bt_dev *d = host_dev_of(h, c);
+    const struct sbc_cfg *g = &c->a2dp.cfg;
+    int fl = sbc_frame_length(g);
+    bt_log(h, BT_LOG_INFO,
+           "a2dp: stream to %s (%s) open: SBC 48000 Hz %s, %u blocks, 8 subbands, %s, bitpool %u: %d-byte frames, "
+           "%d per packet (media MTU %u)%s",
+           a, d && d->name[0] ? d->name : "?", g->mode == SBC_MODE_JOINT ? "joint stereo" : "stereo", g->blocks,
+           g->alloc == SBC_ALLOC_LOUDNESS ? "loudness" : "SNR", g->bitpool, fl, bt_host_audio_frames_per_packet(h),
+           c->a2dp.media_mtu, c->reason == R_PAIR ? "" : " (reconnected)");
+    int bi = bond_of_conn(h, c);
+    if (bi >= 0) {
+        h->autoc[bi].want = true;
+        h->autoc[bi].attempts = 0;
+    }
+    if (c->reason == R_AUTO || c->reason == R_INCOMING) {
+        h->reconnects++;
+        h->audio_reconnects++;
+    }
+    bt_notify(h, "connected %s audio br", a);
+    audio_platform(h, c, BT_AUDIO_READY, c->avrcp.abs_vol);
+    if (!c->avrcp.lcid)
+        avrcp_connect(h, c); /* a sink without AVRCP refuses it: harmless */
+}
+
+void host_audio_event(struct bt_host *h, struct bt_conn *c, int ev, int arg)
+{
+    char a[18];
+    conn_addr(h, c, a);
+    static const char *const keys[16] = { [1] = "volume-up", [2] = "volume-down", [3] = "mute", [4] = "play",
+                                         [5] = "stop", [6] = "pause", [11] = "next", [12] = "previous" };
+    switch (ev) {
+    case BT_AUDIO_STARTED:
+        bt_notify(h, "audio-started %s", a);
+        break;
+    case BT_AUDIO_SUSPENDED:
+        bt_notify(h, "audio-suspended %s", a);
+        break;
+    case BT_AUDIO_GONE:
+        bt_notify(h, "audio-gone %s", a);
+        break;
+    case BT_AUDIO_VOLUME:
+        bt_notify(h, "volume %s %d", a, arg);
+        break;
+    case BT_AUDIO_KEY:
+        bt_notify(h, "key %s %s", a, arg >= 0x40 && arg < 0x50 && keys[arg - 0x40] ? keys[arg - 0x40] : "other");
+        break;
+    case BT_AUDIO_ABSVOL:
+        bt_notify(h, "absvol %s %d", a, arg);
+        break;
+    default:
+        break;
+    }
+    audio_platform(h, c, ev, arg);
+}
+
+void host_audio_failed(struct bt_host *h, struct bt_conn *c, const char *why)
+{
+    char a[18];
+    conn_addr(h, c, a);
+    bt_notify(h, "audio-failed %s %s", a, why);
+    int bi = bond_of_conn(h, c);
+    if (bi >= 0 && h->autoc[bi].want && c->reason != R_PAIR && !a2dp_is_open(c)) {
+        /* a stream that cannot be set up will not work on the next page either */
+        h->autoc[bi].attempts++;
+    }
+    host_disconnect(h, c, 0x13);
+}
+
+static void audio_conn_gone(struct bt_host *h, struct bt_conn *c, uint8_t reason)
+{
+    if (a2dp_is_open(c)) {
+        char a[18];
+        conn_addr(h, c, a);
+        bt_notify(h, "audio-gone %s", a);
+        audio_platform(h, c, BT_AUDIO_GONE, reason);
+    }
+    c->a2dp.state = 0;
+    int bi = bond_of_conn(h, c);
+    if (bi >= 0 && h->autoc[bi].want && reason != 0x16) {
+        uint64_t now = bt_now(h);
+        h->autoc[bi].lost_ms = now;
+        h->autoc[bi].next_ms = now + 1000;
+        char a[18];
+        conn_addr(h, c, a);
+        bt_log(h, BT_LOG_INFO, "audio: link to %s lost (reason %#x); paging it to reconnect", a, reason);
+    }
+}
+
+static void page(struct bt_host *h, const bt_addr_t *a)
+{
+    uint8_t p[13] = { 0 };
+    memcpy(p, a->b, 6);
+    bt_put16(p + 6, 0xCC18); /* DM1..DH5 */
+    p[8] = 0x01;              /* page scan repetition mode R1 */
+    p[12] = 0x01;             /* allow role switch */
+    hci_cmd(h, 0x0405, p, 13);
+    h->paging = true;
+    h->page_addr = *a;
+    h->page_ms = bt_now(h);
+}
+
+static void audio_tick(struct bt_host *h)
+{
+    uint64_t now = bt_now(h);
+    for (int i = 0; i < BT_MAX_CONN; i++) {
+        struct bt_conn *c = &h->conns[i];
+        if (!c->used || !c->audio)
+            continue;
+        a2dp_tick(h, c);
+        if (c->used && c->audio_wait_ms && now >= c->audio_wait_ms) {
+            c->audio_wait_ms = 0;
+            if (!a2dp_is_open(c))
+                a2dp_connect(h, c);
+        }
+    }
+    if (h->paging && now - h->page_ms > PAGE_TIMEOUT_MS) {
+        h->paging = false;
+        hci_cmd(h, 0x0408, h->page_addr.b, 6); /* Create Connection Cancel */
+    }
+    if (h->state != BT_ON || h->paging || h->pair_dev >= 0 || h->inquiring)
+        return;
+    for (int i = 0; i < BT_MAX_BONDS; i++) {
+        struct bt_bond *b = &h->bonds[i];
+        if (!b->valid || !b->br || b->kind != BT_KIND_AUDIO || !h->autoc[i].want || now < h->autoc[i].next_ms)
+            continue;
+        if (conn_by_addr(h, &b->addr))
+            continue;
+        h->autoc[i].attempts++;
+        h->autoc[i].next_ms =
+            now + (now - h->autoc[i].lost_ms < AUDIO_FAST_WINDOW_MS ? AUDIO_RETRY_FAST_MS : AUDIO_RETRY_SLOW_MS);
+        page(h, &b->addr);
+        return; /* one page at a time */
+    }
+}
+
+int bt_host_connect(struct bt_host *h, const bt_addr_t *a)
+{
+    int bi = bond_find(h, a, true);
+    if (bi < 0 || h->bonds[bi].kind != BT_KIND_AUDIO)
+        return -1;
+    h->autoc[bi].want = true;
+    h->autoc[bi].lost_ms = bt_now(h);
+    h->autoc[bi].next_ms = 0;
+    return 0;
+}
+
+struct bt_conn *bt_host_audio_conn(struct bt_host *h)
+{
+    for (int i = 0; i < BT_MAX_CONN; i++)
+        if (h->conns[i].used && h->conns[i].audio && a2dp_is_open(&h->conns[i]))
+            return &h->conns[i];
+    return NULL;
+}
+
+int bt_host_audio_start(struct bt_host *h)
+{
+    struct bt_conn *c = bt_host_audio_conn(h);
+    return c ? a2dp_start(h, c) : -1;
+}
+
+int bt_host_audio_suspend(struct bt_host *h)
+{
+    struct bt_conn *c = bt_host_audio_conn(h);
+    return c ? a2dp_suspend(h, c) : -1;
+}
+
+bool bt_host_audio_streaming(struct bt_host *h)
+{
+    struct bt_conn *c = bt_host_audio_conn(h);
+    return c && a2dp_is_streaming(c);
+}
+
+int bt_host_audio_room(struct bt_host *h)
+{
+    int used = h->aclq_w - h->aclq_r;
+    int room = 32 - 4 - used; /* four entries stay free for signalling */
+    return room < 0 ? 0 : room;
+}
+
+int bt_host_audio_frames_per_packet(struct bt_host *h)
+{
+    struct bt_conn *c = bt_host_audio_conn(h);
+    if (!c)
+        return 0;
+    int fl = sbc_frame_length(&c->a2dp.cfg);
+    int mtu = c->a2dp.media_mtu > 1000 ? 1000 : c->a2dp.media_mtu;
+    int n = fl > 0 ? (mtu - 13) / fl : 0;
+    return n < 1 ? 1 : n > 15 ? 15 : n;
+}
+
+int bt_host_audio_send(struct bt_host *h, const uint8_t *frames, int n, int frame_len, int samples)
+{
+    struct bt_conn *c = bt_host_audio_conn(h);
+    if (!c || !a2dp_is_streaming(c) || n < 1 || n > 15 || frame_len <= 0)
+        return -1;
+    struct bt_chan *m = l2cap_chan_lcid(c, c->a2dp.media_lcid);
+    size_t len = 13 + (size_t)n * (size_t)frame_len;
+    if (!m || m->state != 3 || len > c->a2dp.media_mtu || len > 1000)
+        return -1;
+    if (bt_host_audio_room(h) < 1) {
+        c->a2dp.dropped++;
+        return -2;
+    }
+    uint8_t pkt[1000];
+    struct bt_a2dp *a = &c->a2dp;
+    pkt[0] = 0x80; /* RTP version 2 */
+    pkt[1] = 0x60; /* payload type 96 (dynamic) */
+    pkt[2] = (uint8_t)(a->seq >> 8);
+    pkt[3] = (uint8_t)a->seq;
+    for (int i = 0; i < 4; i++)
+        pkt[4 + i] = (uint8_t)(a->ts >> (24 - 8 * i));
+    pkt[8] = pkt[9] = pkt[10] = 0;
+    pkt[11] = 1; /* SSRC */
+    pkt[12] = (uint8_t)(n & 0x0F); /* SBC media payload header: not fragmented, n frames */
+    memcpy(pkt + 13, frames, (size_t)n * (size_t)frame_len);
+    l2cap_send(h, c, m->rcid, pkt, len);
+    a->seq++;
+    a->ts += (uint32_t)(n * samples);
+    a->packets++;
+    a->bytes += len;
+    return 0;
+}
+
+int bt_host_audio_volume(struct bt_host *h, int vol)
+{
+    struct bt_conn *c = bt_host_audio_conn(h);
+    return c ? avrcp_set_volume(h, c, vol) : -1;
+}
+
+size_t bt_host_audio_status(struct bt_host *h, char *out, size_t cap)
+{
+    struct bt_conn *c = NULL;
+    for (int i = 0; i < BT_MAX_CONN && !c; i++)
+        if (h->conns[i].used && h->conns[i].audio)
+            c = &h->conns[i];
+    if (!c) {
+        int n = snprintf(out, cap, "audio state=none reconnects=%u\n", (unsigned)h->audio_reconnects);
+        return n < 0 ? 0 : (size_t)n < cap ? (size_t)n : cap - 1;
+    }
+    char a[18];
+    conn_addr(h, c, a);
+    struct bt_dev *d = host_dev_of(h, c);
+    const struct bt_a2dp *s = &c->a2dp;
+    int n = snprintf(out, cap,
+                     "audio state=%s addr=%s codec=SBC rate=48000 mode=%s blocks=%u subbands=8 alloc=%s bitpool=%u "
+                     "frame=%d mtu=%u fpp=%d absvol=%d devvol=%d packets=%u dropped=%u starts=%u suspends=%u "
+                     "delay_ms=%u reconnects=%u keys=%u error=%s name=%s\n",
+                     a2dp_state_name(c), a, s->cfg.mode == SBC_MODE_JOINT ? "joint" : "stereo", s->cfg.blocks,
+                     s->cfg.alloc == SBC_ALLOC_LOUDNESS ? "loudness" : "snr", s->cfg.bitpool,
+                     sbc_frame_length(&s->cfg), s->media_mtu, a2dp_is_open(c) ? bt_host_audio_frames_per_packet(h) : 0,
+                     c->avrcp.abs_vol, c->avrcp.dev_vol < 0 ? -1 : avrcp_to_vol(c->avrcp.dev_vol),
+                     (unsigned)s->packets, (unsigned)s->dropped, (unsigned)s->starts, (unsigned)s->suspends,
+                     (unsigned)(s->delay_tenths_ms / 10), (unsigned)h->audio_reconnects, (unsigned)c->avrcp.keys,
+                     s->error[0] ? "yes" : "-", d && d->name[0] ? d->name : "-");
+    return n < 0 ? 0 : (size_t)n < cap ? (size_t)n : cap - 1;
 }
