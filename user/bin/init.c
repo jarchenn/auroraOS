@@ -3,7 +3,11 @@
  * when it exits (0.7: the desktop is a user process), and waits for
  * orphaned processes the kernel re-parents to it so they do not stay
  * zombies. It sleeps in sigsuspend until SIGCHLD arrives. 2.1: it also
- * starts and restarts the Bluetooth service, btd (D-2.1-4). */
+ * starts and restarts the Bluetooth service, btd (D-2.1-4). SSH: and the
+ * SSH server (sshd, then Dropbear) while /home/.system/ssh/config says
+ * `enabled yes`; SIGUSR1 (`systemctl enable|disable ssh`) makes it read
+ * the setting again and start or stop the server, SIGUSR2 (`systemctl
+ * restart ssh`) restarts it (D-SSH-4). */
 #include <aurora.h>
 #include <stdbool.h>
 #include <errno.h>
@@ -22,6 +26,9 @@ extern char **environ;
 #define RESTARTS_PER_MINUTE 5
 
 static void on_child(int s) { (void)s; }
+static volatile sig_atomic_t reload, restart;
+static void on_usr1(int s) { (void)s; reload = 1; }
+static void on_usr2(int s) { (void)s; restart = 1; }
 
 static uint64_t now_ms(void)
 {
@@ -42,7 +49,23 @@ struct service {
 static struct service services[] = {
     { DISPLAY, "display", "display server", true, -1, { 0 }, 0 },
     { BTD, "btd", "Bluetooth service (btd)", false, -1, { 0 }, 0 },
+    { "/system/bin/sshd", "sshd", "SSH server (sshd)", false, -1, { 0 }, 0 },
 };
+#define SSHD 2
+
+/* The SSH server's setting: a line `enabled yes` in its config file. */
+static bool ssh_enabled(void)
+{
+    char line[128];
+    bool on = false;
+    FILE *f = fopen("/home/.system/ssh/config", "r");
+    while (f && fgets(line, sizeof line, f))
+        if (!strncmp(line, "enabled", 7))
+            on = !strncmp(line, "enabled yes", 11);
+    if (f)
+        fclose(f);
+    return on;
+}
 #define NSERVICES ((int)(sizeof services / sizeof services[0]))
 
 static void start_service(struct service *sv)
@@ -108,14 +131,22 @@ int main(void)
     memset(&sa, 0, sizeof sa);
     sa.sa_handler = on_child;
     sigaction(SIGCHLD, &sa, NULL);
+    sa.sa_handler = on_usr1;
+    sigaction(SIGUSR1, &sa, NULL);
+    sa.sa_handler = on_usr2;
+    sigaction(SIGUSR2, &sa, NULL);
     signal(SIGINT, SIG_IGN);
     signal(SIGTERM, SIG_IGN);
     signal(SIGHUP, SIG_IGN);
     sigset_t block, none;
     sigemptyset(&block);
     sigaddset(&block, SIGCHLD);
+    sigaddset(&block, SIGUSR1);
+    sigaddset(&block, SIGUSR2);
     sigprocmask(SIG_BLOCK, &block, &none);
     sigdelset(&none, SIGCHLD);
+    sigdelset(&none, SIGUSR1);
+    sigdelset(&none, SIGUSR2);
 
     /* 0.8: optional services. The audio mixer (2.2: always, since a
      * Bluetooth headset can be the output of a machine without an audio
@@ -139,6 +170,7 @@ int main(void)
      * minute. */
     if (access(BTD, X_OK) == 0)
         services[1].wanted = true;
+    services[SSHD].wanted = ssh_enabled();
     for (int i = 0; i < NSERVICES; i++)
         if (services[i].wanted)
             start_service(&services[i]);
@@ -151,6 +183,10 @@ int main(void)
                 if (pid != sv->pid)
                     continue;
                 sv->pid = -1;
+                if (!sv->wanted) {
+                    printf("init: %s stopped\n", sv->label);
+                    continue;
+                }
                 if (WIFSIGNALED(st))
                     printf("init: %s killed by signal %d; restarting\n", sv->label, WTERMSIG(st));
                 else
@@ -166,6 +202,18 @@ int main(void)
                 start_service(sv);
             }
         }
-        sigsuspend(&none); /* returns after the SIGCHLD handler ran */
+        if (reload || restart) {
+            struct service *sv = &services[SSHD];
+            sv->wanted = ssh_enabled();
+            if (sv->wanted && sv->pid < 0) {
+                sv->nstarts = 0;
+                start_service(sv);
+            } else if (sv->pid > 0 && (!sv->wanted || restart)) {
+                kill(sv->pid, SIGTERM); /* restarted when it exits if still wanted */
+            }
+            reload = restart = 0;
+            continue; /* a child may have exited meanwhile */
+        }
+        sigsuspend(&none); /* returns after a handler ran */
     }
 }

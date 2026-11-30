@@ -7,7 +7,12 @@ and libtommath's); its configure script is never run. Aurora supplies
 config.h and localoptions.h (user/ports/dropbear) and generates
 default_options_guard.h the way Dropbear's ifndef_wrapper.sh does.
 
-Built: dbclient (the SSH client) and dropbearkey. Randomness: Dropbear
+Built: dbclient (the SSH client) and dropbearkey; since the SSH server
+work (D-SSH-1) also dropbear (the server) and scp. Every object is compiled
+with both DROPBEAR_SERVER and DROPBEAR_CLIENT, as Dropbear's Makefile does
+when it builds both. The server's pty code is Aurora's own
+(user/ports/dropbear/sshpty.c) and its password check goes to the kernel
+(aurora_port.c, tools/patches/dropbear-2026.94.py). Randomness: Dropbear
 seeds its PRNG from getrandom() (HAVE_GETRANDOM), Aurora's SYS_GETRANDOM,
 which since the merge with 0.9 is the kernel CSPRNG (blocks until seeded).
 """
@@ -32,6 +37,11 @@ CLISVR = ["common-session", "packet", "common-algo", "common-kex", "common-chann
 CLI = ["cli-main", "cli-auth", "cli-authpasswd", "cli-kex", "cli-session", "cli-runopts", "cli-chansession",
        "cli-authpubkey", "cli-tcpfwd", "cli-channel", "cli-authinteract", "cli-agentfwd", "cli-readconf"]
 KEY = ["dropbearkey"]
+SVR = ["svr-kex", "svr-auth", "svr-authpasswd", "svr-authpubkey", "svr-authpubkeyoptions", "svr-session",
+       "svr-service", "svr-chansession", "svr-runopts", "svr-agentfwd", "svr-main", "svr-x11fwd", "svr-forward",
+       "svr-tcpfwd", "svr-streamfwd", "svr-authpam"]
+PORT_SVR = ["sshpty", "aurora_port"]  # Aurora's own sources (PORT_DIR)
+SCP = ["scp", "progressmeter", "atomicio", "scpmisc", "compat", "dbctype"]
 
 
 def makefile_objects(mk: Path):
@@ -75,7 +85,7 @@ def build(variant: str, target_flags, compile_many, link_program, sysroot: Path,
            "-I", str(src), "-I", str(ltc / "src" / "headers"), "-I", str(ltm)]
     # MP_32BIT: 32-bit libtommath digits, so no 128-bit division helper
     # (__udivti3) is needed; the libc has no compiler-rt builtins.
-    base = target_flags(["-std=gnu99", "-w", "-DDROPBEAR_CLIENT", "-DLOCALOPTIONS_H_EXISTS", "-D_GNU_SOURCE",
+    base = target_flags(["-std=gnu99", "-w", "-DDROPBEAR_CLIENT", "-DDROPBEAR_SERVER", "-DLOCALOPTIONS_H_EXISTS", "-D_GNU_SOURCE",
                          "-DMP_32BIT"] + inc)
     ltc_flags = base + ["-DLTC_SOURCE", "-DLTM_DESC", "-DUSE_LTM"]
     stamp = objdir / "flags.txt"
@@ -98,8 +108,10 @@ def build(variant: str, target_flags, compile_many, link_program, sysroot: Path,
         ltc_objs.append(want(ltc / (rel + ".c"), objdir / "ltc" / (rel.replace("/", "_") + ".o"), ltc_flags))
     for o in makefile_objects(ltm / "Makefile.in"):
         ltm_objs.append(want(ltm / (o[:-2] + ".c"), objdir / "ltm" / o, base))
-    for name in sorted(set(COMMON + CLISVR + CLI + KEY)):
+    for name in sorted(set(COMMON + CLISVR + CLI + KEY + SVR + SCP)):
         objs[name] = want(src / (name + ".c"), objdir / "db" / (name + ".o"), base)
+    for name in PORT_SVR:
+        objs[name] = want(PORT_DIR / (name + ".c"), objdir / "db" / (name + ".o"), base)
     objs["dbselftest"] = want(PORT_DIR / "dbselftest.c", objdir / "db" / "dbselftest.o", base)
     if jobs:
         print(f"  DROPBEAR compiling {len(jobs)} sources ({src_root.name})")
@@ -116,7 +128,8 @@ def build(variant: str, target_flags, compile_many, link_program, sysroot: Path,
     syslibs = [sysroot / "lib" / n for n in ("crt0.o", "libaurora.a", "libc.a", "libm.a")]
     out = {}
     for prog, names in (("dbclient", COMMON + CLISVR + CLI), ("dropbearkey", COMMON + KEY),
-                        ("dbselftest", COMMON + ["dbselftest"])):
+                        ("dbselftest", COMMON + ["dbselftest"]), ("dropbear", COMMON + CLISVR + SVR + PORT_SVR),
+                        ("scp", SCP + ["aurora_port"])):
         elf = env.BUILD / variant / "user" / prog
         pobjs = [objs[n] for n in names] + libs
         if not elf.exists() or any(d.stat().st_mtime > elf.stat().st_mtime for d in pobjs + syslibs + [script]):
@@ -128,8 +141,8 @@ def build(variant: str, target_flags, compile_many, link_program, sysroot: Path,
 
 def license_text() -> bytes:
     root = fetch_deps.source_dir("dropbear")
-    parts = [b"Dropbear SSH 2026.94 (https://matt.ucc.asn.au/dropbear/dropbear.html): dbclient, dropbearkey,\n"
-             b"dbselftest, with its bundled libtomcrypt and libtommath.\n\n", (root / "LICENSE").read_bytes()]
+    parts = [b"Dropbear SSH 2026.94 (https://matt.ucc.asn.au/dropbear/dropbear.html): dropbear, dbclient,\n"
+             b"dropbearkey, scp, dbselftest, with its bundled libtomcrypt and libtommath.\n\n", (root / "LICENSE").read_bytes()]
     for lib in ("libtomcrypt", "libtommath"):
         parts += [f"\n\n----- {lib}/LICENSE -----\n\n".encode(), (root / lib / "LICENSE").read_bytes()]
     return b"".join(parts)

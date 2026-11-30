@@ -3370,3 +3370,134 @@ Design and procedures: `docs/updates.md`. Evidence: STATUS.md "2.3".
   TLS hides what a machine downloads and stops trivial tampering on the way.
   Python's `ssl` module and slirp's host address are what the 0.9g TLS
   tests already use.
+
+# SSH server (branch `roadmap-ssh`)
+
+## D-SSH-1: the server is Dropbear 2026.94, built like the 1.5 client
+
+* **Choice:** the roadmap's "port Dropbear". The pinned 2026.94 (the
+  newest release in the release directory's SHA256SUM on 2026-11-30,
+  SHA-256 `e098034a...b1ae81`, already fetched for 1.5) now also yields
+  `dropbear` (server) and `scp`; every object is compiled with both
+  `DROPBEAR_SERVER` and `DROPBEAR_CLIENT`, as Dropbear's Makefile does when
+  it builds both programs. Still no configure, no multi-call binary.
+* **Why:** one source tree, one set of options, one patch file; the client
+  and its tests (network2 `ssh-session`) keep working on the same objects.
+
+## D-SSH-2: Aurora's own sshpty.c
+
+* **Choice:** `user/ports/dropbear/sshpty.c` replaces Dropbear's: a pty is
+  `/dev/ptmx` plus `AURORA_TIOCOPENSLAVE`; the controlling terminal is set
+  with `TIOCSCTTY` after `setsid`; the slave's name is `/dev/tty`;
+  ownership changes are no-ops.
+* **Why:** Aurora's slave side has no file-system name, so Dropbear's
+  `openpty`/`ttyname`/`chown` path cannot work; only the master's holder can
+  open the slave, which is what the ownership change protects on Unix.
+  `ttyname()` already reports `/dev/tty`; `tty` (new) prints it.
+
+## D-SSH-3: passwords are checked by the kernel, not by crypt()
+
+* **Choice:** a one-line patch (`tools/patches/dropbear-2026.94.py`)
+  replaces `crypt(password, hash)` in `svr-authpasswd.c` with
+  `aurora_ssh_check_password()` (`user/ports/dropbear/aurora_port.c`),
+  which calls `SYS_AUTH` login (root only). A password containing a NUL is
+  refused (the kernel takes a C string).
+* **Why:** 1.3's hashes never leave the kernel, and SYS_AUTH already does
+  Argon2id, the constant-time compare, the per-account back-off and the
+  audit log, so SSH logins get all of it and no hash file exists. No new
+  system call.
+
+## D-SSH-4: an `sshd` launcher supervised by init, off by default
+
+* **Choice:** `/home/.system/ssh/config` (root 0600, dir 0700, on the data
+  disk) holds `enabled`, `port`, `permit_root_login` (default `no`) and
+  `password_authentication`. init starts `/system/bin/sshd` while it says
+  `enabled yes` and restarts it like the display server and btd;
+  `systemctl enable|disable|restart|status ssh` edit the file and signal
+  init (SIGUSR1 re-reads, SIGUSR2 restarts). `sshd` creates the directory,
+  generates the Ed25519 and ECDSA host keys with `dropbearkey` the first
+  time, resets the signals init ignores (SIGHUP/INT/TERM, so sessions get
+  SIGHUP) and execs `dropbear -F` with the matching flags (`-w`, `-g`, `-s`).
+* **Why:** init is Aurora's service manager; /system is read-only and there
+  is no /etc, and `/home/.system` is where 2.1 already keeps root-only
+  state. Generating keys at first start (not on first connection, `-R`)
+  makes the fingerprint exist before anyone connects.
+
+## D-SSH-5: privileges: drop after authentication; no sandbox before it
+
+* **Choice:** `DROPBEAR_SVR_DROP_PRIVS`: each connection's process becomes
+  the user (`setgid`, `initgroups` = no-op since accounts have only their
+  private group, `setuid`) right after authentication. The listener and
+  the pre-authentication process are not sandboxed; sessions are not
+  sandboxed (as a desktop login is not).
+* **Why:** the kernel refuses `SYS_AUTH` to sandboxed processes (1.3), so a
+  sandboxed pre-auth process could not check passwords; a privilege-
+  separated helper would be new code larger than the gain for a first port.
+  Aurora has no setuid binaries, so after the drop nothing can regain root
+  without a password (`su`/`sudo` go through the kernel).
+
+## D-SSH-6: what is left out
+
+* **Choice:** no SFTP server, agent/TCP/X11 forwarding, login records,
+  MOTD, `scp -p` (no utimes; `utimes()` reports ENOSYS), post-quantum
+  key exchange.
+* **Why:** each needs something Aurora lacks (an sftp-server, AF_UNIX
+  paths, utmp, a call to set times) or is not asked for; `scp -O` and `cat`
+  copy files.
+
+## D-SSH-7: the test clients are the host's OpenSSH and paramiko
+
+* **Choice:** `tools/ssh_test.py` uses the host's `ssh`, `ssh-keyscan`,
+  `scp` (whatever is first on PATH, else Windows' OpenSSH) and paramiko from
+  network2's pinned venv (re-executing itself there): passwords, pty window
+  changes and crafted authentication requests need a scriptable client.
+  Guest `dbclient` is tested against the guest's own server over
+  127.0.0.1 and against network2's paramiko server on the host. The "fuzz"
+  is 200 crafted connections over the wire against the running server, not
+  a libFuzzer target: Dropbear's own fuzzers need its configure-based
+  build and wrapped file descriptors, which `tools/fuzz_build.py` does not
+  have.
+* **Why:** two independent client implementations; nothing is installed
+  system-wide; only 127.0.0.1 is contacted.
+
+## D-SSH-8: a pty's output is read before its descriptor is closed
+
+* **Choice:** a second source change (`tools/patches/dropbear-2026.94.py`,
+  `check_close()` in `common-channel.c`): when a channel's read and write
+  descriptors are the same (a pty master), it is closed only after the
+  child has exited and the pending output has been read.
+* **Why:** found by `ssh-test pty-session`: `ssh -tt host tty` with
+  standard input at end of file printed nothing (status 0). Dropbear
+  closes the write side on the client's EOF or when the child exits; for a
+  pty that also closed the read side with the output still in it.
+
+## D-SSH-9: an IPv6-only TCP socket no longer blocks an IPv4 one on the port
+
+* **Choice:** `tcp_bind()` (`kernel/net/tcp.c`) ignores a conflicting
+  socket when one of the two is IPv6-only (`IPV6_V6ONLY`) and the other
+  is IPv4, as Linux does.
+* **Why:** Dropbear listens on every address getaddrinfo() returns: `[::]:22`
+  with IPV6_V6ONLY, then `0.0.0.0:22`; the second bind failed with
+  EADDRINUSE, so IPv4 connections were refused (`ssh-test` found it: no
+  banner through the IPv4 port forward). Delivery already honoured
+  V6ONLY (1.5); only the bind check did not.
+
+## D-SSH-10: authorized_keys is read as root
+
+* **Choice:** `seteuid()`/`setegid()` are no-ops in the Dropbear port
+  (`aurora_compat.h`); the pre-authentication process reads
+  `~/.ssh/authorized_keys` as root.
+* **Why:** Aurora has one uid per process (seteuid is setuid), so Dropbear's
+  temporary switch to the user could not be undone ("Failed to revert
+  euid", every public-key login failed). With no symbolic or hard links the
+  path cannot leave the user's home, and Dropbear still checks the owners
+  and modes of the file, `~/.ssh` and the home directory.
+
+## D-SSH-11: 20 concurrent sessions are tested across two users
+
+* **Choice:** `concurrent-20` opens 10 sessions as alice and 10 as bob.
+* **Why:** 0.9h's RLIMIT_NPROC lets a user run 24 processes (soft limit,
+  hard unlimited), and each non-pty session is 2 (Dropbear's session
+  process, the command), so one user gets at most 12 such sessions; with
+  20 sessions the whole system used 51 of the kernel's 64 process slots.
+  Neither limit was changed.

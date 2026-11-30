@@ -266,6 +266,12 @@ int tcp_bind(struct tcb *t, const struct netaddr *a, uint16_t port)
                 continue;
             if (o->state != T_LISTEN && !(o->state == T_CLOSED && o->bound))
                 continue;
+            /* SSH: an IPv6-only socket and an IPv4 one share the port (as
+             * on Linux: Dropbear binds [::]:22 with IPV6_V6ONLY, then
+             * 0.0.0.0:22; the second bind failed, so IPv4 was refused). */
+            if ((o->v6only && (t->v4only || netaddr_is_v4(a))) ||
+                (t->v6only && (o->v4only || netaddr_is_v4(&o->laddr))))
+                continue;
             if (netaddr_is_any(&o->laddr) || netaddr_is_any(a) || netaddr_eq(&o->laddr, a))
                 return AE_ADDRINUSE;
         }
