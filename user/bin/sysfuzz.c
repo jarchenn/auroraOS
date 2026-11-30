@@ -24,6 +24,10 @@
  * header fields) overwritten with random values, and SYS_AIO_ENTER with
  * random counts and short timeouts, all under coverage feedback.
  *
+ * 2.0b: the handle calls (300-319) are in the pool too (dup/reduce/info/
+ * close on live and random values, send/receive over the worker's local
+ * sockets, device/MMIO/IRQ/DMA handles); SYS_HANDLE_SANDBOX is masked.
+ *
  * Markers: @@FUZZ_PROGRESS every second (iterations, corpus size, coverage,
  * ring rounds), @@FUZZ_FINDING on a new UBSan report.
  *
@@ -98,6 +102,9 @@ static int masked(long nr)
     case SYS_THREAD_CREATE:
     /* Could redirect fd 1 (the serial marker channel) onto something else. */
     case SYS_DUP3:
+    /* 2.0b: would close every descriptor but the granted ones (the marker
+     * channel included) and confine the fuzzer. */
+    case SYS_HANDLE_SANDBOX:
         return 1;
     /* Keep the fuzzer process itself alive and benign: no signals to itself
      * or others, no disposition/mask changes, no clock stepping. */
@@ -195,6 +202,11 @@ static void sanitize_block(long nr, long a[ARGS])
             a[2] |= AURORA_O_NONBLOCK; /* never make a descriptor blocking again */
         break;
     case SYS_AIO_ENTER: a[4] = a[4] & 0x1FFFFF; break; /* wait at most ~2 ms, never forever */
+    case SYS_DEVICE_IRQ: a[2] |= AURORA_O_NONBLOCK; break; /* 2.0b: an IRQ read must not wait */
+    case SYS_HANDLE_REDUCE: /* 2.0b: keep the write right of fd 1 (the marker channel) */
+        if (a[0] >= 0 && a[0] < 3)
+            a[0] += 3;
+        break;
     default: break;
     }
 }
@@ -361,8 +373,11 @@ static void *worker_main(void *arg)
         } else {
             do {
                 nr = (long)(xr(&w->seed) % SYS_COUNT_09);
-                if ((xr(&w->seed) & 15) == 0) /* 2.0d: the ring calls, 320-329 */
+                uint64_t pick = xr(&w->seed) & 15;
+                if (pick == 0) /* 2.0d: the ring calls, 320-329 */
                     nr = SYS_AIO_FIRST + (long)(xr(&w->seed) % (SYS_AIO_LAST - SYS_AIO_FIRST + 1));
+                else if (pick == 1) /* 2.0b: the handle calls, 300-319 */
+                    nr = SYS_HANDLE_FIRST + (long)(xr(&w->seed) % (SYS_HANDLE_LAST - SYS_HANDLE_FIRST + 1));
             } while (masked(nr));
             for (int k = 0; k < ARGS; k++)
                 a[k] = rand_arg(w);
