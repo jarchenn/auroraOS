@@ -15,6 +15,10 @@ is the reference; the machine-checked part is in `tests/abi/`.
 What changed in the interfaces at the freeze (for branches that were
 started before it): [changes-1.0.md](changes-1.0.md).
 
+What 2.0 slices supersede, and what the 2.0e compatibility layer must keep
+doing for 1.x binaries: [deprecations.md](deprecations.md). ABI 1.2 (2.0b)
+adds capability handles, calls 300-310 ([../capabilities.md](../capabilities.md)).
+
 ## The rules (D-1.0-20)
 
 1. **1.x may only add.** A 1.x release may add system calls (new numbers),

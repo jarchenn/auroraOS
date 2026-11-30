@@ -1,5 +1,82 @@
 # Handoff
 
+## 2.0b (capability handles) — branch `roadmap-2.0b`, built on `integration-1.6-1.8`
+
+Every descriptor-table entry is now a capability handle: object + rights
+bits (READ, WRITE, MAP, CONTROL, DUP, TRANSFER) + a random 22-bit tag.
+Entries are named by their slot (POSIX descriptor) or a tagged handle value,
+accepted by every call that takes a descriptor; forged, foreign and stale
+values fail with EBADF. Rights only shrink (dup, reduce, IPC passing with
+masks, spawn inheritance, derived device handles) and are checked from one
+table (`kernel/core/handle.c`) by the dispatcher and by the 2.0d ring's
+`prepare()`. New calls 300-310 (ABI 1.2), device/MMIO/IRQ/DMA handles on
+the test-only `capstub` device, and the 1.3 sandbox rebuilt on handles
+(`SYS_HANDLE_SANDBOX`; the `sandbox` tool now leaves the program only 0-2
+and `--keep FD`). Design: `docs/capabilities.md`; decisions D-2.0b-1..11;
+deprecations for 2.0e: `docs/abi/deprecations.md`; evidence and the suite
+matrix: STATUS.md 2.0b. `make caps` (7 scenarios, -smp 1 and 4); `make
+test` gains host suite `handle`; `make fuzz` gains target `handle`.
+
+**For 2.0c (user-space drivers):**
+
+- A driver process gets a device handle (`SYS_DEVICE_OPEN`, root, unsandboxed
+  — or handed one by a supervisor over a local socket) and derives MMIO
+  (`SYS_DEVICE_MMIO` -> memory-region handle, mmap MAP_SHARED), IRQ
+  (`SYS_DEVICE_IRQ`: read = wait + count, write = acknowledge, poll and ring
+  READ work) and DMA buffers (`SYS_DEVICE_DMA`: contiguous, mapped in the
+  device's own `dma_domain_create` domain; `SYS_HANDLE_INFO.dma_addr` is the
+  device address; unmapped with IOTLB invalidation when the last handle and
+  mapping go). Calls 311-319 are reserved for what 2.0c adds (e.g. revoke,
+  map a user buffer for DMA, set a fault handler).
+- To offer a real PCI device: add a `struct hdev` to `find_device()` in
+  `kernel/core/hdev.c` with (1) MMIO regions as memory-region objects over
+  the BAR's physical pages — today `struct shm_obj` owns RAM pages and
+  `shm_put` frees them; device memory needs a flag so the pages are not
+  freed and the user mapping is uncached (`mm_map_shared` maps write-back);
+  (2) `hirq_raise()` called from the device's interrupt handler — it is
+  task-context only today (it wakes sleepers and `file_poll_wake`), so add
+  an IRQ-safe path (count + deferred wake) and line masking until the
+  write that acknowledges; (3) `dma_domain_attach(dev->dom, pci_dev)` after
+  unbinding the kernel driver; (4) the supervisor revoking a crashed
+  driver's handles: closing the driver's table (process exit) already drops
+  MMIO/IRQ/DMA references and unmaps DMA grants.
+- capstub stays test-only (`#ifdef AURORA_TEST`); its "DMA" models a device
+  through `dma_lookup`, which is also what the 2.0c malicious-driver test
+  can use to show a fault.
+
+**For 2.0e (compatibility):** 2.0b removed nothing and every 1.x way of
+creating a descriptor gives full default rights, so 1.x binaries cannot
+observe a difference (`make conformance` runs the pinned 1.0 binaries:
+see STATUS). What 2.0b supersedes (`AURORA_SB_APPLY` path grants that keep
+every descriptor; `aurora_msg` passing) is in `docs/abi/deprecations.md`
+with what 2.0e must keep doing.
+
+**Merge notes for the integration branch:**
+
+- **Never write `p->fds[i].f` directly.** Entries need rights and a tag:
+  use `proc_fd_install` (default rights of the object), `proc_fd_install_r`
+  (explicit rights; received/duplicated handles) or `proc_fd_place`
+  (dup3-style into a given slot). Code that looks a descriptor up keeps
+  using `proc_fd_get` (it decodes handle values); code that needs a right
+  uses `proc_handle_get(p, fd, rights, &err)`. Index the table only with
+  the slot `proc_fd_slot()` returns, never with the user's value (it may be
+  a handle value).
+- **A new descriptor-taking system call** gets a row in `sys_table`
+  (`kernel/core/handle.c`) and in the host test `syscall_rights_table`; a
+  new ring opcode a case in `handle_aio_rights`. 1.1's calls 280-299 (not
+  in this base) need rows if they take descriptors.
+- `local_send`/`local_recv` gained parameters (masks; rights out, handle
+  values); `struct vma` gained `deny`; `struct shm_obj` gained `hflags`,
+  `dma_addr`, `release`, `priv`; `struct file` gained `hdev`, `hirq`; file
+  kinds `FK_DEVICE`, `FK_IRQ`.
+- `AURORA_ABI_MINOR` is 2 here; if another branch also raised it, take the
+  larger and keep both comments. The 1.1 table (`tests/abi/abi-1.1.h`) was
+  never written on this base; `abi_freeze.py --check` lists the additions.
+- `sys_sandbox` was split (`sandbox_enter`); a merge touching 1.3's
+  `sys_users.c` will conflict textually there only.
+- The display server is unchanged; it attaches its back buffer with a
+  handle that must have MAP and READ (always true today).
+
 ## 2.2 (Bluetooth audio) — branch `roadmap-2.2`, built on `roadmap-2.1`
 
 Aurora is an A2DP source: it pairs headphones/speakers (SSP Just Works,

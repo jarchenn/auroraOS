@@ -50,10 +50,18 @@ the kernel's minor number is at least its own.
 | 240-253 | 1.5 | dual-stack sockets, packet filter |
 | 260-263 | 1.3 | accounts, authentication, sandbox, audit |
 | 280-299 | reserved for 1.1 (self-hosting) | |
-| 320-322 | reserved for 2.0d (asynchronous I/O rings) | |
+| 300-310 | 2.0b (ABI 1.2) | capability handles: dup/reduce/info/close, send/receive, sandbox, device/MMIO/IRQ/DMA handles ([../capabilities.md](../capabilities.md)); 311-319 reserved for 2.0c |
+| 320-322 | 2.0d (ABI 1.1) | asynchronous I/O rings; 323-329 reserved |
 
-Numbers are never reused. `SYS_COUNT`, `SYS_COUNT_09` and `SYS_COUNT_14`
-are range markers of the source, not calls and not part of the ABI.
+Numbers are never reused. `SYS_COUNT`, `SYS_COUNT_09`, `SYS_COUNT_14`,
+`SYS_AIO_FIRST/LAST` and `SYS_HANDLE_FIRST/LAST` are range markers of the
+source, not calls and not part of the ABI.
+
+**Descriptors are handles (2.0b).** Every argument documented as a
+descriptor also accepts a handle value (`AURORA_HANDLE_TAG` set, see
+[../capabilities.md](../capabilities.md)); an entry lacking a right the
+call needs gives `EACCES` (`EBADF` where POSIX says so). Deprecations for
+2.0e: [deprecations.md](deprecations.md).
 
 ## errno values
 

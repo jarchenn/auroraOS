@@ -114,7 +114,7 @@ log.
 ## Sandboxes
 
 `sandbox [--ro DIR] [--rw DIR] [--dev DEVICE] [--net] [--display] [--ipc]
-PROGRAM [ARGS]` starts a program with only these grants (`/system` is
+[--keep FD] PROGRAM [ARGS]` starts a program with only these grants (`/system` is
 added read-only unless `--no-system`). The kernel object behind it
 (`SYS_SANDBOX`) holds up to 8 directories with read and/or write access,
 up to 8 device paths and three flags.
@@ -138,8 +138,17 @@ up to 8 device paths and three flags.
   reach processes in the same sandbox or in sandboxes started from it.
 * **Always allowed:** `/dev/null`, `/dev/zero`, `/dev/random`,
   `/dev/urandom` and the controlling terminal `/dev/tty`, and every
-  descriptor the program already holds (inherited or received over a
-  local socket): descriptors are capabilities.
+  handle the program holds within its rights (granted at launch or
+  received over a local socket): descriptors are capability handles
+  (2.0b, [capabilities.md](capabilities.md)).
+* **On handles (2.0b).** The `sandbox` tool starts the program through
+  `SYS_HANDLE_SANDBOX`: each `--ro`/`--rw` directory (and `/system`) is
+  granted as a directory handle, whose rights bound the grant (a directory
+  handle opened inside a read-only grant has no write right, so it cannot
+  become a write grant), and the program holds only standard input, output
+  and error plus `--keep FD`; every other handle of the launcher is
+  closed. 1.x programs calling `AURORA_SB_APPLY` keep the 1.3 behaviour
+  (path grants, nothing closed; deprecated, [abi/deprecations.md](abi/deprecations.md)).
 * **Denials** return `EACCES` (`EPERM` for widening and privileged
   calls) and are written to the audit log, at most 64 per sandbox (then
   one line saying the rest is not logged), so a looping program cannot

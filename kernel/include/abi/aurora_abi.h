@@ -191,7 +191,7 @@ enum aurora_syscall {
     SYS_AIO_ENTER = 321,    /* (ring, to_submit, min_complete, flags, int64 timeout_ns) -> SQEs consumed */
     SYS_AIO_STATS = 322,    /* (ring, struct aurora_aio_stats *) */
     SYS_AIO_FIRST = 320,
-    SYS_AIO_LAST = 329,     /* 323-329 reserved for 2.0b/2.0c (handles, registered buffers) */
+    SYS_AIO_LAST = 329,     /* 323-329 reserved for 2.0c (registered buffers) */
 };
 
 /* errno values (negated in system call results). Identical to newlib. */
@@ -1253,8 +1253,8 @@ struct aurora_audit_stats {
  * cq_head that makes the CQ look over-full as a full CQ.
  *
  * Every SQE produces exactly one CQE carrying its user_data. Objects are
- * named by descriptor (fd), resolved when the SQE is consumed (2.0b will
- * accept capability handles in the same field). Operations that would wait
+ * named by descriptor (fd), resolved when the SQE is consumed (2.0b: or by
+ * handle value, with the rights the operation needs). Operations that would wait
  * (data not there yet, a timer) are parked in the kernel and make progress
  * whenever a thread of the owning process is inside SYS_AIO_ENTER; there is
  * no kernel worker thread. CONNECT and FSYNC run to completion inside

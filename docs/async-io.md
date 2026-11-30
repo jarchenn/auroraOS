@@ -20,7 +20,7 @@ Decisions: D-2.0d-1..12 in [decisions.md](decisions.md).
 | 320 | `SYS_AIO_SETUP` | `struct aurora_aio_params *` | ring descriptor |
 | 321 | `SYS_AIO_ENTER` | ring, `to_submit`, `min_complete`, `flags` (0), `int64 timeout_ns` | SQEs consumed |
 | 322 | `SYS_AIO_STATS` | ring, `struct aurora_aio_stats *` | 0 |
-| 323-329 | reserved | for 2.0b/2.0c (handles, registered buffers) | `ENOSYS` |
+| 323-329 | reserved | for 2.0c (registered buffers) | `ENOSYS` |
 
 `SYS_AIO_SETUP` takes `sq_entries` (a power of two, 1..1024) and optionally
 `cq_entries` (0 = twice the SQ; otherwise a power of two ≥ the SQ, ≤ 4096),
@@ -87,7 +87,7 @@ descriptor operations.
 struct aurora_aio_sqe {          /* 64 bytes */
     uint8_t opcode, flags;       /* AURORA_AIO_OP_*, AURORA_AIO_SQE_NOWAIT */
     uint16_t reserved0;          /* 0 */
-    int32_t fd;                  /* the object, by descriptor (2.0b: or handle) */
+    int32_t fd;                  /* the object, by descriptor or handle value (2.0b) */
     uint64_t off, addr;
     uint32_t len, op_flags;
     uint64_t user_data;          /* returned in the CQE */
@@ -231,6 +231,18 @@ both cases; for the file, where a system call is cheap, the time per I/O
 drops modestly; for the local socket, where every plain `write` wakes the
 poll wait queue and the scheduler switches tasks ~3.7 times per I/O, the ring
 batches those wakeups (0.12 switches per I/O) and is 6-8x faster.
+
+## Handles (2.0b, done)
+
+`sqe.fd` takes a descriptor or a handle value (no SQE flag: handle values
+have bit 30 set and cannot be descriptor numbers). `prepare()` resolves it
+with `proc_handle_get` and requires the rights `handle_aio_rights()` gives
+for the opcode (READ for READ/RECV/ACCEPT, WRITE for WRITE/SEND/FSYNC,
+CONTROL for CONNECT; none for POLL), the same table module as the system
+calls, so a ring operation never needs less than the matching call; a
+missing right completes the SQE with `-EACCES` (`-EBADF` as POSIX for an
+access mode the open file lacks). IRQ handles work as ring READ targets
+(they park until the interrupt). D-2.0b-8, `docs/capabilities.md`.
 
 ## For 2.0b (handles) and 2.0c (user-space drivers)
 

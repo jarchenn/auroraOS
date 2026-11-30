@@ -3190,3 +3190,167 @@ passphrase) has to work with a pointing device alone.
   Making CLOCK_MONOTONIC itself use the HPET would change every program's
   timing at once; that belongs to a timekeeping change of its own (merge
   note in HANDOFF.md).
+
+## D-2.0b-1: the descriptor table is the handle table
+
+* **Choice:** a handle is an entry of the 0.6 descriptor table extended with
+  rights bits and a tag (`struct fdesc` in `core/handle.h`). The entry has
+  two names: its slot (the POSIX descriptor) and a handle value. Every call
+  that takes a descriptor accepts either; no second table, no second
+  namespace, no new object model.
+* **Why:** the roadmap's incremental path ("an fd table entry = object +
+  rights"). Every 1.x program and every 1.x call keeps working unchanged
+  (they never see a right they lack: every 1.x way of creating an entry
+  gives the full default rights), descriptor passing, spawn inheritance and
+  the 2.0d ring already move entries around, and `struct file` already is
+  the reference-counted kernel object every kind (file, socket, memory
+  region, ring) hangs from. A separate handle table would have needed a
+  translation at every call site and a second lifetime rule.
+
+## D-2.0b-2: handle values carry a random 22-bit tag
+
+* **Choice:** value = `AURORA_HANDLE_TAG (bit 30) | tag << 8 | slot`; the
+  tag is random (`file_random64`), nonzero, drawn whenever a slot is
+  filled, and never equal to the slot's previous tag. A value resolves only
+  if the slot is live and has exactly that tag.
+* **Why:** values must fit the `int32` descriptor fields frozen in 1.0
+  (`pollfd.fd`, `sqe.fd`, the `aurora_msg` arrays, `aurora_display_attach.fd`),
+  so a 64-bit sparse name or a pointer was not possible without breaking
+  those structures. A per-fill random tag makes a forged or guessed value
+  fail (1 in 4 million per try), a value from another process fail (tables
+  are per process and tags are independent), and a closed value stay dead
+  after its slot is reused, which a plain slot number cannot do. A
+  generation counter would have been guessable by counting.
+* **Limit:** descriptor numbers stay valid names (POSIX requires
+  lowest-free-slot reuse); they carry no tag. A "handles only" process mode
+  is a candidate for 2.x (deprecation list).
+
+## D-2.0b-3: six rights, one table, checked before the call
+
+* **Choice:** READ, WRITE, MAP, CONTROL, DUP, TRANSFER. Which call needs
+  which right on which argument is one array in `core/handle.c`
+  (`handle_sys_rights`, special cases for `fcntl` and `mmap`), checked once
+  in `syscall_dispatch` under the BKL before the call runs; the call then
+  finds the same entry. Missing right: `EACCES`, except READ/WRITE that the
+  open file's access mode lacks too, which stays POSIX's `EBADF`. A handle
+  that does not resolve is left to the call (its usual EBADF/ENOTSOCK).
+  Other checks sit where the object is used: `TRANSFER` in `local_send`
+  (both send paths) and spawn, `MAP|READ` in the display attach, and
+  `vma.deny` so `mprotect` cannot add a write the mapping's handle lacked.
+* **Why:** one auditable place instead of ~40 call sites, and the host
+  tests check the table itself. Few, coarse rights match what 2.0c needs
+  (map device memory, wait for IRQs, control the device) and what a
+  sandbox needs; per-operation bits (seek, stat, chmod...) would add ABI
+  without a user.
+
+## D-2.0b-4: rights only shrink
+
+* **Choice:** dup/dup3/F_DUPFD copy the rights; `SYS_HANDLE_DUP` and
+  `SYS_HANDLE_SEND` apply a mask; `SYS_HANDLE_REDUCE` clears bits in place;
+  1.x `SYS_SENDMSG` passes the sender's rights; spawn passes only entries
+  with TRANSFER, with their rights; derived device handles get
+  `intrinsic & parent`. No call sets a bit. fork copies the table.
+* **Why:** the acceptance criterion. The host tests check dup/reduce
+  exhaustively over every rights/mask pair, a randomized two-table model
+  (300,000 steps) and the fuzz target check that no entry ever has a bit
+  its object was minted without; `captest rights/ipc/ring/device` check it
+  in the kernel.
+
+## D-2.0b-5: the 1.3 sandbox rebuilt on handles
+
+* **Choice:** `SYS_HANDLE_SANDBOX(sb, grants, n)`: directory grants are
+  directory handles the caller holds (`AURORA_HG_DIR`, access bounded by
+  the handle's READ/WRITE rights, the handle needs TRANSFER, `sb->ndirs`
+  must be 0); afterwards every handle not named with `AURORA_HG_KEEP` is
+  closed and kept ones are reduced by their mask. Validation happens before
+  anything changes; narrowing is still checked against the current sandbox
+  (`sb_subset`, `sandbox-widen` audit). The kernel keeps the grants as
+  path + access in `struct sandbox` (the path a directory handle was opened
+  with), so all 1.3 checks (open, stat, create, exec, ...) are unchanged.
+  The `sandbox` tool uses the new call and keeps 0-2 (+ `--keep FD`).
+* **Why:** "a sandboxed app holds only the handles it was granted at
+  launch": in 1.3 it kept every inherited descriptor. Building grants from
+  handles means a grant can never exceed what the launcher itself holds
+  (inside a read-only sandbox, a directory handle is minted without WRITE,
+  so `sandbox --ro X sandbox --rw X` fails at the handle, not only at
+  `sb_subset`). `AURORA_SB_APPLY` keeps its 1.x meaning for 1.x binaries
+  (deprecation list).
+* **Not done:** device grants (`--dev`) and the service grants
+  (`--net`, `--display`, `--ipc`) are still path/flag policy checked when
+  a handle is minted; turning them into handles (a pre-connected display
+  socket, a network capability) is listed for 2.x.
+
+## D-2.0b-6: uid and mode bits decide the starting rights only
+
+* **Choice:** the existing 0.6/1.3 checks (mode bits, uid, sandbox paths)
+  run when a handle is minted and decide its rights; afterwards only the
+  rights are checked. New: a directory handle gets WRITE when the minter
+  could write there; a device handle can be minted only by root outside a
+  sandbox, but whoever is handed one may use it.
+* **Why:** the roadmap's "uid and mode bits become a policy layer on top".
+  The per-description access-mode checks inside the file code stay (they
+  agree with the rights by construction) so POSIX error codes are kept.
+
+## D-2.0b-7: device, MMIO, IRQ and DMA handles, tested with a stub
+
+* **Choice:** `core/hdev.c`: a device (`struct hdev`) has MMIO regions
+  (memory-region handles, `FK_SHM` with `AURORA_HINFO_MMIO`), IRQ lines
+  (`FK_IRQ`: read waits and returns the count, write acknowledges, poll and
+  ring reads work) and its own DMA domain (`dma_domain_create`); a DMA
+  buffer is physically contiguous memory mapped into that domain, unmapped
+  through `shm_obj.release` before its pages are freed. The only device in
+  2.0b is `capstub` (test builds), a software device whose "DMA" goes
+  through `dma_lookup` on its domain (and, without an IOMMU, its own grant
+  list).
+* **Why:** the roadmap gives 2.0b the handles and 2.0c the driver
+  framework. The stub tests the handle semantics (rights, derivation,
+  passing, revocation of a DMA grant on release) on every QEMU machine,
+  with and without VT-d (`AURORA_TEST_IOMMU=1` gives an IOVA, not a
+  physical address). Real MMIO needs uncached, non-RAM pages in a
+  memory-region object and the IRQ path needs `hirq_raise` from interrupt
+  context; both are 2.0c work (HANDOFF).
+
+## D-2.0b-8: the ring needs no handle flag
+
+* **Choice:** `sqe.fd` takes a descriptor or a handle value as is;
+  `prepare()` resolves it with `proc_handle_get` and the rights of
+  `handle_aio_rights(opcode)` (the same module as the system calls).
+* **Why:** the 2.0d handoff suggested an SQE flag; handle values are
+  disjoint from descriptor numbers (bit 30), so a flag would only add a
+  way to get it wrong. The host test checks that each ring operation needs
+  exactly the rights of the matching system call.
+
+## D-2.0b-9: ABI 1.2, additive; deprecations recorded for 2.0e
+
+* **Choice:** calls 300-310 (311-319 reserved for 2.0c), the rights and
+  `AURORA_HK_*` constants, `struct aurora_handle_info`, `aurora_hmsg`,
+  `aurora_handle_grant`, the capstub ioctls; `AURORA_ABI_MINOR` 2. Nothing
+  frozen in 1.0 changes (`abi_freeze.py --check` holds), the pinned 1.0
+  binaries run (`make conformance`), and abitest issues every new call.
+  What 2.0b supersedes is listed in `docs/abi/deprecations.md`.
+* **Why:** 2.0 may break the ABI only through 2.0e's compatibility layer;
+  2.0b did not need to break anything, so it does not, and leaves the
+  removal decisions to 2.0e with a list.
+
+## D-2.0b-10: how it is tested
+
+* **Choice:** `make caps` (`tools/caps_test.py`, `captest`) at -smp 1 and
+  4: forged/foreign/stale values, rights through dup/reduce/IPC/ring/spawn/
+  mmap, device handles, the sandbox; plus `caps-garbage`, an in-guest
+  model check of 200,000 random handle calls (forged and stale values
+  included). Host suite `handle` (exhaustive and randomized table checks)
+  and the libFuzzer/deterministic target `handle` over the table and
+  handle passing between two tables.
+* **Why:** the acceptance criteria are negative ("cannot use", "cannot
+  raise"); each needs both a directed test in the real kernel and a
+  randomized one against a model.
+
+## D-2.0b-11: windows are reached through handles, not kernel window objects
+
+* **Choice:** no kernel "window" object. A window is the display server's
+  object; a client reaches it through its connection (a `LOCAL` handle) and
+  its surfaces through `MEMORY` handles it passes over that connection, so
+  passing rights and reducing them work for windows as for anything else.
+  The display server attaches its back buffer only with MAP and READ.
+* **Why:** windows have lived in the user-space display server since 0.7;
+  a kernel window object would move compositing policy into the kernel.
