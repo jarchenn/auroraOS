@@ -1499,7 +1499,7 @@ struct aurora_device_info {
     uint32_t pio_size;      /* bytes of the I/O BAR (0: none) */
     uint32_t irq_mode;      /* 1 MSI-X, 2 MSI, 3 INTx (not forwarded: nirq = 0), 0 none */
     uint32_t remapping;     /* 1: the IOMMU confines this device's DMA */
-    uint32_t spare0;
+    uint32_t spare0, spare1; /* spare1: no implicit hole before mmio_size (abi_freeze --holes) */
     uint64_t mmio_size[2];
     uint64_t binds, crashes, replayed, dropped, fallbacks, faults, irqs, requests;
     uint64_t spare[4];
@@ -1554,6 +1554,7 @@ struct aurora_drv_ring {
     uint8_t mac[6];         /* net */
     uint8_t pad[2];
     uint32_t test_crash;    /* test builds: crash on this request number (1-based), 0 = never */
+    uint32_t spare0;        /* no implicit hole before generation */
     uint64_t generation;    /* bindings of this device so far */
     uint64_t spare[8];
 };
