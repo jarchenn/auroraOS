@@ -157,6 +157,8 @@ HOST_TEST_SOURCES = [
     "kernel/drivers/iopt.c",        # 2.0a
     "kernel/core/aio_ring.c",       # 2.0d
     "kernel/core/handle.c",         # 2.0b
+    "kernel/core/drv_ring.c",       # 2.0c
+    "user/drv/policy.c",            # 2.0c (supervisor policy)
 ]
 
 
@@ -354,6 +356,15 @@ def build_user(variant: str) -> dict:
             print(f"  ULD {rel(elf)}")
             userland.link_program(objs, elf, script)
         out[name] = elf
+    # 2.0c: the driver supervisor and the user-space drivers (user/drv).
+    for name, srcs in DRV_PROGRAMS.items():
+        objs = [compile_obj(cc, flags + ["-I", str(ROOT / "user/drv")], ROOT / s, objdir, force) for s in srcs]
+        elf = udir / name
+        deps = objs + [script] + libs
+        if not elf.exists() or any(d.stat().st_mtime > elf.stat().st_mtime for d in deps):
+            print(f"  ULD {rel(elf)}")
+            userland.link_program(objs, elf, script)
+        out[name] = elf
     for name, elf in userland.build_ports(variant).items():
         out[name] = elf
     out.update(build_gui(variant, cc, flags, udir, force))
@@ -378,6 +389,11 @@ BT_LIB = ["user/bt/hci.c", "user/bt/l2cap.c", "user/bt/att.c", "user/bt/smp.c", 
           "user/bt/hidmap.c", "user/bt/host.c", "user/bt/bond.c", "user/bt/btcrypto.c",
           "kernel/drivers/hid_parse.c"]
 BT_PROGRAMS = {"btd": ["user/bt/btd.c", "user/bt/btaudio.c", "user/bt/bondstore.c"] + BT_LIB}
+# 2.0c: user-space drivers and their supervisor
+DRV_PROGRAMS = {"drvsup": ["user/drv/drvsup.c", "user/drv/policy.c", "user/drv/drv.c"],
+                "nvmed": ["user/drv/nvmed.c", "user/drv/drv.c"],
+                "vnetd": ["user/drv/vnetd.c", "user/drv/drv.c"],
+                "evildrv": ["user/drv/evildrv.c", "user/drv/drv.c"]}
 
 
 # 0.7 desktop: the display server and the apps, all user processes. They

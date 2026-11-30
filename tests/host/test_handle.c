@@ -155,10 +155,12 @@ TEST(syscall_rights_table)
         { SYS_SENDTO2, AURORA_RIGHT_WRITE }, { SYS_RECVFROM2, AURORA_RIGHT_READ },  { SYS_SOCKOPT, AURORA_RIGHT_CONTROL },
         { SYS_HANDLE_DUP, AURORA_RIGHT_DUP }, { SYS_HANDLE_SEND, AURORA_RIGHT_WRITE }, { SYS_HANDLE_RECV, AURORA_RIGHT_READ },
         { SYS_DEVICE_MMIO, AURORA_RIGHT_CONTROL }, { SYS_DEVICE_IRQ, AURORA_RIGHT_CONTROL },
-        { SYS_DEVICE_DMA, AURORA_RIGHT_CONTROL },
+        { SYS_DEVICE_DMA, AURORA_RIGHT_CONTROL }, { SYS_DEVICE_RING, AURORA_RIGHT_CONTROL }, /* 2.0c */
+        { SYS_DEVICE_PIO, AURORA_RIGHT_CONTROL }, { SYS_DEVICE_CTL, AURORA_RIGHT_CONTROL },
         /* no right needed: lseek, fstat, close, poll, handle info/reduce/close, ring stats */
         { SYS_LSEEK, 0 }, { SYS_FSTAT, 0 }, { SYS_CLOSE, 0 }, { SYS_POLL, 0 }, { SYS_HANDLE_INFO, 0 },
         { SYS_HANDLE_REDUCE, 0 }, { SYS_HANDLE_CLOSE, 0 }, { SYS_AIO_STATS, 0 }, { SYS_OPEN, 0 }, { SYS_GETPID, 0 },
+        { SYS_DEVICE_INFO, 0 }, { SYS_DRV_SUPERVISE, 0 },
     };
     for (unsigned i = 0; i < sizeof want / sizeof want[0]; i++) {
         CHECK_EQ(handle_sys_rights(want[i].nr, args, &ai), want[i].r);
