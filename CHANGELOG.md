@@ -40,6 +40,11 @@ results come from QEMU, none from real hardware.
 - A process can hold 8,192 memory mappings (was 64, 1.0 known issue K-28).
 - drvsup starts the user-space drivers with default signal actions.
 - Both kernel heaps give their free top back (the 1.0 trim covered one).
+- A user-space driver can no longer take its device back while the system
+  suspends (the NVMe controller then failed to resume).
+- The search service keeps its key across logins (it rewrote ~/.searchkey).
+- `update download` resuming a partial file no longer needs room for both
+  copies on the boot partition.
 - The syscall fuzzer no longer kills itself (all setup before any fuzz
   call, `setrlimit` masked), and its harness fails the run when the fuzzer
   exits or prints no progress for 180 s (1.0 triage T-17).
