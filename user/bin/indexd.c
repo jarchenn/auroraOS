@@ -267,14 +267,27 @@ static int service(void)
         fprintf(stderr, "indexd: cannot listen on %s: %s\n", name, strerror(errno));
         return 1; /* one per user (a second login of the same user) */
     }
-    /* The key: random, readable by this user only. */
+    /* The key: random, readable by this user only. An existing key file
+     * (this user's, mode 0600, KEY_LEN hex digits) is kept, so /home does not
+     * change on every login (final integration: upgrade_test saw .searchkey
+     * change across a reboot as a changed user file). */
+    char kp[256];
+    key_path(kp, sizeof kp);
+    struct stat ks;
+    int ofd = open(kp, O_RDONLY | O_CLOEXEC);
+    bool reuse = ofd >= 0 && fstat(ofd, &ks) == 0 && S_ISREG(ks.st_mode) && ks.st_uid == getuid() &&
+                 (ks.st_mode & 0777) == 0600 && ks.st_size == KEY_LEN && read(ofd, key, KEY_LEN) == KEY_LEN;
+    for (int i = 0; reuse && i < KEY_LEN; i++)
+        reuse = (key[i] >= '0' && key[i] <= '9') || (key[i] >= 'a' && key[i] <= 'f');
+    if (ofd >= 0)
+        close(ofd);
+    if (reuse)
+        goto keyed;
     uint8_t raw[KEY_LEN / 2];
     if (aurora_getrandom(raw, sizeof raw, 0) != (long)sizeof raw)
         return 1;
     for (int i = 0; i < KEY_LEN / 2; i++)
         snprintf(key + 2 * i, 3, "%02x", raw[i]);
-    char kp[256];
-    key_path(kp, sizeof kp);
     unlink(kp);
     int kfd = open(kp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
     if (kfd < 0 || write(kfd, key, KEY_LEN) != KEY_LEN) {
@@ -282,6 +295,8 @@ static int service(void)
         return 1;
     }
     close(kfd);
+keyed:
+    key[KEY_LEN] = 0;
     paths = calloc(MAX_ENTRIES, sizeof *paths);
     int efd = open("/dev/fsevents", O_RDONLY | O_CLOEXEC | O_NONBLOCK); /* before the scan: nothing is missed */
     if (!paths || efd < 0) {

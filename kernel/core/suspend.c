@@ -101,7 +101,7 @@ static bool freeze_tasks(uint32_t timeout_ms)
     return ok;
 }
 
-int suspend_enter(void)
+static int enter_s3(void)
 {
     if (!suspend_supported()) {
         fail("S3 not supported");
@@ -215,4 +215,11 @@ int suspend_enter(void)
     if (errs)
         str_copy(stats.last_error, "a driver failed to resume", sizeof stats.last_error);
     return errs ? AE_IO : 0;
+}
+
+int suspend_enter(void)
+{
+    int r = enter_s3();
+    udrv_suspend_end(); /* drivers may claim their devices again */
+    return r;
 }

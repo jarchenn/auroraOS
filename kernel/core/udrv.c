@@ -286,12 +286,19 @@ static void on_fault(void *ctx, const struct dma_fault *f)
     revoke(u, "made the device DMA outside its grants", true);
 }
 
+/* Set from udrv_suspend() until suspend_enter() returns: a driver that was
+ * stopped for suspend (its SIGKILL still pending) or one the supervisor
+ * just started must not take the device back while the in-kernel driver
+ * suspends it (final integration: nvmed re-bound after the revoke, and the
+ * kernel's NVMe suspend and resume then timed out, power-iommu cycle 17). */
+static bool suspending;
+
 static int claim(struct hdev *hd, struct process *p)
 {
     struct udrv *u = hd->priv;
     if (u->owner == p)
         return 0;
-    if (u->owner)
+    if (u->owner || suspending)
         return AE_BUSY;
     struct hbind *b = kzalloc(sizeof *b);
     if (!b)
@@ -344,6 +351,7 @@ void udrv_process_exit(struct process *p)
 
 void udrv_suspend(void)
 {
+    suspending = true;
     for (int i = 0; i < ndevs; i++) {
         struct udrv *u = &devs[i];
         if (!u->k || u->state == AURORA_DSTATE_KERNEL)
@@ -352,6 +360,8 @@ void udrv_suspend(void)
         rebind_kernel(u, "suspend");
     }
 }
+
+void udrv_suspend_end(void) { suspending = false; }
 
 /* ---- the ring --------------------------------------------------------------- */
 

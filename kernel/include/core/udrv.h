@@ -45,6 +45,8 @@ void udrv_process_exit(struct process *p);
  * before the devices are suspended (the driver process is killed; the
  * supervisor starts it again after resume). */
 void udrv_suspend(void);
+/* suspend_enter() is done (resumed or failed): devices may be claimed again. */
+void udrv_suspend_end(void);
 /* /dev/drivers and the boot message. */
 void udrv_init_nodes(void);
 

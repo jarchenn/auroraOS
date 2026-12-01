@@ -600,16 +600,28 @@ def s_app_music(d):
     d.g.wait_for(r"@@MUSIC paused=1", timeout=10, since=since)
     d.g.type_text(" ")
     d.g.wait_for(r"@@MUSIC paused=0", timeout=10, since=since)
+    s_n = d.g.mark()
     d.g.type_text("n")
-    d.g.wait_for(r"@@MUSIC play index=1 ", timeout=10, since=since)
-    # track 1 plays to its end; the next one starts by itself
-    d.g.wait_for(r"@@MUSIC end index=1 status=0", timeout=60, since=since)
-    d.g.wait_for(r"@@MUSIC play index=2 ", timeout=10, since=since)
-    d.g.type_text("x")
-    d.g.wait_for(r"@@MUSIC stop index=2", timeout=10, since=since)
+    # N stops the current track. Track 1 lasts 1.5 s, so under TCG it can end
+    # by itself (and track 2 start) before the key arrives; then N skips track 2.
+    skipped = int(d.g.wait_for(r"@@MUSIC stop index=(\d+)", timeout=10, since=s_n).group(1))
+    if skipped == 0:
+        d.g.wait_for(r"@@MUSIC play index=1 ", timeout=10, since=s_n)
+        # track 2 plays to its end; the next one starts by itself
+        d.g.wait_for(r"@@MUSIC end index=1 status=0", timeout=60, since=s_n)
+        d.g.wait_for(r"@@MUSIC play index=2 ", timeout=10, since=s_n)
+        d.g.type_text("x")
+        d.g.wait_for(r"@@MUSIC stop index=2", timeout=10, since=s_n)
+        how = "N skipped, track 2 played to its end (play exited 0) and track 3 followed, X stopped"
+    else:
+        check(skipped == 1, f"N stopped track index {skipped}")
+        d.g.wait_for(r"@@MUSIC end index=0 status=0", timeout=10, since=since)
+        d.g.wait_for(r"@@MUSIC play index=2 ", timeout=10, since=s_n)
+        d.g.wait_for(r"@@MUSIC end index=2 status=0", timeout=60, since=s_n)
+        how = ("track 1 played to its end (play exited 0) and track 2 followed before N arrived, N skipped to "
+               "track 3, which played to its end")
     close_all(d)
-    return "; ".join(r) + "; Enter played track 1 (play reported the file), Space paused and resumed, N skipped, " \
-                          "track 2 played to its end (play exited 0) and track 3 followed, X stopped"
+    return "; ".join(r) + "; Enter played track 1 (play reported the file), Space paused and resumed, " + how
 
 
 CODE_LINES = ["#include <stdio.h>", "/* demo */", "int main(void)", "{", "\tprintf(\"hi %d\\n\", 42);", "return 0;"]

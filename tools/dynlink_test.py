@@ -115,9 +115,11 @@ def main():
         g.stop()
     if log is not None:
         log = log[log.index("DL_BEGIN\n"):]
-        # Kernel and desktop markers interleave with the script's output.
+        # Kernel and desktop markers interleave with the script's output (since
+        # the final integration also the kernel heap's growth log and 2.4's
+        # indexd, which the display server starts at login).
         log = "".join(l + "\n" for l in log.split("\n")
-                      if l and not re.match(r"(@@|proc: |display: |AURORA_|\[)", l))
+                      if l and not re.match(r"(@@|proc: |display: |AURORA_|\[|heap: |indexd: )", l))
         (work / "serial-dl.txt").write_text(log)
         buggy = section(log, "DL_BUGGY", "DL_FIXED")
         fixed = section(log, "DL_FIXED", "DL_CRC_AFTER")
