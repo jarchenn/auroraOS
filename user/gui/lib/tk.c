@@ -47,7 +47,20 @@ void tk_set_text(struct tk_widget *w, const char *text)
 
 static bool focusable(const struct tk_widget *w)
 {
-    return w->visible && w->enabled && (w->kind == TK_FIELD || w->kind == TK_LIST || w->kind == TK_BUTTON);
+    /* 1.6: menu buttons too (keyboard navigation) */
+    return w->visible && w->enabled &&
+           (w->kind == TK_FIELD || w->kind == TK_LIST || w->kind == TK_BUTTON || w->kind == TK_MENU);
+}
+
+/* 1.6: the keyboard focus indicator; in high contrast a solid 2 px ring. */
+static void focus_ring(struct surface *s, struct rect r, int32_t radius)
+{
+    if (g_theme->mode == THEME_CONTRAST) {
+        draw_round_frame(s, rect_inset(r, -2), radius + 2, g_theme->focus_ring, 255);
+        draw_round_frame(s, rect_inset(r, -3), radius + 3, g_theme->focus_ring, 255);
+    } else {
+        draw_round_frame(s, rect_inset(r, -2), radius + 2, g_theme->accent, 90);
+    }
 }
 
 void tk_focus(struct tk_panel *p, struct tk_widget *w)
@@ -115,9 +128,31 @@ static void draw_field(struct surface *s, struct tk_widget *w, bool focused, boo
     draw_round_frame(s, r, 5, focused ? t->accent : t->field_border, 255);
     if (focused)
         draw_round_frame(s, rect_inset(r, -2), 7, t->accent, 70);
-    size_t len = strlen(w->text);
+    /* A password field shows one '*' per character; offsets use the mask. */
+    char masked[TK_TEXT_MAX];
+    const char *shown = w->text;
+    size_t caret = w->caret, anchor = w->anchor;
+    if (w->secret) {
+        size_t m = 0;
+        for (size_t i = 0; w->text[i] && m + 1 < sizeof masked; i++) {
+            if (((unsigned char)w->text[i] & 0xC0) == 0x80)
+                continue;
+            if (i < w->caret)
+                caret = m + 1;
+            if (i < w->anchor)
+                anchor = m + 1;
+            masked[m++] = '*';
+        }
+        masked[m] = 0;
+        if (w->caret == 0)
+            caret = 0;
+        if (w->anchor == 0)
+            anchor = 0;
+        shown = masked;
+    }
+    size_t len = strlen(shown);
     int32_t inner = r.w - 16;
-    int32_t cx = text_offset(FONT_UI, w->text, len, w->caret);
+    int32_t cx = text_offset(FONT_UI, shown, len, caret);
     if (cx - w->scroll_x > inner)
         w->scroll_x = cx - inner;
     if (cx < w->scroll_x)
@@ -125,15 +160,15 @@ static void draw_field(struct surface *s, struct tk_widget *w, bool focused, boo
     struct rect old = s->clip;
     surface_set_clip(s, rect_intersect(old, rect_inset(r, 3)));
     int32_t tx = r.x + 8 - w->scroll_x, ty = r.y + (r.h - text_height(FONT_UI)) / 2;
-    if (w->has_sel && w->anchor != w->caret) {
-        size_t a = MIN(w->anchor, w->caret), b = MAX(w->anchor, w->caret);
-        int32_t xa = text_offset(FONT_UI, w->text, len, a), xb = text_offset(FONT_UI, w->text, len, b);
+    if (w->has_sel && anchor != caret) {
+        size_t a = MIN(anchor, caret), b = MAX(anchor, caret);
+        int32_t xa = text_offset(FONT_UI, shown, len, a), xb = text_offset(FONT_UI, shown, len, b);
         draw_fill(s, rect_make(tx + xa, ty, xb - xa, text_height(FONT_UI)), t->selection);
     }
     if (!len && w->placeholder[0])
         text_draw(s, FONT_UI, tx, ty, w->placeholder, t->text_dim);
     else
-        text_draw(s, FONT_UI, tx, ty, w->text, t->text);
+        text_draw(s, FONT_UI, tx, ty, shown, t->text);
     if (focused && caret_on)
         draw_fill(s, rect_make(tx + cx, r.y + 5, 2, r.h - 10), t->accent);
     s->clip = old;
@@ -235,9 +270,16 @@ void tk_render(struct tk_panel *p, struct surface *s)
         case TK_BUTTON:
             widget_button(s, w->r, w->text, w->enabled ? w->style : BTN_NORMAL, w->hover && w->enabled);
             if (focused)
-                draw_round_frame(s, rect_inset(w->r, -2), 8, g_theme->accent, 90);
+                focus_ring(s, w->r, 6);
             break;
-        case TK_FIELD: draw_field(s, w, focused, p->caret_on); break;
+        case TK_FIELD:
+            draw_field(s, w, focused, p->caret_on);
+            if (focused && p->win) { /* 1.6: tell the input method where the caret is */
+                size_t len = strlen(w->text);
+                int32_t cx = w->r.x + 8 - w->scroll_x + text_offset(FONT_UI, w->text, len, w->caret);
+                ui_text_cursor(p->win, rect_make(cx, w->r.y + 4, 2, w->r.h - 8));
+            }
+            break;
         case TK_LIST: draw_list(s, w, focused); break;
         case TK_SCROLL: draw_scroll(s, w); break;
         case TK_MENU:
@@ -245,6 +287,8 @@ void tk_render(struct tk_panel *p, struct surface *s)
                 open_menu = w;
             else
                 draw_menu(s, w);
+            if (focused && !w->menu_open)
+                focus_ring(s, w->r, 6);
             break;
         default: break;
         }
@@ -420,6 +464,11 @@ bool tk_key(struct tk_panel *p, const struct key_event *e)
         if (w->on_activate)
             w->on_activate(w, w->ctx);
         used = true;
+    } else if (w->kind == TK_MENU && (e->key == KEY_ENTER || e->key == KEY_DOWN || e->key == KEY_UP)) {
+        /* 1.6: open a menu button from the keyboard; arrows pick, Enter takes */
+        w->menu_open = true;
+        w->menu_hover = w->selected >= 0 ? w->selected : 0;
+        used = true;
     }
     if (used)
         wm_invalidate(p->win);
@@ -434,6 +483,12 @@ bool tk_text(struct tk_panel *p, const char *utf8)
     if (w->kind == TK_BUTTON && !strcmp(utf8, " ")) {
         if (w->on_activate)
             w->on_activate(w, w->ctx);
+        return true;
+    }
+    if (w->kind == TK_MENU && !strcmp(utf8, " ")) { /* 1.6 */
+        w->menu_open = true;
+        w->menu_hover = w->selected >= 0 ? w->selected : 0;
+        wm_invalidate(p->win);
         return true;
     }
     if (w->kind != TK_FIELD)
@@ -594,4 +649,65 @@ void tk_tick(struct tk_panel *p, uint64_t now)
         p->caret_on = on;
         wm_invalidate(p->win);
     }
+}
+
+/* ---- 1.6: accessibility -------------------------------------------------------------- */
+
+void a11y_node_set(struct a11y_node *n, int role, int depth, struct rect r, const char *name, const char *value,
+                   unsigned state)
+{
+    memset(n, 0, sizeof *n);
+    n->role = (uint8_t)role;
+    n->depth = (uint8_t)depth;
+    n->state = (uint8_t)state;
+    n->x = r.x;
+    n->y = r.y;
+    n->w = r.w;
+    n->h = r.h;
+    if (name)
+        str_copy(n->name, name, sizeof n->name);
+    if (value)
+        str_copy(n->value, value, sizeof n->value);
+}
+
+int tk_a11y(struct tk_panel *p, struct a11y_node *out, int max, int depth)
+{
+    int n = 0;
+    for (int i = 0; i < p->n && n < max; i++) {
+        struct tk_widget *w = &p->w[i];
+        if (!w->visible || w->kind == TK_SCROLL)
+            continue;
+        unsigned st = (i == p->focus ? A11Y_FOCUSED : 0) | (w->enabled ? 0 : A11Y_DISABLED);
+        int icon = 0;
+        switch (w->kind) {
+        case TK_LABEL:
+            a11y_node_set(&out[n++], A11Y_LABEL, depth, w->r, w->text, NULL, st);
+            break;
+        case TK_BUTTON:
+            a11y_node_set(&out[n++], A11Y_BUTTON, depth, w->r, w->text, NULL, st);
+            break;
+        case TK_FIELD:
+            a11y_node_set(&out[n++], A11Y_TEXT_FIELD, depth, w->r, w->placeholder, w->text, st);
+            break;
+        case TK_MENU:
+            a11y_node_set(&out[n++], A11Y_MENU_BUTTON, depth, w->r, w->text,
+                          w->selected >= 0 && w->selected < w->nitems ? w->items[w->selected] : w->text, st);
+            break;
+        case TK_LIST: {
+            const char *sel = w->selected >= 0 && w->item ? w->item(w->ctx, w->selected, &icon) : "";
+            a11y_node_set(&out[n++], A11Y_LIST, depth, w->r, "", sel, st);
+            int rows = list_rows(w);
+            for (int k = w->top; k < w->count && k < w->top + rows && n < max; k++) {
+                const char *label = w->item ? w->item(w->ctx, k, &icon) : "";
+                struct rect rr = rect_make(w->r.x + 4, w->r.y + 1 + (k - w->top) * w->row_h, w->r.w - 8, w->row_h);
+                a11y_node_set(&out[n++], A11Y_LIST_ITEM, depth + 1, rr, label, NULL,
+                              k == w->selected ? A11Y_SELECTED : 0);
+            }
+            break;
+        }
+        default:
+            break;
+        }
+    }
+    return n;
 }

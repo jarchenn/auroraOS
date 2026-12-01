@@ -36,4 +36,17 @@
 #define AE_NOTSUP (-130)
 #define AE_BUSY (-131)         /* device already in use */
 #define AE_NODEV (-132)
+/* 1.5 sockets */
+#define AE_INPROGRESS (-150)   /* non-blocking connect started */
+#define AE_NOTCONN (-151)
+#define AE_ISCONN (-152)
+#define AE_AFNOSUPPORT (-153)
+#define AE_MSGSIZE (-154)
+#define AE_ADDRNOTAVAIL (-155)
+#define AE_OPNOTSUPP (-156)
+#define AE_NOPROTOOPT (-157)
+#define AE_NETUNREACH (-158)
+#define AE_ALREADY (-159)
+#define AE_TIME (-133)         /* 2.0d: a ring timeout expired */
+#define AE_CANCELED (-134)     /* 2.0d: a ring operation was cancelled */
 #endif

@@ -1,0 +1,13 @@
+--- a/programs/util.h
++++ b/programs/util.h
+@@ -233,7 +233,9 @@
+         return -1;
+ 
+     {
+-#if defined(_WIN32) || (PLATFORM_POSIX_VERSION < 200809L)
++#if defined(__aurora__)
++        /* Aurora has neither utime() nor utimensat(): times are not copied */
++#elif defined(_WIN32) || (PLATFORM_POSIX_VERSION < 200809L)
+         struct utimbuf timebuf;
+         timebuf.actime = time(NULL);
+         timebuf.modtime = statbuf->st_mtime;

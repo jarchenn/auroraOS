@@ -2,6 +2,7 @@
  * (drivers/display.h). Runs under the BKL. */
 #include "drivers/display.h"
 #include "drivers/framebuffer.h"
+#include "drivers/virtio_gpu.h"
 #include "drivers/pci.h"
 #include "core/file.h"
 #include "core/process.h"
@@ -10,6 +11,7 @@
 #include "memory/uvm.h"
 #include "memory/virtual.h"
 #include "arch/x86_64/io.h"
+#include "core/devpm.h"
 #include "lib.h"
 
 #define DISPI_INDEX 0x01CE
@@ -29,6 +31,7 @@ static struct {
     uint32_t max_w, max_h;
     uint32_t generation;
     struct file *owner;
+    bool vgpu; /* 1.6: scan-out through virtio-gpu (multiple outputs) */
     struct shm_obj *buf;
     uint32_t bw, bh, bstride;
     uint64_t presents, pixels;
@@ -46,6 +49,9 @@ static uint16_t dispi_read(uint16_t idx)
     return inw(DISPI_DATA);
 }
 
+static int display_suspend(void);
+static int display_resume(void);
+
 static void dispi_write(uint16_t idx, uint16_t v)
 {
     outw(DISPI_INDEX, idx);
@@ -54,6 +60,15 @@ static void dispi_write(uint16_t idx, uint16_t v)
 
 void display_init(void)
 {
+    /* 1.6: a virtio-gpu, when there is one, drives the display (it also
+     * works without a boot framebuffer: the console is then serial only). */
+    if (virtio_gpu_init()) {
+        D.vgpu = true;
+        uint32_t w, h;
+        virtio_gpu_bounds(&w, &h);
+        klog("display: virtio-gpu, %ux%u desktop", w, h);
+        return;
+    }
     const struct pci_dev *d = pci_find(0x1234, 0x1111);
     if (!d || !fb_ready())
         return;
@@ -84,8 +99,41 @@ void display_init(void)
     }
     D.lfb = lfb;
     D.bochs = true;
+    static const struct devpm_ops pm = { "display", 70, display_suspend, display_resume };
+    devpm_register(&pm);
     klog("display: bochs dispi id %x, %llu KiB vram, max %ux%u", id, (unsigned long long)(D.vram >> 10), D.max_w,
          D.max_h);
+}
+
+/* 1.4 S3: the adapter comes back in VGA text mode (or blank). Bochs
+ * DISPI: program the current mode again, unblank the attribute controller
+ * and repaint from the owner's buffer. A GOP-only framebuffer has no
+ * driver here; the firmware has to restore it (D-1.4-3). */
+static void present_rect(struct aurora_display_rect r);
+
+static int display_suspend(void) { return 0; }
+
+static int display_resume(void)
+{
+    if (!D.bochs)
+        return 0;
+    uint32_t w = g_fb.width, h = g_fb.height;
+    dispi_write(DISPI_ENABLE, 0);
+    dispi_write(DISPI_XRES, (uint16_t)w);
+    dispi_write(DISPI_YRES, (uint16_t)h);
+    dispi_write(DISPI_BPP, 32);
+    dispi_write(DISPI_VIRT_W, (uint16_t)w);
+    dispi_write(DISPI_VIRT_H, (uint16_t)h);
+    dispi_write(DISPI_X_OFF, 0);
+    dispi_write(DISPI_Y_OFF, 0);
+    dispi_write(DISPI_ENABLE, DISPI_ENABLED | DISPI_LFB);
+    (void)inb(0x3DA);  /* attribute controller flip-flop to "index" */
+    outb(0x3C0, 0x20); /* palette address source: the screen is on */
+    if (dispi_read(DISPI_XRES) != w || dispi_read(DISPI_YRES) != h)
+        return AE_IO;
+    if (D.owner && D.buf)
+        present_rect((struct aurora_display_rect){ 0, 0, (int32_t)D.bw, (int32_t)D.bh });
+    return 0;
 }
 
 bool display_can_set_mode(void) { return D.bochs; }
@@ -130,7 +178,7 @@ struct file *display_open(int *err)
         *err = AE_BUSY;
         return NULL;
     }
-    if (!fb_ready()) {
+    if (!fb_ready() && !D.vgpu) {
         *err = AE_NODEV;
         return NULL;
     }
@@ -165,6 +213,13 @@ void display_close(struct file *f)
 static void info(struct aurora_display_info *out)
 {
     memset(out, 0, sizeof *out);
+    if (D.vgpu) { /* 1.6: the outputs' bounding box; no mode setting */
+        virtio_gpu_bounds(&out->width, &out->height);
+        out->nmodes = 1;
+        out->modes[0].width = out->width;
+        out->modes[0].height = out->height;
+        return;
+    }
     out->width = g_fb.width;
     out->height = g_fb.height;
     out->can_set_mode = D.bochs;
@@ -236,6 +291,8 @@ long display_ioctl(struct process *p, struct file *f, uint64_t req, uint64_t arg
         int r = copy_from_user(p, &m, arg, sizeof m);
         if (r)
             return r;
+        if (D.vgpu)
+            return AE_NOTSUP; /* 1.6: virtio-gpu outputs keep their size */
         detach(); /* the old buffer no longer matches the screen */
         return display_set_mode(m.width, m.height);
     }
@@ -244,12 +301,17 @@ long display_ioctl(struct process *p, struct file *f, uint64_t req, uint64_t arg
         int r = copy_from_user(p, &a, arg, sizeof a);
         if (r)
             return r;
+        if (a.spare[0] | a.spare[1] | a.spare[2] | a.spare[3])
+            return AE_INVAL; /* 1.0b: room for 1.x, must be zero */
         if (a.fd < 0) {
             detach();
             return 0;
         }
-        struct file *sf = proc_fd_get(p, a.fd);
-        if (!sf || sf->kind != FK_SHM)
+        int herr; /* 2.0b: scan-out reads the buffer: it must be mappable */
+        struct file *sf = proc_handle_get(p, a.fd, AURORA_RIGHT_MAP | AURORA_RIGHT_READ, &herr);
+        if (!sf)
+            return herr;
+        if (sf->kind != FK_SHM)
             return AE_BADF;
         if (!a.width || !a.height || a.stride < a.width || a.width > 16384 || a.height > 16384 ||
             (uint64_t)a.stride * a.height * 4 > sf->shm->npages * PAGE_SIZE)
@@ -271,10 +333,37 @@ long display_ioctl(struct process *p, struct file *f, uint64_t req, uint64_t arg
             return AE_INVAL;
         if (!D.buf)
             return AE_INVAL;
-        for (uint32_t i = 0; i < pr.n; i++)
-            present_rect(pr.r[i]);
+        for (uint32_t i = 0; i < pr.n; i++) {
+            if (D.vgpu)
+                virtio_gpu_present(D.buf, D.bstride, D.bw, D.bh, pr.r[i].x, pr.r[i].y, pr.r[i].w, pr.r[i].h);
+            else
+                present_rect(pr.r[i]);
+        }
         D.presents++;
         return 0;
+    }
+    case AURORA_DISP_OUTPUTS: { /* 1.6 */
+        struct aurora_display_outputs o;
+        memset(&o, 0, sizeof o);
+        if (D.vgpu) {
+            struct vgpu_output v[AURORA_DISP_MAX_OUTPUTS];
+            int n = virtio_gpu_outputs(v, AURORA_DISP_MAX_OUTPUTS);
+            o.n = (uint32_t)n;
+            o.driver = 1;
+            for (int i = 0; i < n; i++) {
+                o.out[i].x = v[i].x;
+                o.out[i].y = v[i].y;
+                o.out[i].w = v[i].w;
+                o.out[i].h = v[i].h;
+                o.out[i].enabled = v[i].enabled;
+            }
+        } else {
+            o.n = 1;
+            o.out[0].w = (int32_t)g_fb.width;
+            o.out[0].h = (int32_t)g_fb.height;
+            o.out[0].enabled = 1;
+        }
+        return copy_to_user(p, arg, &o, sizeof o);
     }
     default:
         return AE_NOTTY;

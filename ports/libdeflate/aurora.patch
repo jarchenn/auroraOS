@@ -1,0 +1,31 @@
+Aurora: map input files MAP_PRIVATE (Aurora's mmap refuses MAP_SHARED file
+mappings with ENOTSUP, which prog_util.c treats as fatal; a read-only private
+mapping is equivalent), and skip restoring timestamps (no futimens()/utime()).
+
+--- a/programs/gzip.c
++++ b/programs/gzip.c
+@@ -361,10 +361,12 @@
+ 	struct timespec times[2] = { stbuf->st_atim, stbuf->st_mtim };
+ 
+ 	ret = futimens(out->fd, times);
+-#else
++#elif !defined(__aurora__)
+ 	struct tutimbuf times = { stbuf->st_atime, stbuf->st_mtime };
+ 
+ 	ret = tutime(newpath, &times);
++#else
++	ret = 0; /* Aurora has neither futimens() nor utime() */
+ #endif
+ 	if (ret != 0)
+ 		msg_errno("%"TS": unable to preserve timestamps", out->name);
+--- a/programs/prog_util.c
++++ b/programs/prog_util.c
+@@ -351,7 +351,7 @@
+ 		return -1;
+ 	}
+ #else /* _WIN32 */
+-	strm->mmap_mem = mmap(NULL, size, PROT_READ, MAP_SHARED, strm->fd, 0);
++	strm->mmap_mem = mmap(NULL, size, PROT_READ, MAP_PRIVATE, strm->fd, 0);
+ 	if (strm->mmap_mem == MAP_FAILED) {
+ 		strm->mmap_mem = NULL;
+ 		if (errno == ENODEV /* standard */ ||

@@ -40,3 +40,11 @@ void time_sleep_ms(uint32_t ms)
     while (time_ms() < end)
         cpu_hlt();
 }
+
+/* 1.4 S3: channel 0 is reset with the rest of the platform. */
+void pit_resume(void)
+{
+    outb(0x43, 0x34);
+    outb(0x40, (uint8_t)(divisor & 0xFF));
+    outb(0x40, (uint8_t)(divisor >> 8));
+}

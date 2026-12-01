@@ -1,0 +1,22 @@
+# bzip2: the block-sorting compressor, as libbz2.so and the bzip2 program
+# (bunzip2/bzcat behaviour is reached with -d / -dc).
+# License: bzip2 licence (BSD-style)
+NAME := bzip2
+VERSION := 1.0.8
+DISTFILE := bzip2-1.0.8.tar.gz
+URL := https://sourceware.org/pub/bzip2/bzip2-1.0.8.tar.gz
+# no SHA-256 published upstream; the SHA-512 in sourceware.org/pub/bzip2/sha512.sum
+# matches the archive, and two downloads on 2026-11-30 gave this SHA-256
+SHA256 := ab5a03176ee106d3f0fa90e381da478ddae405918153cca248e682cd0c4a2269
+WRKSRC := bzip2-1.0.8
+# Aurora has no utime(): bzip2 would stop with an error after writing each file
+PATCHES := no-utime.patch
+CFLAGS_PORT := -std=gnu99 -D_FILE_OFFSET_BITS=64
+SHLIBS := bz2
+bz2_SRCS := blocksort.c huffman.c crctable.c randtable.c compress.c decompress.c bzlib.c
+PROGRAMS := bzip2
+bzip2_SRCS := bzip2.c
+bzip2_LIBS := bz2
+# run on Aurora by tools/ports_test.py: output must contain TEST_EXPECT
+TEST_CMD := bzip2 -9c /system/etc/cacert.pem | bzip2 -dc
+TEST_EXPECT := -----END CERTIFICATE-----

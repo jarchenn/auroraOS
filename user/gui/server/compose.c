@@ -59,7 +59,7 @@ static bool alloc_buffers(int32_t w, int32_t h)
     scene.stride = out.stride = w;
     surface_reset_clip(&scene);
     surface_reset_clip(&out);
-    struct aurora_display_attach a = { out_fd, (uint32_t)w, (uint32_t)h, (uint32_t)w };
+    struct aurora_display_attach a = { out_fd, (uint32_t)w, (uint32_t)h, (uint32_t)w, { 0 } };
     return ioctl(disp, AURORA_DISP_ATTACH, &a) == 0;
 }
 
@@ -175,6 +175,7 @@ uint64_t compositor_frame(void)
     uint64_t px = 0;
     struct rect list[DAMAGE_MAX];
     int n = ndamage;
+    aurora_trace_mark(AURORA_MARK_FRAME_BEGIN, frames); /* 1.8 tracepoint (no-op unless tracing) */
     memcpy(list, damage, sizeof(struct rect) * (size_t)n);
     ndamage = 0;
     for (int i = 0; i < n; i++) {
@@ -189,5 +190,6 @@ uint64_t compositor_frame(void)
         pending.n = 0;
         frames++;
     }
+    aurora_trace_mark(AURORA_MARK_FRAME_END, px);
     return px;
 }

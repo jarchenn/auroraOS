@@ -2,6 +2,7 @@
 #include "core/boot.h"
 #include "core/log.h"
 #include "core/panic.h"
+#include "core/bootcount.h"
 #include "core/time.h"
 #include "core/event_queue.h"
 #include "arch/cpu.h"
@@ -27,10 +28,28 @@
 #include "arch/smp.h"
 #include "memory/tlb.h"
 #include "core/power.h"
+#include "core/fsevents.h"
+#include "core/crashlog.h"
 #include "lib/inflate.h"
+#include "core/pstore.h"
+#include "drivers/hpet.h"
+#include "drivers/hw.h"
+#include "drivers/iommu.h"
+#include "core/udrv.h"
+#include "core/harden.h"
+#include "core/random.h"
+#include "fs/wlog.h"
+#include "arch/percpu.h"
+void virtio_rng_init(void);
+#include "drivers/acpi_aml.h"
+#include "drivers/cpuidle.h"
+#include "fs/crypt.h"
 #include "lib.h"
 void panic_halt_ipi(void);
 #include "limine.h"
+#include "core/prof.h"
+#include "core/gdbstub.h"
+#include "core/crashdump.h"
 
 NORETURN void kmain_early(void);
 static NORETURN void kmain_stage2(void);
@@ -71,18 +90,19 @@ static void selftest_pmm(void)
 
 void kmain_early(void)
 {
+    harden_init_canary(); /* 0.9a: before any protected function returns */
     serial_init();
     klog_raw("\n");
     klog("Aurora OS %s (%s build, id %s) - x86_64", AURORA_VERSION, AURORA_VARIANT, AURORA_BUILD_ID);
     klog("AURORA_MILESTONE serial");
 
     boot_collect();
-    klog("boot: %s %s, base revision %llu, firmware %s, HHDM %llx",
+    klog_serial("boot: %s %s, base revision %llu, firmware %s, HHDM %llx",
          g_boot.bootloader_name, g_boot.bootloader_version, (unsigned long long)g_boot.base_revision,
          g_boot.firmware_type == LIMINE_FIRMWARE_TYPE_EFI64 ? "UEFI x64" :
          g_boot.firmware_type == LIMINE_FIRMWARE_TYPE_X86BIOS ? "BIOS" : "other",
          (unsigned long long)g_boot.hhdm_offset);
-    klog("boot: kernel phys %llx virt %llx, %zu memmap entries, %zu module(s)",
+    klog_serial("boot: kernel phys %llx virt %llx, %zu memmap entries, %zu module(s)",
          (unsigned long long)g_boot.kernel_phys_base, (unsigned long long)g_boot.kernel_virt_base,
          g_boot.memmap_count, g_boot.module_count);
     uint64_t usable = 0;
@@ -113,6 +133,10 @@ void kmain_early(void)
 
     pmm_init();
     vmm_init();
+    /* 0.9a: SMEP/SMAP/UMIP/WP (APs copy CR0/CR4) and guarded IST stacks. */
+    cpu_enable_protections();
+    if (!gdt_guard_ist())
+        panic("gdt: cannot allocate guarded IST stacks");
     klog("AURORA_MILESTONE paging");
     /* Leave Limine's stack (bootloader-reclaimable) for our guarded stack. */
     switch_stack_and_call(g_vmm.stack_top, kmain_stage2);
@@ -120,14 +144,16 @@ void kmain_early(void)
 
 static NORETURN void kmain_stage2(void)
 {
-    klog("stack: switched to %llx (guard page at %llx)", (unsigned long long)g_vmm.stack_top,
+    klog_serial("stack: switched to %llx (guard page at %llx)", (unsigned long long)g_vmm.stack_top,
          (unsigned long long)g_vmm.stack_guard);
     /* All bootloader responses were copied into g_boot; Limine's GDT, page
      * tables and stack are no longer in use, so reclaim that memory. */
     pmm_reclaim_bootloader();
+    boot_keep_kernel_file(); /* 0.8f: /dev/boot/kernel for the installer */
     selftest_pmm();
     kheap_init();
     selftest_heap();
+    pstore_init(); /* 0.8b: before anything else allocates pages */
     klog("AURORA_MILESTONE memory");
     sched_init();
     bkl_lock(); /* the desktop task (this context) runs kernel code under the BKL */
@@ -155,7 +181,12 @@ static NORETURN void kmain_stage2(void)
         smp_init();
     }
     acpi_setup_sci();
+    random_init(); /* 0.9f: RDSEED/RDRAND, jitter; interrupts feed it from now on */
+    harden_report();
     klog("AURORA_MILESTONE interrupts");
+    hpet_init(); /* 0.8i */
+    prof_init(); /* 1.8 */
+    gdbstub_init(); /* 1.8: gdb=com2 */
 
 #ifdef AURORA_PANIC_TEST
     klog("panic-test: dereferencing NULL to verify the page-fault diagnostic");
@@ -203,15 +234,41 @@ static NORETURN void kmain_stage2(void)
                  (unsigned long long)size);
     }
     pci_init();
+    /* 2.0a: VT-d before any driver: from here on a device reaches only
+     * what the DMA API grants it (no-op without a DMAR table). */
+    iommu_init();
+    virtio_rng_init(); /* 0.9f: entropy from the host, if a virtio-rng device exists */
+    acpi_aml_init(); /* 1.4: uACPI; before drivers (INTx routing via _PRT) */
+    cpuidle_init();
+    power_init();
     display_init();
-    if (vblk_init()) {
+    sysnodes_init();
+    dma_init_nodes(); /* /dev/iommu, fault logging */
+    udrv_register_test_devices(); /* 2.0c: edu0 in test builds */
+    hw_init_storage(); /* 0.8d: AHCI, NVMe (and partitions) */
+    bootcount_nodes();
+    bootcount_init(); /* 2.3: count a trial start or roll back (may reset the machine) */
+#ifdef AURORA_TEST_BOOT_PANIC
+    /* 2.3 test candidate (tools/update_test.py): a kernel that fails at boot */
+    panic("update test: deliberate boot panic (AURORA_TEST_BOOT_PANIC)");
+#endif
+    crashdump_init(); /* 1.8 */
+    kdebug_init();
+    fsevents_init(); /* 2.4: /dev/fsevents */
+    crashlog_init(); /* 2.4: /dev/crashlog */
+    if (vblk_init() && crypt_boot_pending(vblk_blockdev(), "vblk")) {
+        /* 1.7: encrypted /home: attached after the passphrase (below) */
+    } else if (vblk_present()) {
         bool formatted = false;
-        int pr = vfs_attach_persistent(vblk_blockdev(), &formatted);
-        if (pr == VFS_OK)
+        int pr = vfs_attach_persistent(wlog_wrap(vblk_blockdev()), &formatted); /* 0.9e: write log in tests */
+        if (pr == VFS_OK) {
             klog("vfs: /home is on the data disk (%s)", formatted ? "blank disk formatted" : "existing files loaded");
-        else
+            if (vfs_home_migrated_from())
+                klog("vfs: PFS format version %u migrated to %u", vfs_home_migrated_from(), vfs_home_disk_version());
+            TEST_EVENT("PFS dev=vblk version=%u migrated_from=%u", vfs_home_disk_version(), vfs_home_migrated_from());
+        } else
             klog("vfs: warning: data disk not used (%s); /home stays in RAM", vfs_strerror(pr));
-    } else {
+    } else if (!hw_attach_home()) {
         klog("vfs: no data disk; /home is RAM-backed");
     }
     struct vfs_stat st;
@@ -219,6 +276,9 @@ static NORETURN void kmain_stage2(void)
         vfs_mkdir("/home/notes");
     klog("AURORA_MILESTONE vfs");
     net_init();
+    hw_init_late(); /* 0.8e/h: USB, audio */
+    udrv_init_nodes(); /* 2.0c: /dev/drivers */
+    crypt_boot_unlock(); /* 1.7: asks for the passphrase of an encrypted /home */
     process_start_init();
 
     klog("AURORA_BOOT_OK");

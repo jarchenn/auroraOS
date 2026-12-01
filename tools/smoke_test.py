@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Real-guest smoke tests (QEMU, headless, software emulation).
 
-1. Release image boots at 128, 256 and 512 MiB (UEFI) and reaches the
+1. Release image boots at 256 MiB (the minimum since D-INT-3), 512 MiB and 1 GiB (UEFI) and reaches the
    desktop; milestone markers are checked in order.
 2. Release image boots via SeaBIOS (if the image has Limine's BIOS stage).
 3. Panic test build: a deliberate NULL write produces a page-fault panic
@@ -20,7 +20,7 @@ sys.stdout.reconfigure(errors="replace")  # guest output may contain any bytes
 import aurora_env as env  # noqa: E402
 from qemu_harness import Guest, GuestError  # noqa: E402
 
-OUT = env.BUILD / "test-results"
+OUT = env.RESULTS
 MILESTONES = ["serial", "bootinfo", "framebuffer", "gdt_idt", "paging", "memory", "interrupts", "vfs"]
 results = []
 
@@ -88,7 +88,7 @@ def main():
     img = env.BUILD / "release" / "aurora.img"
     if not img.exists():
         sys.exit("error: build/release/aurora.img missing; run 'make' first")
-    for mem in ("128M", "256M", "512M"):
+    for mem in ("256M", "512M", "1G"):  # D-INT-3: 256 MiB is the minimum (was 128)
         boot(f"boot-uefi-{mem}", img, memory=mem, shot="desktop-uefi-256M.png" if mem == "256M" else None)
     if (env.BUILD / "release" / "bios.txt").exists() and (env.BUILD / "release" / "bios.txt").read_text().strip() == "yes":
         boot("boot-bios-256M", img, firmware="bios")

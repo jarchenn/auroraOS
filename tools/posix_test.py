@@ -7,6 +7,8 @@ acceptance tests for 0.6, each driving programs from the desktop Terminal.
   ctrl-c-shell-survives  Ctrl+C kills the foreground program, sh survives
   segv-child-waitpid     a segfaulting child is reported via waitpid (proctest)
   fork-1000              1000 fork/exit cycles restore the free-page count
+  memory-baseline        a new task peak (40 children at once, 3 rounds) and an idle
+                         minute give back every page (kernel-stack page tables, D-INT-1)
   sigreturn-registers    handlers clobbering every register (sigtest)
   permissions            non-root cannot open a root-owned 0600 file (permtest)
   vt100-terminal         CR, backspace and CSI K/C/D in the Terminal
@@ -29,7 +31,7 @@ import aurora_env as env  # noqa: E402
 import fetch_deps  # noqa: E402
 from qemu_harness import Guest, GuestError  # noqa: E402
 
-OUT = env.BUILD / "test-results"
+OUT = env.RESULTS
 IMG = env.BUILD / "test" / "aurora.img"
 results = []
 
@@ -46,7 +48,12 @@ class Session:
 
     def boot(self, since=None):
         self.g.wait_for(r"AURORA_DESKTOP_READY", timeout=180, since=since)
-        self.g.key("ret")  # dismiss Welcome
+        # Dismiss Welcome only once it is on screen and focused: otherwise it
+        # can appear after the Terminal and take the keys typed for it.
+        s0 = since if since is not None else 0
+        self.g.wait_for(r"@@FOCUS id=\d+ app=Welcome", timeout=60, since=s0)
+        self.g.key("ret")
+        self.g.wait_for(r"@@WIN_CLOSE id=\d+", timeout=15, since=s0)
         time.sleep(0.3)
         s = self.g.mark()
         self.g.key("ctrl", "1")
@@ -159,11 +166,50 @@ def segv_child_waitpid():
 @scenario
 def fork_1000():
     with Session("posix-fork") as s:
-        m = s.program("forktest 1000", "forktest",
-                      r"@@TERM forktest: 1000 cycles, free pages before (\d+) after (\d+) \(baseline restored\)",
-                      timeout=900)
+        since = s.g.mark()
+        s.run("forktest 1000")
+        pid = s.g.wait_for(r"proc: started forktest \(pid (\d+)", timeout=60, since=since).group(1)
+        # 1000 cycles take 2-4 minutes on an idle host and over 15 under
+        # heavy host load (TCG), hence the long limit; the outcome line
+        # decides, success or not.
+        m = s.g.wait_for(r"@@TERM forktest: 1000 cycles, free pages before (\d+) after (\d+) \((baseline restored|LEAK)\)",
+                         timeout=2400, since=since)
+        if m.group(3) != "baseline restored":
+            loss = re.findall(r"@@FORKTEST_LOSS [^\r\n]*", s.g.serial()[since:])
+            raise GuestError(f"{m.group(0)} {loss}")
+        # the parent's exit (children exit with i % 256, so match its pid)
+        s.g.wait_for(rf"@@PROC_EXIT pid={pid} name=forktest status=0 ", timeout=60, since=since)
+        h = re.search(r"@@TERM forktest: heap ([+-]\d+) pages, objects (\d+) -> (\d+)", s.g.serial()[since:])
         no_lockdep(s)
-    return f"1000 fork/exit cycles: free pages {m.group(1)} -> {m.group(2)}"
+    return (f"1000 fork/exit cycles: free pages {m.group(1)} -> {m.group(2)}"
+            + (f" (kernel heap {h.group(1)} pages, heap objects {h.group(2)} -> {h.group(3)})" if h else ""))
+
+
+@scenario
+def memory_baseline():
+    """Regression test for the page lost by fork-1000 under host load: the
+    first task to use a kernel-stack slot in a new 2 MiB range used to
+    allocate a page table for good. 40 children alive at once raise the
+    task count above anything the desktop ran before; every round must
+    give back every page, and the idle desktop must not lose any after."""
+    with Session("posix-membase") as s:
+        since = s.g.mark()
+        s.run("forktest wide 40 3")
+        s.g.wait_for(r"@@TERM forktest: wide (3/3, 40 children: \d+ -> \d+ \(baseline restored|\d/3, .*\(LEAK)\)",
+                     timeout=900, since=since)
+        rounds = re.findall(r"@@TERM forktest: wide (\d)/3, 40 children: (\d+) -> (\d+) \((baseline restored|LEAK)\)",
+                            s.g.serial()[since:])
+        if len(rounds) != 3 or any(r[3] != "baseline restored" for r in rounds):
+            loss = re.findall(r"@@FORKTEST_LOSS [^\r\n]*", s.g.serial()[since:])
+            raise GuestError(f"wide rounds: {rounds} {loss}")
+        since = s.g.mark()
+        s.run("memwatch 60 10")
+        m = s.g.wait_for(r"@@TERM memwatch: 60 s, free pages (\d+) -> (\d+) \(([+-]\d+)\)", timeout=900, since=since)
+        if int(m.group(3)) < 0:  # 1.0a: the heap may give pages back meanwhile (D-1.0-25)
+            raise GuestError("idle desktop lost pages: " + m.group(0))
+        no_lockdep(s)
+    return (f"40 children at once x3: free pages {rounds[0][1]} after every round; then 60 s idle: "
+            f"{m.group(1)} -> {m.group(2)}")
 
 
 @scenario
@@ -234,7 +280,8 @@ def lua_test_suite():
     return f"Lua 5.4.9 test suite (_U: portable, non-heavy subset) printed 'final OK !!!' in {t.group(1) if t else '?'} s"
 
 
-ALL = [posix_c_program, pipeline_count, ctrl_c_shell_survives, segv_child_waitpid, fork_1000, sigreturn_registers,
+ALL = [posix_c_program, pipeline_count, ctrl_c_shell_survives, segv_child_waitpid, fork_1000, memory_baseline,
+       sigreturn_registers,
        permissions, vt100_terminal, rename_unlink_reboot, lua_test_suite]
 
 

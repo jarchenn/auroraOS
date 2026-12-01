@@ -5,18 +5,20 @@
 #include "drivers/virtio.h"
 #include "arch/x86_64/io.h"
 #include "core/log.h"
+#include "core/devpm.h"
+#include "core/udrv.h"
 #include "lib.h"
 
 #define VIRTIO_NET_F_MAC (1u << 5)
 #define HDR_LEN 10
 #define BUF_SIZE 2048
-#define RX_BUFS 64
-#define TX_BUFS 32
+#define RX_BUFS 128 /* 1.5: was 64 (larger TCP windows) */
+#define TX_BUFS 128 /* 1.5: was 32 */
 
 static struct virtio_dev dev;
 static struct virtq rxq, txq;
 static uint8_t *rxmem, *txmem;
-static phys_addr_t rx_phys, tx_phys;
+static dma_addr_t rx_dma, tx_dma;
 static int16_t rx_head_buf[512]; /* descriptor head -> buffer index */
 static int16_t tx_head_buf[512];
 static bool tx_busy[TX_BUFS];
@@ -26,10 +28,34 @@ bool vnet_present(void) { return present; }
 
 static void post_rx(int i)
 {
-    struct virtio_buf b = { rx_phys + (phys_addr_t)i * BUF_SIZE, BUF_SIZE, true };
+    struct virtio_buf b = { rx_dma + (dma_addr_t)i * BUF_SIZE, BUF_SIZE, true };
     int head = virtq_submit(&rxq, &b, 1);
     if (head >= 0)
         rx_head_buf[head] = (int16_t)i;
+}
+
+/* 1.4: the network task is frozen, so nothing sends or polls meanwhile.
+ * Frames still queued for transmission are dropped (TCP retransmits). */
+static int vnet_suspend(void)
+{
+    virtio_quiesce(&dev);
+    return 0;
+}
+
+static int vnet_resume(void)
+{
+    if (!virtio_restart(&dev) || !virtq_restart(&dev, &rxq) || !virtq_restart(&dev, &txq)) {
+        present = false;
+        outb(dev.io + VIRTIO_REG_STATUS, VIRTIO_STATUS_FAILED);
+        return AE_IO;
+    }
+    virtio_finish(&dev);
+    for (int i = 0; i < TX_BUFS; i++)
+        tx_busy[i] = false;
+    for (int i = 0; i < RX_BUFS; i++)
+        post_rx(i);
+    virtq_kick(&rxq);
+    return 0;
 }
 
 bool vnet_init(uint8_t mac[6])
@@ -43,8 +69,8 @@ bool vnet_init(uint8_t mac[6])
         outb(dev.io + VIRTIO_REG_STATUS, VIRTIO_STATUS_FAILED);
         return false;
     }
-    rxmem = dma_alloc(RX_BUFS * BUF_SIZE / 4096, &rx_phys);
-    txmem = dma_alloc(TX_BUFS * BUF_SIZE / 4096, &tx_phys);
+    rxmem = dma_alloc(p, RX_BUFS * BUF_SIZE / 4096, &rx_dma);
+    txmem = dma_alloc(p, TX_BUFS * BUF_SIZE / 4096, &tx_dma);
     if (!rxmem || !txmem) {
         outb(dev.io + VIRTIO_REG_STATUS, VIRTIO_STATUS_FAILED);
         return false;
@@ -61,6 +87,12 @@ bool vnet_init(uint8_t mac[6])
         post_rx(i);
     virtq_kick(&rxq);
     present = true;
+    static const struct devpm_ops pm = { "virtio-net", 61, vnet_suspend, vnet_resume };
+    devpm_register(&pm);
+    /* 2.0c: offered to a user-space driver; taking it back is the resume path. */
+    static const struct udrv_kops kops = { .rebind = vnet_resume };
+    static const struct netdev kdev = { "virtio-net", vnet_send, vnet_poll, NULL };
+    udrv_register_net("vnet0", p, NULL, &kops, &kdev, mac);
     return true;
 }
 
@@ -93,7 +125,7 @@ int vnet_send(const void *frame, size_t len)
     size_t total = HDR_LEN + (len < 60 ? 60 : len); /* pad runt frames */
     if (len < 60)
         memset(b + HDR_LEN + len, 0, 60 - len);
-    struct virtio_buf vb = { tx_phys + (phys_addr_t)slot * BUF_SIZE, (uint32_t)total, false };
+    struct virtio_buf vb = { tx_dma + (dma_addr_t)slot * BUF_SIZE, (uint32_t)total, false };
     int head = virtq_submit(&txq, &vb, 1);
     if (head < 0)
         return -1;

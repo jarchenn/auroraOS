@@ -8,6 +8,12 @@
 #include "core/panic.h"
 #include "core/spinlock.h"
 #include "memory/tlb.h"
+#include "core/sched.h" /* MAX_TASKS */
+
+/* Kernel task stacks: slots in the stack region above the boot stack, each
+ * an unmapped guard page followed by KSTACK_SIZE bytes. */
+#define KSTACK_REGION (VMM_STACK_BASE + 0x100000ull)
+#define KSTACK_SLOT (KSTACK_SIZE + 2 * PAGE_SIZE)
 
 struct vmm_info g_vmm;
 static uint64_t *kernel_pml4;
@@ -87,7 +93,34 @@ bool vmm_map_fresh(uint64_t va, size_t bytes)
     return ok;
 }
 
+void vmm_release(uint64_t va, size_t bytes)
+{
+    enum { CHUNK = 64 };
+    phys_addr_t pas[CHUNK];
+    for (uint64_t off = 0; off < bytes; off += (uint64_t)CHUNK * PAGE_SIZE) {
+        uint64_t n = MIN((uint64_t)CHUNK, (bytes - off) / PAGE_SIZE);
+        uint64_t f = spin_lock_irqsave(&vmm_lock);
+        for (uint64_t i = 0; i < n; i++)
+            pas[i] = paging_unmap_4k(kernel_pml4, va + off + i * PAGE_SIZE);
+        spin_unlock_irqrestore(&vmm_lock, f);
+        /* other CPUs may still hold the translations: flush them before
+         * the pages can be handed out again */
+        tlb_shootdown(va + off, n, 0);
+        for (uint64_t i = 0; i < n; i++)
+            if (pas[i])
+                pmm_free_page(pas[i]);
+    }
+}
+
 uint64_t vmm_translate(uint64_t va) { return paging_translate(kernel_pml4, va); }
+
+uint64_t vmm_kernel_table_pages(void)
+{
+    uint64_t f = spin_lock_irqsave(&vmm_lock);
+    uint64_t n = paging_count_kernel_tables(kernel_pml4);
+    spin_unlock_irqrestore(&vmm_lock, f);
+    return n;
+}
 
 void vmm_init(void)
 {
@@ -116,16 +149,20 @@ void vmm_init(void)
     map_kernel_range((uint64_t)__data_start, (uint64_t)__kernel_end, PTE_W | PTE_NX);  /* RW */
 
     /* Direct map: usable RAM, bootloader memory, the kernel and modules
-     * read-write; ACPI and "reserved mapped" firmware regions read-only.
+     * read-write; ACPI tables and NVS read-write (1.4); "reserved mapped"
+     * firmware regions read-only.
      * Plain reserved and bad memory stay unmapped so stray accesses fault. */
     for (size_t i = 0; i < g_boot.memmap_count; i++) {
         const struct boot_mem_region *r = &g_boot.memmap[i];
         if (r->type == BOOT_MEM_USABLE || r->type == BOOT_MEM_BOOTLOADER_RECLAIMABLE ||
             r->type == BOOT_MEM_KERNEL_AND_MODULES)
             map_hhdm_range(r->base, r->base + r->length, PTE_W | PTE_NX);
-        else if (r->type == BOOT_MEM_ACPI_RECLAIMABLE || r->type == BOOT_MEM_ACPI_NVS ||
-                 r->type == BOOT_MEM_RESERVED_MAPPED)
-            map_hhdm_range(r->base, r->base + r->length, PTE_NX); /* firmware tables: read-only */
+        else if (r->type == BOOT_MEM_ACPI_RECLAIMABLE || r->type == BOOT_MEM_ACPI_NVS)
+            /* 1.4: writable, because AML and the OS write there (the FACS
+             * waking vector, NVS operation regions); never executable. */
+            map_hhdm_range(r->base, r->base + r->length, PTE_W | PTE_NX);
+        else if (r->type == BOOT_MEM_RESERVED_MAPPED)
+            map_hhdm_range(r->base, r->base + r->length, PTE_NX); /* firmware data: read-only */
     }
 
     /* Framebuffer. Limine documents its PAT layout (PAT5 = WC); we only use
@@ -172,10 +209,21 @@ void vmm_init(void)
     for (unsigned i = 256; i < 512; i++)
         if (!paging_ensure_pml4_entry(kernel_pml4, i))
             panic("vmm: cannot allocate kernel PDPT %u", i);
+    /* Merge 0.8+0.9 (found by posix fork-1000): the page tables of the
+     * whole task-stack region are created now. Lazily, the first task to
+     * land in a slot beyond the high-water mark took a page-table page
+     * that was never given back, so a fork/exit loop could lose a page
+     * whenever an unreaped dead task pushed the next slot past a 2 MiB
+     * boundary (more 0.8 kernel tasks made that likely). Bounded: about
+     * 4 pages for MAX_TASKS slots. */
+    for (uint64_t va = ALIGN_DOWN(KSTACK_REGION, 0x200000ull);
+         va < KSTACK_REGION + (uint64_t)MAX_TASKS * KSTACK_SLOT; va += 0x200000ull)
+        if (!paging_prepare_4k(kernel_pml4, va))
+            panic("vmm: cannot allocate task-stack page tables");
 
     write_cr3(kernel_pml4_phys);
     g_vmm.table_pages = paging_table_pages;
-    klog("vmm: CR3=%llx kernel=%llu pages, hhdm=%llu x 2M + %llu x 4K, fb=%llu pages (%s), NX=%s",
+    klog_serial("vmm: CR3=%llx kernel=%llu pages, hhdm=%llu x 2M + %llu x 4K, fb=%llu pages (%s), NX=%s",
          (unsigned long long)kernel_pml4_phys, (unsigned long long)g_vmm.kernel_pages,
          (unsigned long long)g_vmm.hhdm_pages_2m, (unsigned long long)g_vmm.hhdm_pages_4k,
          (unsigned long long)g_vmm.fb_pages, g_vmm.fb_write_combining ? "write-combining" : "uncached",
@@ -213,11 +261,6 @@ bool vmm_map_user(uint64_t *pml4, uint64_t va, phys_addr_t pa, bool writable, bo
 
 uint64_t vmm_user_pte(uint64_t *pml4, uint64_t va) { return paging_get_pte(pml4, va); }
 
-/* Kernel task stacks: slots in the stack region above the boot stack, each
- * an unmapped guard page followed by KSTACK_SIZE bytes. */
-#define KSTACK_REGION (VMM_STACK_BASE + 0x100000ull)
-#define KSTACK_SLOT (KSTACK_SIZE + 2 * PAGE_SIZE)
-
 uint64_t vmm_kstack_alloc(int slot)
 {
     uint64_t bottom = KSTACK_REGION + (uint64_t)slot * KSTACK_SLOT + PAGE_SIZE;
@@ -242,6 +285,25 @@ void vmm_kstack_free(int slot)
         if (pas[i])
             pmm_free_page(pas[i]);
 }
+
+/* 0.9a: IST stacks (#DF, NMI/#MC) per CPU, each above an unmapped guard
+ * page, in their own slots far above the task-stack slots. Never freed. */
+#define IST_REGION (VMM_STACK_BASE + 0x10000000ull)
+#define IST_SLOT (IST_STACK_BYTES + 2 * PAGE_SIZE)
+
+uint64_t vmm_ist_alloc(unsigned cpu, unsigned which)
+{
+    uint64_t bottom = IST_REGION + (uint64_t)(cpu * 2 + which) * IST_SLOT + PAGE_SIZE;
+    if (paging_get_pte(kernel_pml4, bottom))
+        return bottom + IST_STACK_BYTES; /* already mapped (CPU restarted) */
+    if (!vmm_map_fresh(bottom, IST_STACK_BYTES))
+        return 0;
+    return bottom + IST_STACK_BYTES;
+}
+
+/* Lowest mapped byte below which the guard page of the stack whose top is
+ * `top` lies; for diagnostics (hardening self-tests). */
+uint64_t vmm_stack_guard_of(uint64_t top, uint64_t size) { return top - size - PAGE_SIZE; }
 
 /* Single test page in a dedicated region (diagnostics: TLB test). */
 #define VMM_TEST_VA (VMM_MMIO_BASE + (2ull << 30))
@@ -285,25 +347,38 @@ bool vmm_map_framebuffer(phys_addr_t pa, size_t bytes)
  * removed (device registers stay mapped for the kernel's lifetime). The
  * same physical page is only mapped once. */
 static uint64_t mmio_next = VMM_MMIO_BASE + PAGE_SIZE;
-static struct { phys_addr_t pa; uint64_t va; uint64_t pages; } mmio_maps[32];
+static struct mmio_map { phys_addr_t pa; uint64_t va; uint64_t pages; uint64_t flags; } mmio_maps[128];
 static int mmio_count;
 
-void *vmm_map_mmio(phys_addr_t pa, size_t bytes, bool writable)
+void *vmm_map_mmio(phys_addr_t pa, size_t bytes, bool writable) { return vmm_map_phys(pa, bytes, writable, false); }
+
+/* Device registers: uncached (PCD|PWT), never executable (NX), writable only
+ * on request; 1.4: `cached` maps write-back (firmware data in RAM outside
+ * the HHDM, e.g. SeaBIOS's ACPI tables). Merge 0.8+0.9: the reuse lookup
+ * runs under vmm_lock and only reuses a mapping of the same memory type
+ * that is at least as writable as asked for (never a read-only mapping
+ * for a driver that writes). */
+void *vmm_map_phys(phys_addr_t pa, size_t bytes, bool writable, bool cached)
 {
     phys_addr_t base = ALIGN_DOWN(pa, PAGE_SIZE);
     uint64_t pages = (ALIGN_UP(pa + bytes, PAGE_SIZE) - base) / PAGE_SIZE;
-    for (int i = 0; i < mmio_count; i++)
-        if (base >= mmio_maps[i].pa && base + pages * PAGE_SIZE <= mmio_maps[i].pa + mmio_maps[i].pages * PAGE_SIZE)
-            return (void *)(uintptr_t)(mmio_maps[i].va + (pa - mmio_maps[i].pa));
+    uint64_t want = (writable ? PTE_W : 0) | PTE_NX | (cached ? 0 : PTE_PCD | PTE_PWT);
     uint64_t f = spin_lock_irqsave(&vmm_lock);
+    for (int i = 0; i < mmio_count; i++)
+        if (base >= mmio_maps[i].pa && base + pages * PAGE_SIZE <= mmio_maps[i].pa + mmio_maps[i].pages * PAGE_SIZE &&
+            (mmio_maps[i].flags & (PTE_PCD | PTE_PWT)) == (want & (PTE_PCD | PTE_PWT)) &&
+            ((mmio_maps[i].flags & PTE_W) || !writable)) {
+            void *r = (void *)(uintptr_t)(mmio_maps[i].va + (pa - mmio_maps[i].pa));
+            spin_unlock_irqrestore(&vmm_lock, f);
+            return r;
+        }
     if (!pages || mmio_count >= (int)ARRAY_LEN(mmio_maps) || mmio_next + pages * PAGE_SIZE > VMM_MMIO_BASE + (1ull << 30)) {
         spin_unlock_irqrestore(&vmm_lock, f);
         return NULL;
     }
     uint64_t va = mmio_next;
     for (uint64_t i = 0; i < pages; i++)
-        if (!paging_map_4k(kernel_pml4, va + i * PAGE_SIZE, base + i * PAGE_SIZE,
-                           (writable ? PTE_W : 0) | PTE_NX | PTE_PCD | PTE_PWT)) {
+        if (!paging_map_4k(kernel_pml4, va + i * PAGE_SIZE, base + i * PAGE_SIZE, want)) {
             spin_unlock_irqrestore(&vmm_lock, f);
             return NULL;
         }
@@ -311,7 +386,79 @@ void *vmm_map_mmio(phys_addr_t pa, size_t bytes, bool writable)
     mmio_maps[mmio_count].pa = base;
     mmio_maps[mmio_count].va = va;
     mmio_maps[mmio_count].pages = pages;
+    mmio_maps[mmio_count].flags = want;
     mmio_count++;
     spin_unlock_irqrestore(&vmm_lock, f);
     return (void *)(uintptr_t)(va + (pa - base));
+}
+
+/* 1.1: read-only views of /work files for the ELF loader (fs/workfs.c). A
+ * window region of its own, first-fit, each view followed by an unmapped
+ * guard page. Holes map a shared zero page. */
+#define FMAP_SLOTS 16
+struct fmap {
+    uint64_t va, pages;
+    bool used;
+};
+static struct fmap fmaps[FMAP_SLOTS];
+static phys_addr_t fmap_zero;
+
+/* The first used view that [va, va + pages + guard) collides with, or NULL. */
+static struct fmap *fmap_collision(uint64_t va, uint64_t pages)
+{
+    for (int i = 0; i < FMAP_SLOTS; i++)
+        if (fmaps[i].used && va < fmaps[i].va + (fmaps[i].pages + 1) * PAGE_SIZE &&
+            fmaps[i].va < va + (pages + 1) * PAGE_SIZE)
+            return &fmaps[i];
+    return NULL;
+}
+
+const void *vmm_map_pages(const uint64_t *pages, uint32_t slots, uint32_t n, void **cookie)
+{
+    uint64_t f = spin_lock_irqsave(&vmm_lock);
+    if (!fmap_zero)
+        fmap_zero = pmm_alloc_page();
+    struct fmap *slot = NULL;
+    for (int i = 0; i < FMAP_SLOTS && !slot; i++)
+        if (!fmaps[i].used)
+            slot = &fmaps[i];
+    uint64_t want = n ? n : 1;
+    uint64_t va = VMM_FMAP_BASE;
+    struct fmap *c;
+    while ((c = fmap_collision(va, want)) != NULL)
+        va = c->va + (c->pages + 1) * PAGE_SIZE; /* views are disjoint, so this ends */
+    if (!slot || !fmap_zero || va + want * PAGE_SIZE > VMM_FMAP_BASE + VMM_FMAP_SIZE) {
+        spin_unlock_irqrestore(&vmm_lock, f);
+        return NULL;
+    }
+    for (uint64_t i = 0; i < want; i++) {
+        phys_addr_t pa = i < slots && pages[i] ? pages[i] : fmap_zero;
+        if (!paging_map_4k(kernel_pml4, va + i * PAGE_SIZE, pa, PTE_NX)) {
+            for (uint64_t u = 0; u < i; u++)
+                paging_unmap_4k(kernel_pml4, va + u * PAGE_SIZE);
+            spin_unlock_irqrestore(&vmm_lock, f);
+            return NULL;
+        }
+    }
+    slot->va = va;
+    slot->pages = want;
+    slot->used = true;
+    *cookie = slot;
+    spin_unlock_irqrestore(&vmm_lock, f);
+    return (const void *)(uintptr_t)va;
+}
+
+void vmm_unmap_pages(void *cookie)
+{
+    struct fmap *m = cookie;
+    if (!m)
+        return;
+    uint64_t f = spin_lock_irqsave(&vmm_lock);
+    for (uint64_t i = 0; i < m->pages; i++)
+        paging_unmap_4k(kernel_pml4, m->va + i * PAGE_SIZE); /* the pages stay the file's */
+    spin_unlock_irqrestore(&vmm_lock, f);
+    tlb_shootdown(m->va, m->pages, 0);
+    f = spin_lock_irqsave(&vmm_lock);
+    m->used = false;
+    spin_unlock_irqrestore(&vmm_lock, f);
 }

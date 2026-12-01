@@ -1,0 +1,21 @@
+# cJSON: the JSON parser/printer as libcjson.so, with upstream's test.c
+# (builds, prints and reparses sample documents) as cjson-test.
+# License: MIT
+NAME := cjson
+VERSION := 1.7.19
+DISTFILE := cJSON-1.7.19.tar.gz
+URL := https://github.com/DaveGamble/cJSON/archive/refs/tags/v1.7.19.tar.gz
+# GitHub tag archive (no release asset); no SHA-256 published upstream;
+# digest of the archive downloaded twice on 2026-11-30
+SHA256 := 7fa616e3046edfa7a28a32d5f9eacfd23f92900fe1f8ccd988c1662f30454562
+WRKSRC := cJSON-1.7.19
+CFLAGS_PORT := -std=c89
+SHLIBS := cjson
+cjson_SRCS := cJSON.c cJSON_Utils.c
+PROGRAMS := cjson-test
+cjson-test_SRCS := test.c
+cjson-test_LIBS := cjson
+# run on Aurora by tools/ports_test.py: output must contain TEST_EXPECT
+# (a double printed back by cJSON's number formatter, last record of test.c)
+TEST_CMD := cjson-test
+TEST_EXPECT := 37.371991,

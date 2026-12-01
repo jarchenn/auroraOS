@@ -18,6 +18,7 @@
 
 static int conn = -1;
 static int my_app = APP_OTHER; /* kept for diagnostics */
+static char my_name[32];       /* 2.4: shown on this app's notifications */
 int ui_app(void) { return my_app; }
 static struct window *windows;
 static uint32_t next_win = 1, next_buf = 1;
@@ -47,6 +48,15 @@ static struct window *(*open_cb)(const char *arg);
 
 void ui_on_open(struct window *(*fn)(const char *arg)) { open_cb = fn; }
 
+/* 1.6 */
+static bool keep_running;
+static ui_a11y_fn a11y_cb;
+static void *a11y_ctx;
+static uint32_t a11y_serial;
+static uint32_t cursor_win;
+static struct rect cursor_rect;
+void ui_keep_running(bool on) { keep_running = on; }
+
 /* Clipboard requests waiting for S_CLIPBOARD, oldest first. */
 static struct {
     ui_clip_fn fn;
@@ -70,6 +80,7 @@ bool ui_init(int app, const char *name)
     signal(SIGPIPE, SIG_IGN);
     text_init();
     my_app = app;
+    str_copy(my_name, name, sizeof my_name);
     for (int attempt = 0; attempt < 50; attempt++) {
         conn = aurora_local_connect(DISPLAY_SOCKET, O_CLOEXEC);
         if (conn >= 0 || errno != EAGAIN)
@@ -94,13 +105,15 @@ bool ui_init(int app, const char *name)
             return false;
         struct msg_hdr hd;
         memcpy(&hd, buf, sizeof hd);
+        if (PROTO_VERSION_MAJOR(hd.version) != PROTO_MAJOR)
+            continue; /* 1.0b: not a protocol this client speaks */
         if (hd.type == S_WELCOME && n >= (long)(sizeof hd + sizeof(struct m_welcome))) {
             struct m_welcome w;
             memcpy(&w, buf + sizeof hd, sizeof w);
             scr_w = w.screen_w;
             scr_h = w.screen_h;
             work = rect_make(w.work.x, w.work.y, w.work.w, w.work.h);
-            theme_set(w.dark != 0);
+            theme_set_mode(w.dark); /* 1.6: 0 light, 1 dark, 2 high contrast */
             return true;
         }
     }
@@ -276,7 +289,7 @@ static struct ui_buffer *free_buffer(struct window *w)
     pick->id = next_buf++;
     struct m_attach a = { pick->id, (uint32_t)pick->w, (uint32_t)pick->h, (uint32_t)pick->w };
     uint8_t msg[sizeof(struct msg_hdr) + sizeof a];
-    struct msg_hdr h = { C_ATTACH, 0, w->id };
+    struct msg_hdr h = { C_ATTACH, PROTO_VERSION, w->id };
     memcpy(msg, &h, sizeof h);
     memcpy(msg + sizeof h, &a, sizeof a);
     if (aurora_sendmsg(conn, msg, sizeof msg, &pick->fd, 1, 0) < 0)
@@ -355,6 +368,114 @@ void ui_set_theme(bool dark)
     send_msg(C_SET_THEME, 0, &m, sizeof m);
 }
 
+/* ---- 1.6 services ---- */
+
+void ui_set_theme_mode(int mode)
+{
+    struct m_theme m = { (uint8_t)mode };
+    send_msg(C_SET_THEME, 0, &m, sizeof m);
+}
+
+void ui_set_ime(const char *engine)
+{
+    struct m_name m;
+    memset(&m, 0, sizeof m);
+    str_copy(m.name, engine, sizeof m.name);
+    send_msg(C_SET_IME, 0, &m, sizeof m);
+}
+
+/* OSK: 0 auto, 1 on, 2 off (remembered by the server); 3 show, 4 hide. */
+void ui_notify(const char *title, const char *body)
+{
+    struct m_notify m;
+    memset(&m, 0, sizeof m);
+    str_copy(m.app, my_name, sizeof m.app);
+    str_copy(m.title, title, sizeof m.title);
+    str_copy(m.body, body ? body : "", sizeof m.body);
+    send_msg(C_NOTIFY, 0, &m, sizeof m);
+}
+
+static ui_a11y_event_fn a11y_ev_cb;
+
+void ui_a11y_watch(ui_a11y_event_fn fn)
+{
+    a11y_ev_cb = fn;
+    struct m_op m = { fn ? 1u : 0u };
+    send_msg(C_A11Y_WATCH, 0, &m, sizeof m);
+}
+
+void ui_set_osk(int op)
+{
+    struct m_op m = { (uint32_t)op };
+    send_msg(C_SET_OSK, 0, &m, sizeof m);
+}
+
+void ui_text_cursor(struct window *w, struct rect r)
+{
+    if (!w || (cursor_win == w->id && cursor_rect.x == r.x && cursor_rect.y == r.y && cursor_rect.w == r.w &&
+               cursor_rect.h == r.h))
+        return;
+    cursor_win = w->id;
+    cursor_rect = r;
+    struct m_rect m = { r.x, r.y, r.w, r.h };
+    send_msg(C_TEXT_CURSOR, w->id, &m, sizeof m);
+}
+
+void ui_drag_start(const char *mime, const char *label, const char *data, size_t len)
+{
+    static uint8_t buf[sizeof(struct m_drag) + DRAG_MAX];
+    struct m_drag m;
+    memset(&m, 0, sizeof m);
+    str_copy(m.mime, mime, sizeof m.mime);
+    str_copy(m.label, label, sizeof m.label);
+    m.len = (uint32_t)MIN(len, (size_t)DRAG_MAX);
+    memcpy(buf, &m, sizeof m);
+    memcpy(buf + sizeof m, data, m.len);
+    send_msg(C_DRAG_START, 0, buf, sizeof m + m.len);
+}
+
+void ui_a11y_query(uint32_t window, ui_a11y_fn fn, void *ctx)
+{
+    a11y_cb = fn;
+    a11y_ctx = ctx;
+    struct m_a11y_query q = { window, ++a11y_serial };
+    send_msg(C_A11Y_QUERY, 0, &q, sizeof q);
+}
+
+const char *a11y_role_name(int role)
+{
+    static const char *const names[A11Y_NROLES] = {
+        "?", "window", "label", "button", "text-field", "list", "list-item", "menu-button", "pane", "text-area",
+        "tab", "image", "terminal", "dialog",
+    };
+    return role > 0 && role < A11Y_NROLES ? names[role] : "?";
+}
+
+/* Answers S_A11Y_QUERY: the window node, then the app's (or the open
+ * sheet's) nodes below it. */
+static void answer_a11y(struct window *w, uint32_t serial)
+{
+    static uint8_t buf[sizeof(struct m_a11y_tree) + A11Y_MAX_NODES * sizeof(struct a11y_node)];
+    struct m_a11y_tree t;
+    memset(&t, 0, sizeof t);
+    t.serial = serial;
+    str_copy(t.app, w ? app_names[w->app] : "?", sizeof t.app);
+    struct a11y_node *nodes = (struct a11y_node *)(buf + sizeof t);
+    int n = 0;
+    if (w) {
+        nodes[0] = (struct a11y_node){ A11Y_WINDOW, 0, w->focused ? A11Y_FOCUSED : 0, 0, 0, 0, w->content.w,
+                                       w->content.h, { 0 }, { 0 } };
+        str_copy(nodes[0].name, w->title, sizeof nodes[0].name);
+        n = 1;
+        const struct window_ops *ops = w->sheet ? w->sheet : w->ops;
+        if (ops && ops->a11y)
+            n += MAX(0, MIN(ops->a11y(w, nodes + 1, A11Y_MAX_NODES - 1), A11Y_MAX_NODES - 1));
+    }
+    t.count = (uint32_t)n;
+    memcpy(buf, &t, sizeof t);
+    send_msg(C_A11Y_TREE, w ? w->id : 0, buf, sizeof t + (size_t)n * sizeof(struct a11y_node));
+}
+
 void ui_set_mode(int32_t w, int32_t h)
 {
     struct m_size m = { w, h };
@@ -379,6 +500,19 @@ void ui_power(int how)
 {
     struct m_op m = { (uint32_t)how };
     send_msg(C_POWER, 0, &m, sizeof m);
+}
+
+static ui_login_fn login_cb;
+void ui_login(const char *user, const char *password, bool create, ui_login_fn fn)
+{
+    struct m_login m;
+    memset(&m, 0, sizeof m);
+    str_copy(m.user, user, sizeof m.user);
+    str_copy(m.password, password, sizeof m.password);
+    m.create = create ? 1 : 0;
+    login_cb = fn;
+    send_msg(C_LOGIN, 0, &m, sizeof m);
+    memset(&m, 0, sizeof m);
 }
 
 void ui_on_settings(ui_settings_fn fn)
@@ -485,6 +619,10 @@ static void handle(uint8_t *buf, long n, int *fds, unsigned nfds)
         return;
     struct msg_hdr h;
     memcpy(&h, buf, sizeof h);
+    if (PROTO_VERSION_MAJOR(h.version) != PROTO_MAJOR) {
+        TEST_EVENT("PROTO_DROP side=client type=%u version=%#x", h.type, h.version);
+        return; /* 1.0b: a message of another protocol major version */
+    }
     uint8_t *p = buf + sizeof h;
     size_t len = (size_t)n - sizeof h;
     struct window *w = h.win ? by_id(h.win) : NULL;
@@ -590,7 +728,7 @@ static void handle(uint8_t *buf, long n, int *fds, unsigned nfds)
     }
     case S_THEME:
         if (len >= 1) {
-            theme_set(p[0] != 0);
+            theme_set_mode(p[0]);
             for (struct window *x = windows; x; x = x->next)
                 x->dirty = true;
         }
@@ -610,8 +748,11 @@ static void handle(uint8_t *buf, long n, int *fds, unsigned nfds)
     case S_SETTINGS:
         if (len >= sizeof(struct m_settings) && settings_cb) {
             struct m_settings s;
+            struct m_settings_osk osk = { 0 }; /* 1.1 appendix; zero from a 1.0 server */
             memcpy(&s, p, sizeof s);
-            settings_cb(&s);
+            if (len >= sizeof s + sizeof osk)
+                memcpy(&osk, (const uint8_t *)p + sizeof s, sizeof osk);
+            settings_cb(&s, &osk);
         }
         break;
     case S_OPEN: {
@@ -623,6 +764,62 @@ static void handle(uint8_t *buf, long n, int *fds, unsigned nfds)
         open_cb(m.arg[0] ? m.arg : NULL);
         break;
     }
+    case S_DROP: { /* 1.6 */
+        if (!w || len < sizeof(struct m_drop))
+            break;
+        struct m_drop m;
+        memcpy(&m, p, sizeof m);
+        m.mime[sizeof m.mime - 1] = 0;
+        size_t dl = MIN((size_t)m.len, len - sizeof m);
+        static char data[DRAG_MAX + 1];
+        dl = MIN(dl, (size_t)DRAG_MAX);
+        memcpy(data, p + sizeof m, dl);
+        data[dl] = 0;
+        const struct window_ops *ops = input_ops(w);
+        if (ops && ops->drop)
+            ops->drop(w, m.x, m.y, m.mime, data, dl);
+        break;
+    }
+    case S_A11Y_QUERY: {
+        if (len < sizeof(struct m_a11y_query))
+            break;
+        struct m_a11y_query q;
+        memcpy(&q, p, sizeof q);
+        answer_a11y(w, q.serial);
+        break;
+    }
+    case S_A11Y_TREE: {
+        if (len < sizeof(struct m_a11y_tree) || !a11y_cb)
+            break;
+        struct m_a11y_tree t;
+        memcpy(&t, p, sizeof t);
+        size_t room = (len - sizeof t) / sizeof(struct a11y_node);
+        int count = t.count == 0xFFFFFFFFu ? -1 : (int)MIN((size_t)t.count, room);
+        static struct a11y_node nodes[A11Y_MAX_NODES];
+        if (count > 0) {
+            count = MIN(count, A11Y_MAX_NODES);
+            memcpy(nodes, p + sizeof t, (size_t)count * sizeof nodes[0]);
+        }
+        a11y_cb(a11y_ctx, &t, nodes, count);
+        break;
+    }
+    case S_A11Y_EVENT: /* 2.4 */
+        if (len >= sizeof(struct m_a11y_event) && a11y_ev_cb) {
+            struct m_a11y_event e;
+            memcpy(&e, p, sizeof e);
+            e.app[sizeof e.app - 1] = 0;
+            e.text[sizeof e.text - 1] = 0;
+            a11y_ev_cb(&e);
+        }
+        break;
+    case S_LOGIN_RESULT:
+        if (len >= sizeof(struct m_login_result) && login_cb) {
+            struct m_login_result r;
+            memcpy(&r, p, sizeof r);
+            r.message[sizeof r.message - 1] = 0;
+            login_cb(&r);
+        }
+        break;
     case S_ERROR:
         fprintf(stderr, "ui: the display server refused a request\n");
         if (w && !w->configured)
@@ -637,7 +834,7 @@ int ui_run(void)
 {
     static uint8_t buf[PROTO_MAX_MSG];
     uint64_t last_tick = 0;
-    while (!quit && windows) {
+    while (!quit && (windows || keep_running)) {
         for (struct window *w = windows; w; w = w->next)
             if (w->dirty)
                 render(w);
@@ -664,7 +861,7 @@ int ui_run(void)
                 if (r < 0)
                     break;
                 handle(buf, r, fds, nfds);
-                if (!windows)
+                if (!windows && !keep_running)
                     break;
             }
         }

@@ -28,7 +28,7 @@ sys.stdout.reconfigure(errors="replace")  # guest output may contain any bytes
 import aurora_env as env  # noqa: E402
 from qemu_harness import Guest, GuestError  # noqa: E402
 
-OUT = env.BUILD / "test-results"
+OUT = env.RESULTS
 IMG = env.BUILD / "test" / "aurora.img"
 BODY = bytes((i * 31 + (i >> 7)) & 0xFF for i in range(60000))
 results = []
@@ -91,6 +91,26 @@ def dns_answer(query: bytes) -> bytes:
     return qid + b"\x81\x83" + struct.pack(">HHHH", 1, 0, 0, 0) + question  # NXDOMAIN
 
 
+# 0.9f: a minimal SNTP server that answers with a fixed time (2030-01-01
+# 00:00:00 UTC), so the test can see the guest's wall clock move to it.
+SNTP_UNIX = 1893456000
+
+
+class Sntp(socketserver.BaseRequestHandler):
+    def handle(self):
+        data, sock = self.request
+        if len(data) < 48:
+            return
+        ntp = SNTP_UNIX + 2208988800
+        resp = bytearray(48)
+        resp[0] = (0 << 6) | (4 << 3) | 4  # LI 0, v4, mode 4 (server)
+        resp[1] = 2                        # stratum 2
+        resp[24:32] = data[40:48]          # originate = client's transmit
+        struct.pack_into(">II", resp, 32, ntp, 0)  # receive
+        struct.pack_into(">II", resp, 40, ntp, 0)  # transmit
+        sock.sendto(bytes(resp), self.client_address)
+
+
 class Dns(socketserver.BaseRequestHandler):
     def handle(self):
         data, sock = self.request
@@ -105,7 +125,8 @@ def start_servers():
     tcp = socketserver.ThreadingTCPServer(("127.0.0.1", 0), TcpEcho)
     udp = socketserver.ThreadingUDPServer(("127.0.0.1", 0), UdpEcho)
     dns = socketserver.ThreadingUDPServer(("127.0.0.1", 0), Dns)
-    for s in (httpd, tcp, udp, dns):
+    sntp = socketserver.ThreadingUDPServer(("127.0.0.1", 0), Sntp)
+    for s in (httpd, tcp, udp, dns, sntp):
         s.daemon_threads = True
         threading.Thread(target=s.serve_forever, daemon=True).start()
     closed = socket.socket()
@@ -113,7 +134,7 @@ def start_servers():
     closed_port = closed.getsockname()[1]
     closed.close()  # nothing listens here any more
     return dict(http=httpd.server_address[1], tcp=tcp.server_address[1], udp=udp.server_address[1],
-                dns=dns.server_address[1], closed=closed_port), (httpd, tcp, udp, dns)
+                dns=dns.server_address[1], sntp=sntp.server_address[1], closed=closed_port), (httpd, tcp, udp, dns, sntp)
 
 
 def run(g, cmd, expect, timeout=30):
@@ -150,9 +171,18 @@ def main():
     try:
         g.start()
         g.wait_for(r"AURORA_DESKTOP_READY", timeout=180)
+        # Dismiss Welcome once it has the focus (1.5 run, -smp 4 under host
+        # load: it mapped after the Terminal, took the focus and swallowed
+        # the first typed command), then open the Terminal and wait for it
+        # to be focused, as interaction_test.py does.
+        g.wait_for(r"@@FOCUS id=\d+ app=Welcome", timeout=60, since=0)
+        since = g.mark()
         g.key("ret")
+        g.wait_for(r"@@WIN_CLOSE id=\d+", timeout=30, since=since)
+        since = g.mark()
         g.key("ctrl", "1")
-        g.wait_for(r"@@WIN_OPEN id=\d+ app=Terminal", timeout=20)
+        g.wait_for(r"@@WIN_OPEN id=\d+ app=Terminal", timeout=20, since=since)
+        g.wait_for(r"@@FOCUS id=\d+ app=Terminal", timeout=20, since=since)
         time.sleep(0.5)
         H = "10.0.2.2"
 
@@ -197,10 +227,13 @@ def main():
             # the network delivers one; QEMU's slirp on Windows drops the SYN
             # silently instead, so the connect then times out after 5 s.
             c = run(g, f"fetch http://{H}:{ports['closed']}/",
-                    r"@@TERM fetch: connect 10\.0\.2\.2:\d+: (Connection refused|Connection reset by peer|Connection timed out)", timeout=20)
+                    r"@@TERM fetch: connect 10\.0\.2\.2:\d+: (Connection refused|Connection reset by peer|Connection timed out)", timeout=60)
             m = run(g, "ping 10.0.2.77 1", r"@@TERM seq=1: (Host is unreachable|Connection timed out)")
-            run(g, "fetch https://example.com/", r"@@TERM fetch: https is not supported")
-            return f"closed port: {c.group(1)}; unknown host: {m.group(1)}; https rejected"
+            # 0.9: fetch hands https:// to the TLS client; against a closed port
+            # it must fail at connect (TLS itself is tested by tools/tls_test.py).
+            run(g, f"fetch https://{H}:{ports['closed']}/",
+                r"@@TERM https: connect 10\.0\.2\.2:\d+:", timeout=60)
+            return f"closed port: {c.group(1)}; unknown host: {m.group(1)}; https handed to the TLS client"
 
         def kill_blocked():
             since = g.mark()
@@ -210,6 +243,18 @@ def main():
             run(g, f"kill {pid}", rf"@@PROC_EXIT pid={pid} name=fetch status=9 reason=killed by SIGKILL", timeout=15)
             run(g, f"fetch http://{H}:{ports['http']}/hello.txt", r"@@TERM Hello from the host!")
             return "a process blocked in recv() was killed; networking kept working"
+
+        def sntp():
+            # The wall clock steps to the server's time; the monotonic clock
+            # does not jump (CLOCK_MONOTONIC and CLOCK_REALTIME are separate).
+            m = run(g, f"sntp {H} {ports['sntp']}",
+                    r"@@SNTP server=\S+ offset_ms=(-?\d+) wall_s=(\d+) mono_jump_ms=(-?\d+)", timeout=30)
+            wall, jump = int(m.group(2)), int(m.group(3))
+            if not (SNTP_UNIX <= wall < SNTP_UNIX + 120):
+                raise GuestError(f"wall clock not set to the server time: {wall}")
+            if abs(jump) > 1000:
+                raise GuestError(f"monotonic clock jumped by {jump} ms")
+            return f"wall clock stepped by {int(m.group(1)) // 1000} s to 2030-01-01; monotonic moved {jump} ms"
 
         def internet():
             since = g.mark()
@@ -221,7 +266,7 @@ def main():
 
         for name, fn in (("dhcp", dhcp), ("icmp-ping", ping), ("dns", dns), ("udp-echo", udp), ("tcp-echo", tcp),
                          ("http-fetch", http_fetch), ("errors", refused), ("kill-blocked-socket", kill_blocked),
-                         ("internet-dns-optional", internet)):
+                         ("sntp-wall-clock", sntp), ("internet-dns-optional", internet)):
             check(name, fn)
         g.screendump(OUT / "network.png")
     finally:

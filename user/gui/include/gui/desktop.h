@@ -28,15 +28,20 @@
 #define WM_MIN_W 160 /* frame size floor; apps may ask for more */
 #define WM_MIN_H 100
 
-enum app_id { APP_TERMINAL = 0, APP_FILES, APP_NOTES, APP_SETTINGS, APP_WELCOME, APP_OTHER, APP_COUNT };
+enum app_id { APP_TERMINAL = 0, APP_FILES, APP_NOTES, APP_SETTINGS, APP_WELCOME, APP_VIEWER /* 1.6 */, APP_OTHER, APP_COUNT };
 extern const char *const app_names[APP_COUNT];
 /* Program in /system/bin for each app (dock order matches APP_*). */
 extern const char *const app_programs[APP_COUNT];
 int app_from_name(const char *name);
 
 /* ---- Theme ------------------------------------------------------------- */
+/* 1.6: the appearance modes; the protocol's theme byte carries one. */
+enum theme_mode { THEME_LIGHT = 0, THEME_DARK = 1, THEME_CONTRAST = 2 };
+
 struct theme {
     bool dark;
+    uint8_t mode;              /* 1.6: enum theme_mode */
+    uint32_t focus_ring;       /* 1.6: keyboard focus indicator */
     uint32_t win_bg, win_border, title_active, title_inactive, title_text, title_text_inactive;
     uint32_t text, text_dim, accent, accent_text, selection, sel_text;
     uint32_t field_bg, field_border, button_bg, button_border, button_text, button_hover;
@@ -49,6 +54,8 @@ struct theme {
 };
 extern const struct theme *g_theme;
 void theme_set(bool dark);
+void theme_set_mode(int mode); /* 1.6: THEME_* (out of range = light) */
+const char *theme_mode_name(int mode);
 void wallpaper_generate(struct surface *s);
 void icon_draw(struct surface *s, int app, int32_t x, int32_t y, bool pressed);
 void logo_draw(struct surface *s, int32_t cx, int32_t cy);

@@ -19,7 +19,7 @@ sys.stdout.reconfigure(errors="replace")  # guest output may contain any bytes
 import aurora_env as env  # noqa: E402
 from qemu_harness import Guest, GuestError  # noqa: E402
 
-OUT = env.BUILD / "test-results"
+OUT = env.RESULTS
 IMG = env.BUILD / "test" / "aurora.img"
 TITLE_H = 30
 TOOLBAR_H, HEADER_H, ROW_H, SIDEBAR_W = 44, 26, 26, 150
@@ -67,15 +67,20 @@ class Desktop:
     def move_to(self, x, y):
         x = max(0, min(self.screen[0] - 1, x))
         y = max(0, min(self.screen[1] - 1, y))
-        for _ in range(3):
-            dx, dy = x - self.cursor[0], y - self.cursor[1]
-            if dx == 0 and dy == 0:
-                return
+        # One PS/2 step at a time, each confirmed by the guest before the
+        # next. QEMU's PS/2 queue holds 4 packets; motion that arrives while
+        # it is full (a vCPU stalled by host load) is accumulated and only
+        # sent on the next input event, so a burst of steps could leave the
+        # end of a move inside QEMU and the cursor short of its target (seen
+        # at -smp 1 under load: 87 px of a dock move never arrived).
+        while self.cursor != (x, y):
+            cx, cy = self.cursor
+            sx = max(-60, min(60, x - cx))
+            sy = max(-60, min(60, y - cy))
             since = self.g.mark()
-            self.g.mouse_move(dx, dy)
-            m = self.g.wait_for(rf"@@CURSOR x={x} y={y}\b", timeout=15, since=since)
-            self.cursor = (x, y)
-            return
+            self.g.mouse_move(sx, sy)
+            self.g.wait_for(rf"@@CURSOR x={cx + sx} y={cy + sy}\b", timeout=30, since=since)
+            self.cursor = (cx + sx, cy + sy)
 
     def click(self, x, y, double=False):
         self.move_to(x, y)
@@ -402,7 +407,7 @@ def s_theme_switch(d):
     d.dock_click("Settings")
     d.wait_focus("Settings", since)
     s = d.window("Settings")
-    tab_x = (s["w"] - 500) // 2 + 50  # 0.7: five 100 px tabs, Appearance first
+    tab_x = (s["w"] - 8 * 84) // 2 + 42  # eight 84 px tabs (1.6 + 2.1's Bluetooth; 0.7: five of 100 px), Appearance first
     d.click(*d.content_point("Settings", tab_x, 25))
     since = d.g.mark()
     d.click(*d.content_point("Settings", 24 + 90, 96 + 60))
@@ -457,8 +462,19 @@ def s_limits(d):
                 events.append({"type": "key", "data": {"down": True, "key": {"type": "qcode", "data": k}}})
             for k in reversed(keys):
                 events.append({"type": "key", "data": {"down": False, "key": {"type": "qcode", "data": k}}})
+        before = d.g.serial().count("@@KEY key=")
         d.g.command("input-send-event", events=events)
-        time.sleep(0.02)
+        # The burst itself stays back-to-back (that is the test); the next
+        # burst waits until the server has seen this one, because QEMU's
+        # i8042 holds only one burst and drops the rest if a starved guest
+        # has not drained it yet (0.9.0 merge run under load).
+        presses = sum(len(char_keys(ch)) for ch in burst[i:i + 7])
+        t_end = time.time() + 15
+        while d.g.serial().count("@@KEY key=") < before + presses:
+            if time.time() > t_end:
+                raise GuestError(f"burst {burst[i:i + 7]!r}: the server saw "
+                                 f"{d.g.serial().count('@@KEY key=') - before} of {presses} key presses")
+            time.sleep(0.01)
     time.sleep(0.5)
     d.g.key("ret")
     d.g.wait_for(r"@@TERM rapidburst0123456789abcdefghijklmnopqrstuvwxyz\s*$", timeout=10, since=since)
@@ -470,6 +486,10 @@ def s_limits(d):
     since = d.g.mark()
     d.terminal("open /home/full.txt")
     d.g.wait_for(r"@@NOTES_LOAD path=/home/full.txt result=0 len=16384", timeout=10, since=since)
+    # Notes may report the load before its window has the focus (seen under
+    # host load in the 1.5 run: the key went to the Terminal). Type only
+    # once the window manager has focused Notes.
+    d.g.wait_for(r"@@FOCUS id=\d+ app=Notes", timeout=10, since=since)
     since = d.g.mark()
     d.g.type_text("Q")
     d.g.wait_for(r"@@NOTES_FULL len=16384", timeout=10, since=since)
@@ -482,8 +502,15 @@ def s_limits(d):
     since = d.g.mark()
     d.terminal("open /home/big.txt")
     d.g.wait_for(r"@@NOTES_LOAD path=/home/big.txt result=-12", timeout=10, since=since)
+    # Notes still opens (empty, with the error in its status line) and can
+    # take the focus after the dock click below; the command typed next
+    # then went to Notes (integration run, -smp 1 under host load). Wait
+    # for Notes' focus, then for the Terminal's.
+    d.g.wait_for(r"@@FOCUS id=\d+ app=Notes", timeout=30, since=since)
     # RAM file size limit (64 KiB).
+    since = d.g.mark()
     d.dock_click("Terminal")
+    d.wait_focus("Terminal", since)
     d.terminal("testfill /home/huge.txt 65537", r"@@TERM testfill: /home/huge.txt 65537 bytes: file too large")
     d.g.key("ctrl", "w")
     return ("200-char line limit, 52-key burst intact with 0 kernel-side drops, "
@@ -563,9 +590,18 @@ def s_reboot(d):
     d.boot_after = d.g.mark()
     # Fresh session: cursor is back at the centre.
     d.cursor = (d.screen[0] // 2, d.screen[1] // 2)
+    # The fresh session starts the Welcome app again. Its window can map
+    # after the Terminal's and take the focus, so the typed command went
+    # to Welcome (seen at -smp 1 under host load). Dismiss it first, as
+    # main() does after the first boot.
+    d.g.wait_for(r"@@FOCUS id=\d+ app=Welcome", timeout=60, since=d.boot_after)
+    since = d.g.mark()
+    d.g.key("ret")
+    d.g.wait_for(r"@@CLIENT_GONE app=Welcome ", timeout=30, since=since)
+    since = d.g.mark()
     d.g.key("ctrl", "1")
-    d.g.wait_for(r"@@WIN_OPEN id=\d+ app=Terminal", timeout=15, since=d.boot_after)
-    time.sleep(0.5)
+    d.g.wait_for(r"@@WIN_OPEN id=\d+ app=Terminal", timeout=30, since=since)
+    d.wait_focus("Terminal", since)
     d.terminal("cat /home/notes/volatile.txt", r"@@TERM cat: /home/notes/volatile.txt: no such file or directory")
     d.terminal("cat /home/notes/example.txt", r"@@CAT path=/home/notes/example.txt len=\d+")
     return "reset via 8042; RAM file gone after restart, seeded example restored"
@@ -622,7 +658,7 @@ def s_user_programs(d):
     d.terminal("crash")
     # 0.6: a fault is a signal; the wait status is the signal number.
     d.g.wait_for(r"@@PROC_EXIT pid=\d+ name=crash status=11 reason=segmentation fault: write unmapped at 0 ", timeout=10, since=since)
-    for mode, sig, pat in (("kernel", 11, r"read denied at ffffffff80000000"), ("stack", 11, r"write unmapped at 7fff"),
+    for mode, sig, pat in (("kernel", 11, r"read denied at ffffffff80000000"), ("stack", 11, r"write unmapped at 7ff[0-9a-f]"),
                            ("ud", 4, r"invalid opcode"), ("gp", 11, r"general protection fault")):
         since = d.g.mark()
         d.terminal(f"crash {mode}")
@@ -639,8 +675,10 @@ def s_memory_isolation(d):
     d.terminal("memtest write SECRET-42 4000 &")
     m = d.g.wait_for(r"@@TERM memtest: pid (\d+) wrote SECRET-42 at (0x[0-9a-f]+)", timeout=10, since=since)
     writer, addr = m.group(1), m.group(2)
-    m2 = d.terminal("memtest read", r"@@TERM memtest: pid (\d+) reads (\S+) at (0x[0-9a-f]+)")
-    if m2.group(3) != addr or m2.group(2) != "untouched":
+    # 0.9b: ASLR places each process's data differently; the reader maps its
+    # own page at the writer's address and must not see the writer's data.
+    m2 = d.terminal(f"memtest read {addr[2:]}", r"@@TERM memtest: pid (\d+) reads (\S+) at (0x[0-9a-f]+)")
+    if m2.group(3) != addr or m2.group(2) == "SECRET-42":
         raise GuestError(f"isolation broken: reader saw {m2.group(2)!r} at {m2.group(3)} (writer {addr})")
     since = d.g.mark()
     d.terminal("memtest peek ffffffff80000000")
@@ -649,7 +687,8 @@ def s_memory_isolation(d):
     d.g.wait_for(r"@@PROC_EXIT pid=\d+ name=memtest status=11 reason=segmentation fault: read denied at ffff800000100000", timeout=10, since=since)
     d.g.wait_for(rf"@@TERM memtest: pid {writer} still sees SECRET-42", timeout=15, since=since)
     d.g.wait_for(rf"@@PROC_EXIT pid={writer} name=memtest status=0", timeout=10, since=since)
-    return f"same VA {addr}: writer kept SECRET-42, reader saw its own 'untouched'; kernel/HHDM reads faulted"
+    return (f"same VA {addr}: writer kept SECRET-42, reader saw its own page ({m2.group(2)!r}); "
+            "kernel/HHDM reads faulted")
 
 
 def s_concurrency(d):

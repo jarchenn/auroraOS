@@ -1,0 +1,25 @@
+# LZ4: the fast compressor, as liblz4.so and the lz4 command-line tool
+# linked against it.
+# License: BSD-2-Clause (lib/), GPL-2.0-or-later (programs/)
+NAME := lz4
+VERSION := 1.10.0
+DISTFILE := lz4-1.10.0.tar.gz
+URL := https://github.com/lz4/lz4/releases/download/v1.10.0/lz4-1.10.0.tar.gz
+# published in the release asset lz4-1.10.0.tar.gz.sha256 (checked 2026-11-30)
+SHA256 := 537512904744b35e232912055ccf8ec66d768639ff3abe5788d90d792ec5f48b
+WRKSRC := lz4-1.10.0
+# Aurora has no utime()/utimensat(): file times are not copied to the output
+PATCHES := no-utime.patch
+# single-threaded CLI (no thread pool); fstat-based file checks only
+CFLAGS_PORT = -std=gnu99 -I $(SRC)/lib -DLZ4IO_MULTITHREAD=0
+SHLIBS := lz4
+lz4_SRCS := lib/lz4.c lib/lz4hc.c lib/lz4frame.c lib/lz4file.c lib/xxhash.c
+# The program entry is spelt "./lz4" because ports.mk keys X_SRCS by entry
+# name and the library is already "lz4"; it still lands at $(STAGE)/bin/lz4.
+PROGRAMS := ./lz4
+./lz4_SRCS := programs/bench.c programs/lorem.c programs/lz4cli.c programs/lz4io.c programs/threadpool.c \
+  programs/timefn.c programs/util.c
+./lz4_LIBS := lz4
+# run on Aurora by tools/ports_test.py: output must contain TEST_EXPECT
+TEST_CMD := lz4 -9c /system/etc/cacert.pem | lz4 -dc
+TEST_EXPECT := -----END CERTIFICATE-----

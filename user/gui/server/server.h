@@ -35,7 +35,15 @@ struct window {
     uint32_t cfg_serial; /* last CONFIGURE sent */
     uint32_t acked;      /* last serial the app acknowledged */
     bool mapped;         /* first commit arrived */
+    struct rect caret;   /* 1.6: text caret (content coordinates), from C_TEXT_CURSOR */
+    bool has_caret;
+    int desk;            /* 2.4: virtual desktop (0..DESKS-1) */
+    int snap;            /* 2.4: SNAP_* while snapped or tiled */
 };
+
+/* 2.4: virtual desktops and snapping */
+#define DESKS 4
+enum { SNAP_NONE = 0, SNAP_LEFT, SNAP_RIGHT, SNAP_TILE };
 
 struct client {
     int fd;
@@ -43,6 +51,7 @@ struct client {
     int app;
     char name[32];
     bool alive;
+    bool a11y_watch;     /* 2.4: receives S_A11Y_EVENT */
 };
 
 /* wm.c */
@@ -74,15 +83,41 @@ void wm_set_hover_controls(struct window *w);
 uint32_t wm_hover_controls(void);
 struct rect wm_work_area(void);
 void wm_screen_changed(void);
+void wm_fit(struct window *w); /* OSK: move one window back into the work area */
 void wm_report(struct window *w);
+/* 2.4 */
+const char *wm_app_name(const struct window *w); /* the client's name for APP_OTHER windows */
+bool wm_visible(const struct window *w);         /* mapped, not minimized, on the current desktop */
+int wm_desk(void);
+void wm_switch_desk(int d);
+void wm_move_to_desk(struct window *w, int d);
+void wm_snap(struct window *w, int how);         /* SNAP_LEFT / SNAP_RIGHT halves of the work area */
+void wm_unsnap(struct window *w);
+int wm_tile(void);                               /* tiles the current desktop's windows; returns how many */
+struct rect wm_snap_target(int how);
 
 /* main.c */
 void desktop_damage(struct rect r);
 int32_t desktop_width(void);
 int32_t desktop_height(void);
+/* 1.6: multiple outputs. The desktop is their bounding box; the menu bar
+ * and the dock live on the primary output (output 0, at the origin). */
+struct rect desktop_primary(void);
+int desktop_outputs(void);
+struct rect desktop_output(int i);
+int desktop_output_at(int32_t x, int32_t y);  /* -1 if outside every output */
+/* The usable area of the output containing (x, y) (the primary output
+ * minus the menu bar and dock). */
+struct rect desktop_output_area(int32_t x, int32_t y);
 struct rect dock_rect(void);
 void send_to(struct client *c, uint16_t type, uint32_t win, const void *p, size_t n);
 void send_focus_change(struct window *old, struct window *now);
+void a11y_announce(int kind, const struct window *w, const char *text); /* 2.4: to screen readers */
+
+/* btstatus.c (2.1): the menu-bar Bluetooth item */
+int btstatus_fd(void);
+bool btstatus_poll(uint64_t now, bool readable);
+const char *btstatus_text(void);
 
 /* keymap.c: scan codes to keys and text */
 struct key_out {
@@ -97,5 +132,11 @@ bool keymap_feed(uint16_t scancode, bool pressed, struct key_out *o);
 bool keymap_caps(void);
 uint8_t keymap_mods(void);
 bool keymap_is_modifier(uint16_t key);
+/* OSK (osk.c): the text key sc gives on layer 0 normal, 1 Shift, 2 AltGr,
+ * 3 AltGr+Shift, with Caps Lock applied; true for a dead key. */
+bool keymap_label(uint16_t sc, int layer, char out[8]);
+bool keymap_has_altgr(void);
+bool keymap_altgr_down(void);
+bool keymap_is_letter_key(uint16_t sc);
 
 #endif

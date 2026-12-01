@@ -67,6 +67,10 @@ struct acpi_info {
     /* HPET */
     bool have_hpet;
     uint64_t hpet_address;
+    /* DMAR (2.0a; parsed by drivers/dmar.c) */
+    bool have_dmar;
+    uint64_t dmar_phys;
+    uint32_t dmar_len;
 };
 
 enum {

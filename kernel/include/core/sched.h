@@ -45,6 +45,7 @@ struct task {
     uint32_t cpu_mask_seen; /* CPUs this task has run on (statistics) */
     int pin_cpu;         /* run only on this CPU (-1 = any) */
     bool no_bkl;         /* kernel task that never takes the BKL (tests) */
+    bool freeze_exempt;  /* 1.4: keeps running while the scheduler is frozen (the acpi task) */
     /* User threads (0.6) */
     int tid;             /* thread id (the process id for the first thread) */
     uint64_t fs_base;    /* user TLS pointer, loaded on every switch to the task */
@@ -55,6 +56,8 @@ struct task {
     bool in_sigsuspend;
     uint64_t saved_mask; /* sigsuspend: mask to restore after the handler */
     uint32_t sys_restart; /* system call number + 1 if it may be restarted (SA_RESTART) */
+    bool aio_nowait;     /* 2.0d: running a ring operation: blocking points return AE_AGAIN */
+    bool bkl_parked;     /* 2.0c: kept off the BKL by the gate (holds no ticket; core/spinlock.c) */
     uint8_t fpu[512] __attribute__((aligned(16))); /* FXSAVE image of a user task */
 };
 
@@ -85,12 +88,23 @@ void sched_sleep_ms(uint64_t ms);
 void sched_wake(struct task *t);
 /* Wait queues identified by any stable pointer. */
 bool sched_wait_on(const void *obj, uint64_t timeout_ms);
+/* Registers obj as what the current task waits for (NULL clears it). Set
+ * it before checking a condition, then sched_block(): a sched_wake_all(obj)
+ * in between makes the block return at once. */
+void sched_set_wait(const void *obj);
+/* 1.4 (S3): only `keep` and the idle tasks are scheduled until sched_thaw.
+ * sched_frozen() is true once every other CPU runs its idle task. */
+void sched_freeze(struct task *keep);
+void sched_thaw(void);
+bool sched_frozen(void);
 void sched_wake_all(const void *obj);
 /* Wakes at most n tasks waiting on obj; returns how many (futex). */
 int sched_wake_n(const void *obj, int n);
 /* If t is running on another CPU, interrupts that CPU so t passes through
  * the kernel (signal delivery) soon. */
 void sched_kick(struct task *t);
+/* 2.0c: asks every CPU to pick again (idle ones by IPI). */
+void sched_reschedule_all(void);
 
 /* Called from the timer IRQ. */
 void sched_tick(void);

@@ -30,4 +30,15 @@ int k_snprintf(char *buf, size_t cap, const char *fmt, ...) PRINTF_LIKE(3, 4);
 uint32_t crc32_update(uint32_t crc, const void *data, size_t len);
 static inline uint32_t crc32(const void *data, size_t len) { return crc32_update(0, data, len); }
 
+/* 1.0b: the `spare` words of an input structure must be zero, so that 1.x
+ * can give them a meaning without old programs' garbage being read as one. */
+static inline bool abi_spare_zero(const void *p, size_t n)
+{
+    const uint8_t *b = p;
+    for (size_t i = 0; i < n; i++)
+        if (b[i])
+            return false;
+    return true;
+}
+
 #endif

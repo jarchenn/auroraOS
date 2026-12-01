@@ -59,6 +59,13 @@ bool paging_map_4k(uint64_t *pml4, uint64_t va, uint64_t pa, uint64_t flags)
     return true;
 }
 
+bool paging_prepare_4k(uint64_t *pml4, uint64_t va)
+{
+    uint64_t *pdpt = next_table(&pml4[idx(va, 3)], true, false);
+    uint64_t *pd = pdpt ? next_table(&pdpt[idx(va, 2)], true, false) : NULL;
+    return pd && next_table(&pd[idx(va, 1)], true, false) != NULL;
+}
+
 bool paging_map_2m(uint64_t *pml4, uint64_t va, uint64_t pa, uint64_t flags)
 {
     if ((va | pa) & 0x1FFFFF)
@@ -168,7 +175,7 @@ uint64_t paging_free_user_half(uint64_t *pml4)
                     continue;
                 uint64_t *pt = table_virt(e1);
                 for (unsigned l = 0; l < 512; l++) {
-                    if (pt[l] & PTE_P) {
+                    if ((pt[l] & PTE_P) && !(pt[l] & PTE_DEV)) {
                         pmm_page_release(pt[l] & PTE_ADDR); /* pages may be shared (fork) */
                         pages++;
                     }
@@ -181,4 +188,26 @@ uint64_t paging_free_user_half(uint64_t *pml4)
         pml4[i] = 0;
     }
     return pages;
+}
+
+uint64_t paging_count_kernel_tables(const uint64_t *pml4)
+{
+    uint64_t n = 0;
+    for (unsigned i = 256; i < 512; i++) {
+        uint64_t e3 = pml4[i];
+        if (!(e3 & PTE_P))
+            continue;
+        n++;
+        const uint64_t *pdpt = table_virt(e3);
+        for (unsigned j = 0; j < 512; j++) {
+            uint64_t e2 = pdpt[j];
+            if (!(e2 & PTE_P) || (e2 & PTE_PS))
+                continue;
+            n++;
+            const uint64_t *pd = table_virt(e2);
+            for (unsigned k = 0; k < 512; k++)
+                n += (pd[k] & PTE_P) && !(pd[k] & PTE_PS);
+        }
+    }
+    return n;
 }

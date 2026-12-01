@@ -24,7 +24,19 @@
 #include <stddef.h>
 
 #define DISPLAY_SOCKET "system.display"
-#define PROTO_VERSION 1
+/* 1.0b: every message carries the protocol version in its header
+ * (msg_hdr.version = PROTO_VERSION). The major number changes only when
+ * an existing message changes meaning or layout (not in 1.x); the minor
+ * number counts additions (new message types, fields appended to a
+ * payload). Receivers drop a message whose major number is not
+ * PROTO_MAJOR (the server answers S_ERROR "version"), ignore message
+ * types they do not know, and accept payloads longer than the structure
+ * they know. Messages from before 1.0 have version 0 and are dropped.
+ * docs/abi/display-protocol.md is the reference. */
+#define PROTO_MAJOR 1
+#define PROTO_MINOR 2 /* 1.1: C_SET_OSK, the m_settings_osk appendix; 2.4 (minor 2): C_NOTIFY, a11y events */
+#define PROTO_VERSION ((PROTO_MAJOR << 8) | PROTO_MINOR)
+#define PROTO_VERSION_MAJOR(v) ((unsigned)(v) >> 8)
 #define PROTO_MAX_MSG 65536
 #define CLIP_MAX 60000 /* clipboard payload per message */
 
@@ -46,6 +58,18 @@ enum msg_type {
     C_SET_REPEAT,    /* struct m_repeat */
     C_GET_SETTINGS,
     C_POWER,         /* struct m_op (op = 1 restart, 2 power off) */
+    /* 1.6 */
+    C_TEXT_CURSOR,   /* struct m_rect: caret in content coordinates (input method placement) */
+    C_DRAG_START,    /* struct m_drag + data: start dragging from the window holding the pointer */
+    C_A11Y_QUERY,    /* struct m_a11y_query: ask for accessibility trees (any client) */
+    C_A11Y_TREE,     /* struct m_a11y_tree + nodes: an app's reply to S_A11Y_QUERY */
+    C_SET_IME,       /* struct m_name: input method engine ("direct", "kana") */
+    C_LOGIN,         /* 1.3: struct m_login (the login screen; refused while a session runs) */
+    /* OSK: a fixed value, clear of the ones later releases append above */
+    C_SET_OSK = 60,  /* struct m_op: 0 auto, 1 on, 2 off (remembered); 3 show, 4 hide (until boot) */
+    /* 2.4: fixed values too (other branches append above) */
+    C_NOTIFY = 40,   /* struct m_notify: post to the notification centre */
+    C_A11Y_WATCH = 41, /* struct m_op: 1 = send this client S_A11Y_EVENT (screen readers), 0 = stop */
 
     /* server -> app */
     S_WELCOME = 64,  /* struct m_welcome */
@@ -62,12 +86,19 @@ enum msg_type {
     S_SETTINGS,      /* struct m_settings (reply to C_GET_SETTINGS, and on change) */
     S_ERROR,         /* struct m_name: what was refused */
     S_OPEN,          /* struct m_launch: a launch for a single-instance app that is running */
+    /* 1.6 */
+    S_DROP,          /* struct m_drop + data: something was dropped on the window */
+    S_DRAG_END,      /* struct m_drag_end: the drag this app started is over */
+    S_A11Y_QUERY,    /* struct m_a11y_query: describe the window (reply C_A11Y_TREE) */
+    S_A11Y_TREE,     /* struct m_a11y_tree + nodes: forwarded reply to a C_A11Y_QUERY */
+    S_LOGIN_RESULT,  /* 1.3: struct m_login_result (reply to C_LOGIN) */
+    S_A11Y_EVENT = 100, /* 2.4: struct m_a11y_event, to C_A11Y_WATCH clients */
 };
 
 struct msg_hdr {
     uint16_t type;
-    uint16_t reserved;
-    uint32_t win; /* the app's window id (0 = none) */
+    uint16_t version; /* PROTO_VERSION (1.0b; was reserved, 0) */
+    uint32_t win;     /* the app's window id (0 = none) */
 };
 
 #define WINF_RESIZABLE 1u
@@ -152,7 +183,7 @@ struct m_launch {
     char arg[200];         /* one argument, may be empty */
 };
 struct m_theme {
-    uint8_t dark;
+    uint8_t dark;          /* 1.6: enum theme_mode (0 light, 1 dark, 2 high contrast) */
 };
 struct m_size {
     int32_t w, h;
@@ -177,8 +208,118 @@ struct m_settings {
     int32_t screen_w, screen_h;
     uint32_t can_set_mode, nmodes;
     struct { int32_t w, h; } modes[SETTINGS_MODES];
-    uint8_t dark;
+    uint8_t dark;          /* enum theme_mode */
     uint8_t reserved[3];
+    /* 1.6 */
+    char ime[32];          /* active input method engine */
+    char imes[4][32];      /* available engines */
+    uint32_t nimes;
+    uint32_t noutputs;     /* displays */
+};
+/* proto 1.1 (OSK): appended to the S_SETTINGS payload after struct
+ * m_settings (frozen at 1.0); all zero when a sender omits it */
+struct m_settings_osk {
+    uint8_t mode;          /* 0 auto, 1 on, 2 off */
+    uint8_t visible;
+    uint8_t keyboard_seen; /* a physical keyboard sent a key since boot */
+    uint8_t reserved;
+    uint32_t spare[3];
+};
+
+/* ---- 1.6 --------------------------------------------------------------------- */
+struct m_rect {
+    int32_t x, y, w, h;
+};
+
+/* Drag and drop: one payload per drag, offered in one MIME type.
+ * "text/uri-list" carries absolute paths ("/home/notes/a.txt
+"),
+ * "text/plain;charset=utf-8" carries text. */
+#define DRAG_MAX 4096
+struct m_drag {
+    char mime[32];
+    char label[64];        /* shown next to the pointer while dragging */
+    uint32_t len;          /* followed by len bytes */
+};
+struct m_drop {
+    int32_t x, y;          /* content coordinates of the drop */
+    char mime[32];
+    uint32_t len;          /* followed by len bytes */
+};
+struct m_drag_end {
+    uint8_t dropped;       /* 1 if a window took it */
+    uint8_t reserved[3];
+};
+
+/* Accessibility (D-1.6-9): an app answers S_A11Y_QUERY with its window's
+ * tree in pre-order; depth gives the structure. */
+enum a11y_role {
+    A11Y_WINDOW = 1, A11Y_LABEL, A11Y_BUTTON, A11Y_TEXT_FIELD, A11Y_LIST, A11Y_LIST_ITEM, A11Y_MENU_BUTTON,
+    A11Y_PANE, A11Y_TEXT_AREA, A11Y_TAB, A11Y_IMAGE, A11Y_TERMINAL, A11Y_DIALOG, A11Y_NROLES
+};
+#define A11Y_FOCUSED 1u
+#define A11Y_DISABLED 2u
+#define A11Y_SELECTED 4u
+#define A11Y_MAX_NODES 120
+struct a11y_node {
+    uint8_t role;          /* enum a11y_role */
+    uint8_t depth;
+    uint8_t state;         /* A11Y_* */
+    uint8_t reserved;
+    int32_t x, y, w, h;    /* content coordinates */
+    char name[64];         /* accessible name (UTF-8) */
+    char value[64];        /* current value: field text, selected item */
+};
+struct m_a11y_query {
+    uint32_t window;       /* server window id, 0 = every window */
+    uint32_t serial;
+};
+struct m_a11y_tree {
+    uint32_t serial;
+    uint32_t window;       /* server window id (filled in by the server) */
+    uint32_t count;        /* followed by count struct a11y_node */
+    char app[32];
+};
+
+/* 1.3: the login screen asks the server (root) to check a password with
+ * the kernel (SYS_AUTH login) and start the session; with `create` the
+ * first account is made first (only when no account can log in yet). */
+struct m_login {
+    char user[32];
+    char password[128];
+    uint32_t create;
+    uint32_t reserved;
+};
+struct m_login_result {
+    int32_t ok;
+    int32_t err;           /* errno: EACCES wrong password, EAGAIN rate limited */
+    char message[96];
+};
+/* 2.4: a notification (C_NOTIFY). Text is UTF-8, NUL-terminated. */
+struct m_notify {
+    char app[32];          /* who posts it (shown above the title) */
+    char title[64];
+    char body[160];
+    uint32_t flags;        /* 0 */
+    uint32_t spare[3];
+};
+
+/* 2.4: what changed, for a screen reader; it asks for the focused
+ * window's tree (C_A11Y_QUERY) to say more. */
+enum a11y_event_kind {
+    A11Y_EV_FOCUS = 1,     /* another window has the focus: text = its title ("" = none) */
+    A11Y_EV_KEY,           /* a key went to the focused window (its focus may have moved) */
+    A11Y_EV_NOTIFY,        /* a notification: text = "title: body" */
+    A11Y_EV_MENU,          /* a menu item is selected: text = its label */
+    A11Y_EV_DESK,          /* text = "Desktop N" */
+    A11Y_EV_QUIT,          /* the user turned the screen reader off (Ctrl+Alt+S) */
+};
+struct m_a11y_event {
+    uint32_t kind;         /* enum a11y_event_kind */
+    uint32_t window;       /* server window id, 0 = none */
+    char app[32];
+    char text[160];
+    uint32_t spare[2];
 };
 
 /* Helpers (common/proto.c). send: -1 on error (peer gone). */

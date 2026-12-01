@@ -1,5 +1,6 @@
 /* Open and save dialogs (0.7f), as sheets built from toolkit widgets. */
 #include "gui/tk.h"
+#include "apps/app_util.h"
 #include "fs/vfs.h"
 #include "lib.h"
 #include <stdio.h>
@@ -73,6 +74,8 @@ static void load(struct fd *d)
     struct vfs_stat st;
     d->mkdir->enabled = vfs_stat(d->dir, &st) == VFS_OK && !st.readonly;
     TEST_EVENT("DIALOG_DIR path=%s entries=%d", d->dir, d->n);
+    for (int i = 0; i < d->n && i < 24; i++) /* 1.6: list order, for keyboard-only tests */
+        TEST_EVENT("DIALOG_ENTRY i=%d name=%s", i, d->ents[i].name);
 }
 
 static void go(struct fd *d, const char *path)
@@ -392,8 +395,21 @@ static void resized(struct window *w)
         open_sub(d, d->state);
 }
 
+/* 1.6: accessibility: the dialog and its controls. */
+static int a11y(struct window *w, struct a11y_node *out, int max)
+{
+    struct fd *d = w->sheet_data;
+    if (max < 1)
+        return 0;
+    a11y_node_set(&out[0], A11Y_DIALOG, 1, rect_make(0, 0, w->content.w, w->content.h),
+                  d->mode == FD_OPEN ? "Open" : "Save", d->dir, A11Y_FOCUSED);
+    int n = 1;
+    n += tk_a11y(d->state != ST_BROWSE ? &d->sub : &d->p, out + n, max - n, 2);
+    return n;
+}
+
 static const struct window_ops sheet_ops = {
-    .render = render, .key = key, .text = text, .mouse = mouse, .tick = tick, .resized = resized,
+    .render = render, .key = key, .text = text, .mouse = mouse, .tick = tick, .resized = resized, .a11y = a11y,
 };
 
 void file_dialog(struct window *w, int mode, const char *dir, const char *name, fd_done_fn done, void *ctx)
@@ -409,7 +425,7 @@ void file_dialog(struct window *w, int mode, const char *dir, const char *name, 
     d->ctx = ctx;
     d->win = w;
     struct vfs_stat st;
-    str_copy(d->dir, dir && vfs_stat(dir, &st) == VFS_OK && st.type == VFS_DIR ? dir : "/home", sizeof d->dir);
+    str_copy(d->dir, dir && vfs_stat(dir, &st) == VFS_OK && st.type == VFS_DIR ? dir : app_home(), sizeof d->dir);
     layout(d);
     load(d);
     if (d->name) {

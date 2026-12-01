@@ -56,6 +56,13 @@ struct boot_info {
     size_t module_count;
     struct boot_module modules[BOOT_MAX_MODULES];
     phys_addr_t rsdp_phys; /* 0 if the firmware has no ACPI */
+    /* 0.8: kernel command line (limine.conf `cmdline:`) and the kernel
+     * file as loaded (the installer copies it). */
+    char cmdline[256];
+    phys_addr_t kernel_file_phys;
+    uint64_t kernel_file_size;
+    uint32_t boot_media;      /* LIMINE_MEDIA_TYPE_* of the kernel file */
+    uint8_t boot_part_guid[16];/* GPT partition the kernel came from (zero if none) */
 };
 
 extern struct boot_info g_boot;
@@ -64,6 +71,9 @@ extern struct boot_info g_boot;
  * Panics with a diagnostic if a required response is missing or invalid. */
 void boot_collect(void);
 const char *boot_mem_type_name(uint32_t type);
+/* `key=value` from the command line: returns the value (up to the next
+ * space, copied into a static buffer) or NULL. A bare `key` gives "". */
+const char *boot_option(const char *key);
 
 static inline void *phys_to_virt(phys_addr_t p) { return (void *)(uintptr_t)(p + g_boot.hhdm_offset); }
 static inline phys_addr_t virt_to_phys_hhdm(const void *v) { return (phys_addr_t)(uintptr_t)v - g_boot.hhdm_offset; }

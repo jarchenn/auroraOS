@@ -1,0 +1,21 @@
+# FIGlet: large letters out of ordinary text. The fonts are data files
+# (fonts/*.flf, *.flc in the extracted tree) looked up in DEFAULTFONTDIR;
+# at least fonts/standard.flf (the default font) must be installed there.
+# License: BSD-3-Clause
+NAME := figlet
+VERSION := 2.2.5
+DISTFILE := figlet-2.2.5.tar.gz
+URL := ftp://ftp.figlet.org/pub/figlet/program/unix/figlet-2.2.5.tar.gz
+# release tarball (figlet.org); no SHA-256 published upstream; digest of the
+# archive downloaded twice on 2026-11-30
+SHA256 := bf88c40fd0f077dab2712f54f8d39ac952e4e9f2e1882f1195be9e5e4257417d
+WRKSRC := figlet-2.2.5
+# -Dunix: figlet.c includes <unistd.h> (getopt) and <sys/ioctl.h> only #ifdef unix
+CFLAGS_PORT := -std=gnu11 -Dunix -DTLF_FONTS -DDEFAULTFONTDIR=\"/system/ports/share/figlet\" -DDEFAULTFONTFILE=\"standard\"
+PROGRAMS := figlet chkfont
+figlet_SRCS := figlet.c zipio.c crc.c inflate.c utf8.c
+chkfont_SRCS := chkfont.c
+# run on Aurora by tools/ports_test.py: output must contain TEST_EXPECT
+# (the bottom row of "Aurora" in standard.flf, from DEFAULTFONTDIR)
+TEST_CMD := figlet -d /work/ports/share/figlet -w 80 Aurora
+TEST_EXPECT := /_/   \_\__,_|_|  \___/|_|  \__,_|

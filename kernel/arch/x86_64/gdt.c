@@ -4,6 +4,8 @@
 #include "arch/cpu.h"
 #include "arch/percpu.h"
 #include "arch/x86_64/io.h"
+#include "memory/virtual.h"
+#include "core/panic.h"
 #include "lib.h"
 
 struct PACKED tss {
@@ -24,16 +26,39 @@ struct PACKED gdtr {
 
 #define IST_STACK_SIZE 16384
 static uint8_t boot_rsp0_stack[IST_STACK_SIZE] __attribute__((aligned(16)));
-static uint8_t ist_stacks[MAX_CPUS][2][IST_STACK_SIZE] __attribute__((aligned(16)));
+/* Boot CPU only, until paging is ours: then every CPU's IST stacks are
+ * vmm-mapped above an unmapped guard page (0.9a, gdt_guard_ist). */
+static uint8_t early_ist[2][IST_STACK_SIZE] __attribute__((aligned(16)));
+static bool ist_guarded;
 
 void gdt_set_kernel_stack(uint64_t rsp0) { ((struct tss *)this_cpu()->tss)->rsp[0] = rsp0; }
+
+/* Moves this CPU's IST stacks to guarded vmm stacks. */
+static bool guard_ist(struct cpu *c)
+{
+    uint64_t df = vmm_ist_alloc(c->index, 0), nmi = vmm_ist_alloc(c->index, 1);
+    if (!df || !nmi)
+        return false;
+    struct tss *tss = (struct tss *)c->tss;
+    c->ist_top[0] = df;
+    c->ist_top[1] = nmi;
+    tss->ist[0] = df;
+    tss->ist[1] = nmi;
+    return true;
+}
+
+bool gdt_guard_ist(void)
+{
+    ist_guarded = guard_ist(&g_cpus[0]);
+    return ist_guarded;
+}
 
 void gdt_init_cpu(struct cpu *c)
 {
     struct tss *tss = (struct tss *)c->tss;
     memset(tss, 0, sizeof *tss);
-    c->ist_top[0] = (uint64_t)(uintptr_t)(ist_stacks[c->index][0] + IST_STACK_SIZE);
-    c->ist_top[1] = (uint64_t)(uintptr_t)(ist_stacks[c->index][1] + IST_STACK_SIZE);
+    c->ist_top[0] = (uint64_t)(uintptr_t)(early_ist[0] + IST_STACK_SIZE);
+    c->ist_top[1] = (uint64_t)(uintptr_t)(early_ist[1] + IST_STACK_SIZE);
     tss->ist[0] = c->ist_top[0]; /* IST1: #DF */
     tss->ist[1] = c->ist_top[1]; /* IST2: NMI, #MC */
     tss->rsp[0] = (uint64_t)(uintptr_t)(boot_rsp0_stack + IST_STACK_SIZE); /* replaced per task */
@@ -61,6 +86,10 @@ void gdt_init_cpu(struct cpu *c)
     gdt_reload_segments(GDT_KERNEL_CODE, GDT_KERNEL_DATA);
     __asm__ volatile("ltr %0" : : "r"((uint16_t)GDT_TSS) : "memory");
     percpu_install(c->index); /* after the segment reload, which clears GS */
+    /* APs (paging is ours by then): guarded IST stacks. The CPU reads the
+     * IST pointers from the TSS on each interrupt, so updating it now works. */
+    if (ist_guarded && !guard_ist(c))
+        panic("gdt: cannot allocate guarded IST stacks for cpu %u", c->index);
 }
 
 /* Boot CPU: per-CPU slot 0 and its descriptor tables. */

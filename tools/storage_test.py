@@ -22,7 +22,7 @@ sys.stdout.reconfigure(errors="replace")  # guest output may contain any bytes
 import aurora_env as env  # noqa: E402
 from qemu_harness import Guest, GuestError  # noqa: E402
 
-OUT = env.BUILD / "test-results"
+OUT = env.RESULTS
 IMG = env.BUILD / "test" / "aurora.img"
 results = []
 
@@ -45,7 +45,12 @@ class Session:
 
     def boot(self, since=None):
         self.g.wait_for(r"AURORA_DESKTOP_READY", timeout=180, since=since)
-        self.g.key("ret")  # dismiss Welcome
+        # Dismiss Welcome only once it is focused (it can appear after the
+        # Terminal and take the keys typed for it).
+        s0 = since if since is not None else 0
+        self.g.wait_for(r"@@FOCUS id=\d+ app=Welcome", timeout=60, since=s0)
+        self.g.key("ret")
+        self.g.wait_for(r"@@WIN_CLOSE id=\d+", timeout=15, since=s0)
         time.sleep(0.3)
         s = self.g.mark()
         self.g.key("ctrl", "1")

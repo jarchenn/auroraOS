@@ -1,0 +1,17 @@
+# jsmn: a header-only JSON tokenizer; its jsondump example (JSON on stdin,
+# a YAML-like tree on stdout) is the program.
+# License: MIT
+NAME := jsmn
+VERSION := 1.1.0
+DISTFILE := jsmn-1.1.0.tar.gz
+URL := https://github.com/zserge/jsmn/archive/refs/tags/v1.1.0.tar.gz
+# GitHub tag archive (no release asset); no SHA-256 published upstream;
+# digest of the archive downloaded twice on 2026-11-30
+SHA256 := 5f0913a10657fe7ec8d5794ccf00a01000e3e1f2f1e1f143c34a0f7b47edcb38
+WRKSRC := jsmn-1.1.0
+CFLAGS_PORT := -std=gnu11
+PROGRAMS := jsondump
+jsondump_SRCS := example/jsondump.c
+# run on Aurora by tools/ports_test.py: output must contain TEST_EXPECT
+TEST_CMD := echo '{"os":"aurora","v":[1,2]}' | jsondump
+TEST_EXPECT := 'os': 'aurora'
