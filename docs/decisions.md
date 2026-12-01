@@ -2242,6 +2242,19 @@ D-0.9-N so the two sets never collide.
   `40 100` followed `$ ` on its line. The check accepts that now, as the
   `/dev/tty` check above it already did.
 
+* **Found by the merged matrix and fixed:** (1) a user-space driver that
+  was being stopped for S3, or that its supervisor had just started, could
+  claim its device again between `udrv_suspend()` and the freeze; the
+  in-kernel NVMe driver's suspend and resume then timed out (power-iommu
+  -smp 4). Claims are refused until `suspend_enter()` returns
+  (`udrv_suspend_end`). (2) 2.4's indexd wrote a new `~/.searchkey` at every
+  login, which the upgrade and update suites see as a changed user file; an
+  existing key (the user's, mode 0600, 32 hex digits) is kept. (3) 2.3's
+  `update` wrote a resumed download's verified file while its `.part` copy
+  still took the same space on the ESP; with test generations of 21.4 MB
+  the ESP had no room for both (`FAT error -3`). The partial copy is
+  dropped first (the data is in memory).
+
 ## D-INT-11: the self-hosted build reaches the merged release image
 
 1.2's author's rule: everything the other branches put into the release

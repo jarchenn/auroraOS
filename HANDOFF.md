@@ -1,5 +1,50 @@
 # Handoff
 
+## Integration final (pre-pause) — branch `integration-final` (restart here)
+
+Integration 2.0 + `roadmap-ssh` + `roadmap-2.4` + `roadmap-1.2` (with 1.1
+self-hosting), merged in that order. Decisions D-INT-10..13; evidence
+STATUS.md "Integration final (pre-pause)": 70/70 suite runs at -smp 1 and 4
+after fixes (35 suites each), syscall fuzz 1,500 s at each CPU count with
+0 findings, selfhost on Aurora 340/340 identical, host tests 48/48,
+`selfhost --host` 136/136, ports (host) 27/27. Not pushed, not merged.
+
+**To restart:**
+
+* `make deps` (or `python tools/fetch_deps.py`) re-extracts sources whose
+  patch set changed (Dropbear's SSH patches); `python tools/ports.py fetch`
+  gets the ports' distfiles.
+* `build/host-llvm` (the pinned LLVM 23.1.5 built by `tools/toolchain.py
+  host-llvm`, 1.1) is preferred by `aurora_env._llvm` when present and is
+  required by `selfhost_test.py --host`; it has no zlib (D-INT-10).
+* `build/toolchain/package` is the relinked toolchain the selfhost and
+  ports-guest tests use; `build/toolchain/package-1.1` is the original
+  1.1 package, which cannot run on any 1.x kernel (pre-freeze sysroot,
+  D-INT-12). Rebuild or relink (`tools/selfhost/relink_toolchain.py`)
+  against a current sysroot.
+* Suites added since Integration 2.0: `make ssh`, `make desktop24`,
+  `make dynlink`, `make ports` (host), `make ports-guest`,
+  `make selfhost` / `selfhost-host`.
+
+**Rules a future merge must keep:**
+
+* Anything new in the release image must also be built by
+  `tools/selfhost/build.mk` (and new third-party inputs listed in
+  `selfhost_test.py` THIRD_PARTY), or `make selfhost` fails (D-INT-11).
+  Symbol files come from `abt syms` in both builds.
+* A process that starts others (supervisors) gives them default signal
+  actions (2.4); init still does not for its own services.
+* The test kernel + initramfs must fit three times into the 64 MiB ESP
+  (build.py stops otherwise); the margin is about 0.4 MB a generation.
+* Nothing may claim a user-driven device during S3 (`suspending` in
+  `kernel/core/udrv.c`).
+* Commit with LF line endings (1.2 had committed 18 files with CRLF).
+
+**Open:** crashcheck-virtio -smp 4's single timeout from Integration 2.0
+did not recur (passed here) and is not root-caused; the clang
+self-rebuild (6 h), `release_test.py` (signing key) and the soaks were not
+run; Dropbear stays in the base system, not a port (D-INT-13).
+
 ## Integration 2.0 — branch `integration-2.0` (1.0 rc2 + 2.0b + 2.0c on `integration` 7ae194a)
 
 Merged `roadmap-1.0-freeze` (b874ef8) then `roadmap-2.0c` with 2.0b
@@ -637,6 +682,12 @@ AURORA_TEST_SMP=4 make integration   # any guest suite at 4 CPUs
 make soak                # 240 s random input + idle
 make soak-long HOURS=6   # 1.0h release soak at -smp 4 (HOURS=72 is the requirement)
 make conformance         # 1.0c ABI conformance: frozen tables, abitest, pinned 1.0 binaries
+make ssh                 # SSH server: OpenSSH/paramiko against the guest (15 scenarios)
+make dynlink             # 1.2 ld.so, libc.so, libc update, lazy binding, ASLR (7 checks)
+make ports               # 1.2 all 27 ports on the host from a clean tree (+ corrupted distfile)
+make ports-guest         # 1.2 ports' tests on Aurora + a subset built on Aurora (37 checks)
+make selfhost-host       # 1.1 build.mk on the host vs build.py (byte-identical)
+make selfhost            # 1.1 Aurora builds its own release image (~30 min, -smp 4 -m 4G)
 make dist                # build/dist/aurora-os-1.0.0-rc1.zip
 ```
 

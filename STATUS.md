@@ -1,4 +1,4 @@
-# Status — Aurora OS 1.0.0-rc2 (+ 2.0a IOMMU, + 2.0b capability handles, + 2.0c user-space drivers, + 2.0d async I/O rings, + 2.1 Bluetooth, + 2.2 Bluetooth audio, + 2.3 signed updates, + 2.4 desktop and apps, + SSH server)
+# Status — Aurora OS 1.0.0-rc2 (+ 2.0a IOMMU, + 2.0b capability handles, + 2.0c user-space drivers, + 2.0d async I/O rings, + 2.1 Bluetooth, + 2.2 Bluetooth audio, + 2.3 signed updates, + 2.4 desktop and apps, + SSH server, + 1.1 self-hosting, + 1.2 shared libraries and ports)
 
 > **0.9.0** = the 0.8 drivers (real-hardware work, tested on QEMU device
 > models) merged with the 0.9 hardening. The summary of the final merged run
@@ -12,8 +12,153 @@
 > built on `roadmap-2.2` from `roadmap-2.1`; its section comes first.
 > **2.3 (signed system updates)** was built on `roadmap-2.3` from
 > `integration-1.6-1.8` (750bfce); its section follows 2.2's.
-> **Integration 2.0** (1.0 rc2 + 2.0b + 2.0c on the integrated tree) is the
-> next section.
+> **Integration final (pre-pause)** (Integration 2.0 + SSH + 2.4 + 1.2 with
+> 1.1) is the next section; **Integration 2.0** (1.0 rc2 + 2.0b + 2.0c on
+> the integrated tree) follows it.
+
+## Integration final (pre-pause) (branch `integration-final`)
+
+Integration 2.0 (`integration` ab8605f) + `roadmap-ssh` (4365544) +
+`roadmap-2.4` (0421076) + `roadmap-1.2` (59b961b, containing 1.1
+self-hosting at 19adcdc), each merged with `--no-ff` in that order
+(57664ad, 99ac5b9, 150b25a). Decisions D-INT-10 (merge rules), D-INT-11
+(self-hosted build), D-INT-12 (the 1.1 toolchain package), D-INT-13
+(Dropbear stays in the base system).
+
+What changed on the merged tree (each with its test below):
+
+* **init:** sshd is the fourth service after 2.0c's drvsup; drvsup now
+  starts drivers with default signal actions (2.4's rule).
+* **Kernel heaps:** the 1.0 heap trim covers both of 1.1's heaps. **K-28
+  closed** (8,192 regions; posixtest maps 200).
+* **Suspend vs user-space drivers (found by this matrix):** a driver killed
+  for suspend re-claimed its device before the tasks froze (power-iommu
+  -smp 4, cycle 17: `devpm: nvme resume failed`); claims are refused from
+  `udrv_suspend()` until `suspend_enter()` returns.
+* **indexd** keeps an existing `~/.searchkey` (it wrote a new one at every
+  login, which upgrade/update see as a changed user file).
+* **update** drops the partial download before writing the verified file
+  (a resumed download needed room for both: `FAT error -3`).
+* **ESP budget:** the test kernel's DWARF is compressed by build.py
+  (test kernel + initramfs 23.0 -> 21.4 MB; three generations fit the
+  64 MiB ESP again). Release unchanged.
+* **Self-hosted build** (build.mk) covers SSH, 2.0c and 2.4's release
+  contents; 2.4's symbol files come from `abt syms` in both builds.
+* **1.1 toolchain package:** its programs crash because its sysroot
+  predates the 1.0 freeze (`struct aurora_stat` 88 bytes, the kernel
+  writes the frozen 120: `fstat` smashes its caller's frame). Not a kernel
+  regression; no kernel change (D-INT-12). Evidence: a 1.1-linked `hello`
+  dies the same way, the same object linked against today's sysroot runs,
+  pinned 1.0 binaries pass conformance at both CPU counts.
+
+### Build and host tests
+
+Commit d34e1c7 (final code): `tools/build.py build --variant release test
+panic fuzz` 0 warnings (304 s); `check --variant release` ok. Commit
+95a8edf: host tests 48/48 (541 s); `abi_freeze.py --check` 1021/1021 and
+270/270 frozen lines hold (324 additions); `--holes`: only
+`aurora_dirent` (frozen in 1.0). `tools/ports.py test` (host): 27/27 ports
+from a clean tree with verified checksums, a corrupted distfile refused
+(66 s). `selfhost_test.py --host`: 136/136 identical (build.py 117 s,
+build.mk 82 s).
+
+### Suite matrix (-smp 1 and -smp 4)
+
+Full matrix on a80775f, two lanes in parallel (-smp 4 started 5 min after
+-smp 1), 16:49-19:36, 2 h 47 min wall. First pass: -smp 1 31/35 suites,
+-smp 4 32/35. The failures were diagnosed and fixed (95a8edf, d34e1c7) and
+the affected suites (plus power, drivers and dynlink, whose code the fixes
+touch) re-run: all pass. Final: 70/70 suite runs pass.
+
+| Suite | -smp 1 | time | -smp 4 | time | re-runs (95a8edf; update also on d34e1c7) |
+|---|---|---|---|---|---|
+| smoke | 5/5 | 72 s | 5/5 | 77 s |  |
+| conformance | 3/3 | 118 s | 3/3 | 130 s |  |
+| caps | 7/7 | 46 s | 7/7 | 50 s |  |
+| drivers | 9/9 | 814 s | 8/8 | 266 s | smp1 9/9 (824 s); smp4 8/8 (280 s) |
+| btaudio | 9/9 | 140 s | 9/9 | 141 s |  |
+| bt | 14/14 | 266 s | 14/14 | 266 s |  |
+| osk | 6/6 | 502 s | 6/6 | 508 s |  |
+| aio | 9/9 | 77 s | 9/9 | 86 s |  |
+| iommu | 7/7 | 202 s | 7/7 | 211 s |  |
+| interaction | 23/23 | 256 s | 23/23 | 259 s |  |
+| desktop | 10/10 | 83 s | 10/10 | 84 s |  |
+| desktop24 | **FAIL** 16/17 | 301 s | 17/17 | 247 s | smp1 17/17 (243 s); smp4 17/17 (243 s) |
+| storage | 5/5 | 411 s | 5/5 | 402 s |  |
+| storage2 | 8/8 | 429 s | 8/8 | 450 s |  |
+| network | 10/10 | 134 s | 10/10 | 133 s |  |
+| network2 | 8/8 | 773 s | 8/8 | 791 s |  |
+| posix | 11/11 | 718 s | 11/11 | 728 s |  |
+| smp | 8/8 | 443 s | 8/8 | 439 s |  |
+| hardware | 12/12 | 719 s | 12/12 | 721 s |  |
+| hardening | 9/9 | 171 s | 9/9 | 111 s |  |
+| tls | 5/5 | 66 s | 5/5 | 68 s |  |
+| crashcheck-virtio | 1000 cuts x 2 pass | 139 s | 1000 cuts x 2 pass | 131 s |  |
+| crashcheck-nvme | 1000 cuts x 2 pass | 109 s | 1000 cuts x 2 pass | 129 s |  |
+| power | 7/7 | 315 s | 7/7 | 289 s | smp1 7/7 (499 s); smp4 7/7 (415 s) |
+| users | 4/4 | 242 s | 4/4 | 249 s |  |
+| guide | 2/2 | 160 s | 2/2 | 157 s |  |
+| media | 14/14 | 258 s | 14/14 | 267 s |  |
+| observability | 6/6 | 223 s | 6/6 | 228 s |  |
+| interaction-iommu | 23/23 | 221 s | 23/23 | 224 s |  |
+| power-iommu | 7/7 | 260 s | **FAIL** 6/7 | 245 s | smp1 7/7 (410 s); smp4 7/7 (317 s); smp4 7/7 (316 s); smp4 7/7 (319 s) |
+| upgrade | **FAIL** 1/3 | 485 s | **FAIL** 1/3 | 540 s | smp1 3/3 (1313 s); smp4 3/3 (1357 s) |
+| update | **FAIL** 1/5 | 323 s | **FAIL** 1/5 | 467 s | smp1 **FAIL** 4/5 (947 s); smp4 **FAIL** 4/5 (988 s); d34e1c7 smp1 5/5 (1013 s); d34e1c7 smp4 5/5 (995 s) |
+| ssh | 15/15 | 160 s | 15/15 | 163 s |  |
+| dynlink | **FAIL** 6/7 | 31 s | 7/7 | 28 s | smp1 7/7 (28 s); smp4 7/7 (30 s) |
+| ports-guest | 37/37 | 368 s | 37/37 | 276 s |  |
+
+First-pass failures and causes:
+
+* **desktop24 -smp 1 app-music** (test race): track 1 lasts 1.5 s and
+  ended by itself before the N key arrived, so N skipped track 2. The test
+  accepts and checks both orders.
+* **power-iommu -smp 4 s3-100-cycles-devices** (kernel bug): see above
+  (suspend vs claim). After the fix power-iommu passed 3 times at -smp 4
+  and once at -smp 1, power once at each.
+* **upgrade 1/3 and update 1/5 at both CPU counts** (product bug):
+  `.searchkey` rewritten at every login. After the fix upgrade 3/3 at
+  both; update then failed `tampered` 4/5 at both (the partial-download
+  ESP space bug, now fixed): 5/5 at both on d34e1c7.
+* **dynlink -smp 1 libc-update** (test): the kernel heap's growth log and
+  indexd's start line interleaved with the programs' output; filtered.
+* **crashcheck-virtio -smp 4** (the open item of Integration 2.0): passed
+  in this matrix (131 s at -smp 4, 139 s at -smp 1); the timeout did not
+  recur, still not root-caused.
+
+### Syscall fuzzing
+
+`tools/syscall_fuzz.py --seconds 1500`, fuzz build of d34e1c7, both CPU
+counts in parallel (with update -smp 1/4 and then the selfhost guest
+running on the same host):
+
+| CPUs | wall | guest time | iterations | coverage PCs | findings |
+|---|---|---|---|---|---|
+| 1 | 1528 s | ~385 s | 11,588,095 | 1,625 | 0 (no panic, no lock-validator or UBSan report, no stall) |
+| 4 | 1530 s | ~385 s | 8,181,939 | 1,653 | 0 (same) |
+
+### Self-hosting
+
+`tools/selfhost_test.py` (guest mode, the 1.1/1.2 acceptance; release
+image built on Aurora under QEMU TCG `-smp 4 -m 4G`, `make -j4`, with the
+relinked toolchain package `build/toolchain/package`), on d34e1c7:
+**340/340 files identical** to the host build, among them
+`kernel.elf` `be76b848bc005c57f136ede6670ebb85f36512eb44b89bfea3f3358b521832e2`,
+`initramfs.img` `49605effc0aa25725e67cb775481bb824d49290066c6ee91582954b06bd05c3d`,
+`aurora.img` `184eeede4d77ec0e14412b5ad202cf036cb3bb411a86a99fb44f536eb0747933`.
+Build on Aurora 1,542 s (reference build 100 s, input archive 16,146 files,
+293 MB; whole run 1,774 s); 0 make retries, 0 compiler crashes. The
+6-hour clang self-rebuild (`--compiler --sample 0`) was not run.
+
+### Not run / open
+
+* The 6-hour clang self-rebuild (`make selfhost-clang`) was not run.
+* `release_test.py` (needs the release signing key), the soaks.
+* crashcheck-virtio -smp 4's single timeout from Integration 2.0 is not
+  root-caused (not seen again here).
+* The 1.1 toolchain package in `build/toolchain/package-1.1` stays
+  unusable on 1.x kernels by design; use the relinked
+  `build/toolchain/package` (D-INT-12).
 
 ## Integration 2.0 (branch `integration-2.0`)
 
