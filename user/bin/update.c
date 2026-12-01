@@ -790,13 +790,16 @@ static int fetch_one(int i, const struct feed_file *ff)
         free(buf);
         return -1;
     }
+    /* The verified file is in memory: the partial copy goes first, so a
+     * resumed download needs room for the file once, not file + partial
+     * (final integration: three test generations left no room for both). */
+    fat32_remove(&esp, part, true);
     int r = stage_write(final, buf, ff->size);
     free(buf);
     if (r) {
         say("%s: cannot store it on the boot partition (FAT error %d)", fnames[i], r);
         return -1;
     }
-    fat32_remove(&esp, part, true);
     say("%s: %u bytes, SHA-256 verified", fnames[i], ff->size);
     return 0;
 }
