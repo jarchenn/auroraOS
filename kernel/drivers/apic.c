@@ -37,6 +37,7 @@ static uint32_t timer_count; /* initial count for 250 Hz at divide-by-16 */
 struct ioapic {
     volatile uint32_t *mmio;
     uint32_t gsi_base, count;
+    uint8_t id;
 };
 static struct ioapic ioapics[ACPI_MAX_IOAPICS];
 static int nioapic;
@@ -59,6 +60,37 @@ static void ioapic_write(struct ioapic *io, uint32_t reg, uint32_t v)
 {
     io->mmio[0] = reg;
     io->mmio[4] = v;
+}
+
+/* 2.0a: with VT-d interrupt remapping on, every RTE is written in the
+ * remappable format; the hook turns a compatibility-format entry into one.
+ * An entry it cannot convert stays masked (it would be blocked anyway). */
+static ioapic_remap_fn remap_hook;
+
+static void ioapic_program(int index, uint32_t pin, uint32_t lo, uint32_t hi)
+{
+    struct ioapic *io = &ioapics[index];
+    if (remap_hook && !(lo & LVT_MASKED) && !remap_hook(index, io->id, pin, &lo, &hi))
+        lo |= LVT_MASKED;
+    uint64_t f = irq_save();
+    ioapic_write(io, 0x10 + 2 * pin, LVT_MASKED); /* never half-programmed while live */
+    ioapic_write(io, 0x10 + 2 * pin + 1, hi);
+    ioapic_write(io, 0x10 + 2 * pin, lo);
+    irq_restore(f);
+}
+
+void ioapic_set_remap(ioapic_remap_fn fn)
+{
+    uint64_t f = irq_save();
+    remap_hook = fn;
+    for (int i = 0; i < nioapic; i++)
+        for (uint32_t pin = 0; pin < ioapics[i].count; pin++) {
+            uint32_t lo = ioapic_read(&ioapics[i], 0x10 + 2 * pin);
+            uint32_t hi = ioapic_read(&ioapics[i], 0x10 + 2 * pin + 1);
+            if (!(lo & LVT_MASKED))
+                ioapic_program(i, pin, lo, hi);
+        }
+    irq_restore(f);
 }
 
 static void lapic_setup_local(void)
@@ -95,12 +127,63 @@ bool ioapic_route_isa(unsigned irq, bool masked)
             lo |= 1u << 15; /* level triggered */
         if (masked)
             lo |= LVT_MASKED;
-        ioapic_write(io, 0x10 + 2 * pin + 1, bsp_apic_id << 24);
-        ioapic_write(io, 0x10 + 2 * pin, lo);
+        ioapic_program(i, pin, lo, bsp_apic_id << 24);
         return true;
     }
     return false;
 }
+
+bool ioapic_route_gsi(uint32_t gsi, uint8_t vector, bool level, bool active_low)
+{
+    if (!active)
+        return false;
+    for (int i = 0; i < nioapic; i++) {
+        struct ioapic *io = &ioapics[i];
+        if (gsi < io->gsi_base || gsi >= io->gsi_base + io->count)
+            continue;
+        uint32_t pin = gsi - io->gsi_base;
+        uint32_t lo = vector | (active_low ? 1u << 13 : 0) | (level ? 1u << 15 : 0);
+        ioapic_program(i, pin, lo, bsp_apic_id << 24);
+        return true;
+    }
+    return false;
+}
+
+/* 1.8: a GSI delivered as an edge-triggered NMI to the boot CPU (the
+ * profiler forwards it to the others). masked = true disables it. */
+bool ioapic_route_gsi_nmi(uint32_t gsi, bool masked)
+{
+    if (!active)
+        return false;
+    for (int i = 0; i < nioapic; i++) {
+        struct ioapic *io = &ioapics[i];
+        if (gsi < io->gsi_base || gsi >= io->gsi_base + io->count)
+            continue;
+        uint32_t pin = gsi - io->gsi_base;
+        uint32_t lo = (4u << 8) | (masked ? LVT_MASKED : 0); /* NMI delivery, edge, active high */
+        UNUSED(io);
+        /* merge of 1.8 with 2.0a: through ioapic_program, so that with
+         * interrupt remapping on the entry is converted (the IRTE carries
+         * the NMI delivery mode) instead of being blocked */
+        ioapic_program(i, pin, lo, bsp_apic_id << 24);
+        return true;
+    }
+    return false;
+}
+
+/* 1.8: NMI to every other CPU from any context. Only ICR_LO is written
+ * (the shorthand ignores the destination), so an interrupted send_icr()
+ * on this CPU keeps its ICR_HI. */
+void lapic_broadcast_nmi(void)
+{
+    for (int i = 0; i < 1000000 && (lapic_read(LAPIC_ICR_LO) & ICR_PENDING); i++)
+        cpu_pause();
+    lapic_write(LAPIC_ICR_LO, (4u << 8) | (1u << 14) | (3u << 18));
+    for (int i = 0; i < 1000000 && (lapic_read(LAPIC_ICR_LO) & ICR_PENDING); i++)
+        cpu_pause();
+}
+
+uint32_t apic_bsp_id(void) { return bsp_apic_id; }
 
 bool apic_init(void)
 {
@@ -129,6 +212,7 @@ bool apic_init(void)
         struct ioapic *io = &ioapics[nioapic];
         io->mmio = m;
         io->gsi_base = a->ioapics[i].gsi_base;
+        io->id = a->ioapics[i].id;
         io->count = ((ioapic_read(io, 1) >> 16) & 0xFF) + 1;
         for (uint32_t p = 0; p < io->count; p++)
             ioapic_write(io, 0x10 + 2 * p, LVT_MASKED);
@@ -215,3 +299,49 @@ bool lapic_send_sipi(uint32_t dest, uint8_t page) { return send_icr(dest, (6u <<
 void lapic_broadcast_ipi(uint8_t vector) { send_icr(0, vector | (3u << 18)); } /* all excluding self */
 
 void apic_timer_tick(void) { sched_tick(); }
+
+/* ---- 1.4: S3 ------------------------------------------------------------------ */
+#define IOAPIC_MAX_PINS 120
+static uint32_t saved_redir[ACPI_MAX_IOAPICS][IOAPIC_MAX_PINS][2];
+
+void apic_suspend(void)
+{
+    if (!active)
+        return;
+    for (int i = 0; i < nioapic; i++)
+        for (uint32_t p = 0; p < ioapics[i].count && p < IOAPIC_MAX_PINS; p++) {
+            saved_redir[i][p][0] = ioapic_read(&ioapics[i], 0x10 + 2 * p);
+            saved_redir[i][p][1] = ioapic_read(&ioapics[i], 0x10 + 2 * p + 1);
+        }
+}
+
+/* Periodic LAPIC timer with the count calibrated at boot (no recalibration:
+ * the PIT is not running yet on an AP that restarts). */
+static void timer_restart(void)
+{
+    if (!timer_count)
+        return;
+    lapic_write(LAPIC_TIMER_DIV, 0x3);
+    lapic_write(LAPIC_LVT_TIMER, APIC_TIMER_VECTOR | LVT_PERIODIC);
+    lapic_write(LAPIC_TIMER_INIT, timer_count);
+}
+
+void apic_resume_bsp(void)
+{
+    if (!active)
+        return;
+    lapic_setup_local();
+    for (int i = 0; i < nioapic; i++)
+        for (uint32_t p = 0; p < ioapics[i].count && p < IOAPIC_MAX_PINS; p++) {
+            ioapic_write(&ioapics[i], 0x10 + 2 * p, LVT_MASKED); /* masked while rewriting */
+            ioapic_write(&ioapics[i], 0x10 + 2 * p + 1, saved_redir[i][p][1]);
+            ioapic_write(&ioapics[i], 0x10 + 2 * p, saved_redir[i][p][0]);
+        }
+    timer_restart();
+}
+
+void apic_resume_ap(void)
+{
+    lapic_setup_local();
+    timer_restart();
+}

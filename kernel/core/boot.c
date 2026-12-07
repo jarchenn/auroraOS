@@ -21,6 +21,8 @@ REQ struct limine_memmap_request memmap_req = { .id = LIMINE_MEMMAP_REQUEST_ID, 
 REQ struct limine_module_request module_req = { .id = LIMINE_MODULE_REQUEST_ID, .revision = 0 };
 REQ struct limine_rsdp_request rsdp_req = { .id = LIMINE_RSDP_REQUEST_ID, .revision = 0 };
 REQ struct limine_executable_address_request kaddr_req = { .id = LIMINE_EXECUTABLE_ADDRESS_REQUEST_ID, .revision = 0 };
+REQ struct limine_executable_cmdline_request cmdline_req = { .id = LIMINE_EXECUTABLE_CMDLINE_REQUEST_ID, .revision = 0 };
+REQ struct limine_executable_file_request kfile_req = { .id = LIMINE_EXECUTABLE_FILE_REQUEST_ID, .revision = 0 };
 REQ struct limine_paging_mode_request paging_req = {
     .id = LIMINE_PAGING_MODE_REQUEST_ID, .revision = 0,
     .mode = LIMINE_PAGING_MODE_X86_64_4LVL,
@@ -138,6 +140,18 @@ void boot_collect(void)
     if (rr && rr->address)
         g_boot.rsdp_phys = virt_to_phys_hhdm(rr->address);
 
+    struct limine_executable_cmdline_response *cl = cmdline_req.response;
+    if (cl && cl->cmdline)
+        copy_cstr(g_boot.cmdline, sizeof g_boot.cmdline, cl->cmdline);
+    struct limine_executable_file_response *kf = kfile_req.response;
+    if (kf && kf->executable_file && kf->executable_file->address) {
+        struct limine_file *f = kf->executable_file;
+        g_boot.kernel_file_phys = virt_to_phys_hhdm(f->address);
+        g_boot.kernel_file_size = f->size;
+        g_boot.boot_media = f->media_type;
+        memcpy(g_boot.boot_part_guid, &f->gpt_part_uuid, 16);
+    }
+
     struct limine_module_response *mr = module_req.response;
     if (mr && mr->modules) {
         size_t n = mr->module_count;
@@ -154,4 +168,28 @@ void boot_collect(void)
             m->size = f->size;
         }
     }
+}
+
+const char *boot_option(const char *key)
+{
+    static char val[64];
+    size_t kl = strlen(key);
+    const char *s = g_boot.cmdline;
+    while (*s) {
+        while (*s == ' ')
+            s++;
+        const char *w = s;
+        while (*s && *s != ' ')
+            s++;
+        size_t wl = (size_t)(s - w);
+        if (wl >= kl && !strncmp(w, key, kl) && (wl == kl || w[kl] == '=')) {
+            size_t vl = wl == kl ? 0 : wl - kl - 1;
+            if (vl >= sizeof val)
+                vl = sizeof val - 1;
+            memcpy(val, w + kl + (wl == kl ? 0 : 1), vl);
+            val[vl] = 0;
+            return val;
+        }
+    }
+    return NULL;
 }

@@ -1,0 +1,24 @@
+# MD4C: the CommonMark Markdown parser (libmd4c.so), its HTML renderer
+# (libmd4c-html.so) and the md2html converter.
+# License: MIT
+NAME := md4c
+VERSION := 0.5.2
+DISTFILE := md4c-0.5.2.tar.gz
+URL := https://github.com/mity/md4c/archive/refs/tags/release-0.5.2.tar.gz
+# GitHub tag archive (no release asset); no SHA-256 published upstream;
+# digest of the archive downloaded twice on 2026-11-30
+SHA256 := 55d0111d48fb11883aaee91465e642b8b640775a4d6993c2d0e7a8092758ef21
+WRKSRC := md4c-release-0.5.2
+CFLAGS_PORT = -std=gnu99 -I $(SRC)/src -DMD_VERSION_MAJOR=0 -DMD_VERSION_MINOR=5 -DMD_VERSION_RELEASE=2
+SHLIBS := md4c md4c-html
+md4c_SRCS := src/md4c.c
+md4c-html_SRCS := src/md4c-html.c src/entity.c
+# libmd4c-html.so calls md_parse() in libmd4c.so; ports.mk records no DT_NEEDED
+# between a port's own libraries, so the program names both (ld.so binds globally)
+PROGRAMS := md2html
+md2html_SRCS := md2html/md2html.c md2html/cmdline.c
+md2html_LIBS := md4c-html md4c
+# run on Aurora by tools/ports_test.py: output must contain TEST_EXPECT
+TEST_CMD := echo "Hi *there* and __bold__" > /tmp/md2html.md && md2html /tmp/md2html.md
+TEST_EXPECT := <em>there</em> and <strong>bold</strong>
+md4c-html_LIBS := md4c

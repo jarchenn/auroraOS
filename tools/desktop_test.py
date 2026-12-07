@@ -36,7 +36,7 @@ import imgdiff  # noqa: E402
 from qemu_harness import Guest, GuestError  # noqa: E402
 from interaction_test import Desktop, TITLE_H  # noqa: E402
 
-OUT = env.BUILD / "test-results"
+OUT = env.RESULTS
 SHOTS = OUT / "desktop"
 IMG = env.BUILD / "test" / "aurora.img"
 GOLDEN = env.ROOT / "tests" / "golden"
@@ -182,7 +182,12 @@ def resize_steps(d):
     time.sleep(0.6)
     empty = shot(d, "resize-empty")
     open_notes_fresh(d)
+    since = d.g.mark()
     d.g.type_text("Resize me.\nLine two.")
+    # 1.0d: the last key must reach the server (which forwards it to Notes
+    # before any resize) before the drag starts; on a busy host the PS/2
+    # key could otherwise arrive after the mouse events.
+    d.g.wait_for(r"(?s)@@KEY key=\d+ ascii=46 .*?@@KEY key=\d+ ascii=46 ", timeout=60, since=since)
     results = []
     for (cw, ch) in ((200, 150), (1600, 1000), (640, 400)):
         w = window(d, "Notes")
@@ -384,7 +389,7 @@ def s_relayout(d):
     d.wait_focus("Settings", since)
     w = window(d, "Settings")
     # Settings > Display, first mode (800x600), Apply.
-    tab_x = w["x"] + (w["w"] - 500) // 2 + 1 * 100 + 50
+    tab_x = w["x"] + (w["w"] - 8 * 84) // 2 + 1 * 84 + 42  # eight 84-px tabs (1.6: seven; 2.1: Bluetooth)
     since = d.g.mark()
     d.click(tab_x, w["y"] + TITLE_H + 25)
     d.g.wait_for(r"@@SETTINGS tab=Display", timeout=10, since=since)

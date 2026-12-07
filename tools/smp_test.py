@@ -35,7 +35,7 @@ sys.stdout.reconfigure(errors="replace")
 import aurora_env as env  # noqa: E402
 from qemu_harness import Guest, GuestError  # noqa: E402
 
-OUT = env.BUILD / "test-results"
+OUT = env.RESULTS
 IMG = env.BUILD / "test" / "aurora.img"
 results = []
 
@@ -53,9 +53,15 @@ def boot(smp, **kw):
     g = Guest(IMG, name=f"smp{smp}", smp=smp, keep_dir=OUT / f"smp-{smp}", **kw)
     g.start()
     g.wait_for(r"AURORA_DESKTOP_READY", timeout=300)
+    # Dismiss Welcome only once it is focused: otherwise it can appear
+    # after the Terminal and take the keys typed for it.
+    g.wait_for(r"@@FOCUS id=\d+ app=Welcome", timeout=60)
     g.key("ret")
+    g.wait_for(r"@@WIN_CLOSE id=\d+", timeout=15)
+    time.sleep(0.3)
+    s = g.mark()
     g.key("ctrl", "1")
-    g.wait_for(r"@@WIN_OPEN id=\d+ app=Terminal", timeout=30)
+    g.wait_for(r"@@WIN_OPEN id=\d+ app=Terminal", timeout=30, since=s)
     time.sleep(0.5)
     return g
 
@@ -212,12 +218,25 @@ def t_stress(seconds):
             # window churn: open and close apps while the work runs
             for _ in range(3):
                 app = rng.choice(["2", "3", "4"])
+                name = {"2": "Files", "3": "Notes", "4": "Settings"}[app]
+                # Apps are single-instance: a Ctrl+N while the previous
+                # instance is still exiting goes to that dying client and
+                # opens nothing. So wait for this app's own window to open
+                # (not any @@FOCUS, which the previous close also emits),
+                # and after Ctrl+W for its client to be gone. A launch
+                # under 3 fsstress + 4 CPU hogs + TCP on a loaded host can
+                # take far longer than an idle one; the timeout bounds a
+                # hang, it is not a latency claim.
                 since = g.mark()
                 g.key("ctrl", app)
-                g.wait_for(r"@@WIN_OPEN id=\d+|@@FOCUS", timeout=20, since=since)
-                time.sleep(0.3)
+                g.wait_for(rf"@@WIN_OPEN id=\d+ app={name}\b", timeout=120, since=since)
+                # ... and until it has the focus: Ctrl+W closes the focused
+                # window, and the Terminal regaining focus once made it close
+                # the Terminal instead (0.9.0 merge run).
+                g.wait_for(rf"@@FOCUS id=\d+ app={name}\b", timeout=120, since=since)
+                since = g.mark()
                 g.key("ctrl", "w")
-                time.sleep(0.3)
+                g.wait_for(rf"@@CLIENT_GONE app={name} ", timeout=120, since=since)
                 churn += 1
             g.key("ctrl", "1")  # back to the Terminal
             time.sleep(0.5)

@@ -13,6 +13,7 @@ struct local_msg {
     uint32_t len;
     uint32_t nfds;
     struct file *fds[AURORA_MSG_FDS];
+    uint32_t rights[AURORA_MSG_FDS]; /* 2.0b: what the receiver's handles get */
     uint8_t data[];
 };
 
@@ -173,7 +174,7 @@ int local_accept(struct file *lf, bool nonblock, struct file **out)
             l->npending--;
             return 0;
         }
-        if (nonblock || (lf->flags & AURORA_O_NONBLOCK))
+        if (nonblock || file_nonblock(lf))
             return AE_AGAIN;
         if (task_interrupted(sched_current()))
             return AE_INTR;
@@ -186,8 +187,8 @@ int local_accept(struct file *lf, bool nonblock, struct file **out)
 
 /* ---- data ------------------------------------------------------------------ */
 
-long local_send(struct process *p, struct file *f, uint64_t ubuf, uint64_t len, const int32_t *fds, uint32_t nfds,
-                bool nonblock)
+long local_send(struct process *p, struct file *f, uint64_t ubuf, uint64_t len, const int32_t *fds,
+                const uint32_t *masks, uint32_t nfds, bool nonblock)
 {
     if (f->kind != FK_LOCAL)
         return AE_NOTSOCK;
@@ -195,11 +196,14 @@ long local_send(struct process *p, struct file *f, uint64_t ubuf, uint64_t len, 
         return AE_INVAL;
     struct file *pass[AURORA_MSG_FDS];
     for (uint32_t i = 0; i < nfds; i++) {
-        pass[i] = proc_fd_get(p, fds[i]);
+        int err;
+        pass[i] = proc_handle_get(p, fds[i], AURORA_RIGHT_TRANSFER, &err);
         if (!pass[i])
-            return AE_BADF;
+            return err; /* 2.0b: EACCES without the transfer right */
         if (pass[i]->kind == FK_LOCAL || pass[i]->kind == FK_LISTEN)
             return AE_INVAL; /* no socket-in-socket cycles */
+        if (!file_inheritable(pass[i]))
+            return AE_INVAL; /* 2.0d: rings stay in their process (and could form a cycle) */
     }
     struct local_msg *m = kmalloc(sizeof *m + (len ? len : 1));
     if (!m)
@@ -224,14 +228,17 @@ long local_send(struct process *p, struct file *f, uint64_t ubuf, uint64_t len, 
             /* Take references only now: the descriptors might have been
              * closed while we slept, which proc_fd_get would have shown. */
             for (uint32_t i = 0; i < nfds; i++) {
-                struct file *pf = proc_fd_get(p, fds[i]);
+                int err, s = proc_fd_slot(p, fds[i]);
+                struct file *pf = proc_handle_get(p, fds[i], AURORA_RIGHT_TRANSFER, &err);
                 if (!pf || pf != pass[i]) {
                     for (uint32_t k = 0; k < m->nfds; k++)
                         file_put(m->fds[k]);
                     kfree(m);
-                    return AE_BADF;
+                    return pf ? AE_BADF : err;
                 }
                 file_ref(pf);
+                /* 2.0b: rights travel with the handle, reduced, never raised */
+                m->rights[m->nfds] = p->fds[s].rights & (masks ? masks[i] : AURORA_RIGHTS_ALL);
                 m->fds[m->nfds++] = pf;
             }
             if (peer->tail)
@@ -244,7 +251,7 @@ long local_send(struct process *p, struct file *f, uint64_t ubuf, uint64_t len, 
             wake(peer);
             return (long)len;
         }
-        if (nonblock || (f->flags & AURORA_O_NONBLOCK)) {
+        if (nonblock || file_nonblock(f)) {
             kfree(m);
             return AE_AGAIN;
         }
@@ -258,8 +265,8 @@ long local_send(struct process *p, struct file *f, uint64_t ubuf, uint64_t len, 
     }
 }
 
-long local_recv(struct process *p, struct file *f, uint64_t ubuf, uint64_t len, uint64_t ufds, uint32_t *nfds,
-                uint32_t *flags, bool nonblock)
+long local_recv(struct process *p, struct file *f, uint64_t ubuf, uint64_t len, uint64_t ufds, uint64_t urights,
+                bool as_handles, uint32_t *nfds, uint32_t *flags, bool nonblock)
 {
     if (f->kind != FK_LOCAL)
         return AE_NOTSOCK;
@@ -276,12 +283,15 @@ long local_recv(struct process *p, struct file *f, uint64_t ubuf, uint64_t len, 
             if (n && copy_to_user(p, ubuf, m->data, n))
                 return AE_FAULT;
             /* Install descriptors; ones that do not fit are closed. */
-            int32_t got[AURORA_MSG_FDS];
+            int32_t got[AURORA_MSG_FDS], outv[AURORA_MSG_FDS];
+            uint32_t rights[AURORA_MSG_FDS];
             uint32_t k = 0;
             for (uint32_t i = 0; i < m->nfds; i++) {
                 if (k < room) {
-                    int fd = proc_fd_install(p, m->fds[i], 0, true);
+                    int fd = proc_fd_install_r(p, m->fds[i], 0, true, m->rights[i]);
                     if (fd >= 0) {
+                        rights[k] = m->rights[i];
+                        outv[k] = as_handles ? ht_value(p->fds, fd) : fd;
                         got[k++] = fd;
                         m->fds[i] = NULL;
                         continue;
@@ -290,7 +300,8 @@ long local_recv(struct process *p, struct file *f, uint64_t ubuf, uint64_t len, 
                 if (flags)
                     *flags |= AURORA_MSG_TRUNC;
             }
-            if (k && copy_to_user(p, ufds, got, k * sizeof got[0])) {
+            if (k && (copy_to_user(p, ufds, outv, k * sizeof outv[0]) ||
+                      (urights && copy_to_user(p, urights, rights, k * sizeof rights[0])))) {
                 for (uint32_t i = 0; i < k; i++)
                     proc_fd_close(p, got[i]);
                 k = 0;
@@ -313,7 +324,7 @@ long local_recv(struct process *p, struct file *f, uint64_t ubuf, uint64_t len, 
         }
         if (!e->peer)
             return 0; /* peer closed and the queue is drained */
-        if (nonblock || (f->flags & AURORA_O_NONBLOCK))
+        if (nonblock || file_nonblock(f))
             return AE_AGAIN;
         if (task_interrupted(sched_current()))
             return AE_INTR;

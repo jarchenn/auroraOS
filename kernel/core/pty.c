@@ -250,13 +250,21 @@ long pty_read(struct process *p, struct pty *t, uint64_t ubuf, uint64_t len, boo
             if (!user_range_ok(p, ubuf, len, true))
                 return AE_FAULT;
             uint64_t n = 0;
-            char *dst = (char *)(uintptr_t)ubuf;
+            char chunk[256];
+            unsigned k = 0;
             while (n < len && in_count(t)) {
                 char c = t->in[t->in_r++ % PTY_IN_CAP];
-                dst[n++] = c;
+                chunk[k++] = c;
+                n++;
+                if (k == sizeof chunk) {
+                    uaccess_copy_to(ubuf + n - k, chunk, k);
+                    k = 0;
+                }
                 if (canon && c == '\n')
                     break; /* one line per read */
             }
+            if (k)
+                uaccess_copy_to(ubuf + n - k, chunk, k);
             file_poll_wake();
             return (long)n;
         }
@@ -283,7 +291,6 @@ long pty_write(struct process *p, struct pty *t, uint64_t ubuf, uint64_t len)
         return AE_IO;
     if (!user_range_ok(p, ubuf, len, false))
         return AE_FAULT;
-    const char *src = (const char *)(uintptr_t)ubuf;
     /* Copy through a kernel buffer: the output callback may run long. */
     char buf[512];
     uint64_t done = 0;
@@ -292,6 +299,8 @@ long pty_write(struct process *p, struct pty *t, uint64_t ubuf, uint64_t len)
         /* A user-space master: wait until it can take the chunk (ONLCR may
          * double it). */
         while (t->master_open && t->master.room && t->master.room(t->master.ctx) < 2 * n) {
+            if (sched_current()->aio_nowait)
+                return done ? (long)done : AE_AGAIN; /* 2.0d: a ring write parks */
             if (task_interrupted(sched_current()))
                 return done ? (long)done : AE_INTR;
             uint64_t f = irq_save();
@@ -303,7 +312,7 @@ long pty_write(struct process *p, struct pty *t, uint64_t ubuf, uint64_t len)
             return done ? (long)done : AE_IO;
         if (!user_range_ok(p, ubuf + done, n, false))
             return done ? (long)done : AE_FAULT;
-        memcpy(buf, src + done, n);
+        uaccess_copy_from(buf, ubuf + done, n);
         out_bytes(t, buf, n);
         done += n;
     }
@@ -447,14 +456,19 @@ long ptm_read(struct process *p, struct file *f, uint64_t ubuf, uint64_t len)
             uint64_t n = MIN(len, (uint64_t)avail);
             if (!user_range_ok(p, ubuf, n, true))
                 return AE_FAULT;
-            char *dst = (char *)(uintptr_t)ubuf;
-            for (uint64_t i = 0; i < n; i++)
-                dst[i] = m->buf[m->r++ % PTM_OUT_CAP];
+            char chunk[256];
+            for (uint64_t i = 0; i < n;) {
+                uint64_t c = MIN(n - i, (uint64_t)sizeof chunk);
+                for (uint64_t k = 0; k < c; k++)
+                    chunk[k] = m->buf[m->r++ % PTM_OUT_CAP];
+                uaccess_copy_to(ubuf + i, chunk, c);
+                i += c;
+            }
             sched_wake_all(&f->pty->master); /* writers waiting for room */
             file_poll_wake();
             return (long)n;
         }
-        if (f->flags & AURORA_O_NONBLOCK)
+        if (file_nonblock(f))
             return AE_AGAIN;
         if (task_interrupted(sched_current()))
             return AE_INTR;

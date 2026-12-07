@@ -30,6 +30,7 @@ struct tk_widget {
     bool has_sel;
     int32_t scroll_x;
     char placeholder[64];
+    bool secret;               /* 1.3: password field, drawn as bullets */
     /* list */
     tk_item_fn item;
     int count, selected, top;
@@ -72,6 +73,12 @@ bool tk_key(struct tk_panel *p, const struct key_event *e);
 bool tk_text(struct tk_panel *p, const char *utf8);
 bool tk_mouse(struct tk_panel *p, const struct win_mouse *m);
 void tk_tick(struct tk_panel *p, uint64_t now);
+/* 1.6: the panel's widgets as accessibility nodes (visible ones, in
+ * order; list items below their list). Returns the count. */
+int tk_a11y(struct tk_panel *p, struct a11y_node *out, int max, int depth);
+/* 1.6: fills one accessibility node (helper for custom-drawn widgets). */
+void a11y_node_set(struct a11y_node *n, int role, int depth, struct rect r, const char *name, const char *value,
+                   unsigned state);
 
 /* ---- file dialogs (0.7f) ----------------------------------------------------
  * Modal sheets over a window: directory browsing (double-click or Enter

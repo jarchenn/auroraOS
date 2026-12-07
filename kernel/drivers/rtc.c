@@ -56,5 +56,6 @@ int64_t rtc_read_epoch(void)
     }
     int64_t t = days_from_civil(y, mon, day) * 86400 + hour * 3600 + min * 60 + sec;
     klog("rtc: %04lld-%02d-%02d %02d:%02d:%02d UTC", (long long)y, mon, day, hour, min, sec);
+    TEST_EVENT("RTC epoch=%lld", (long long)t);
     return t;
 }

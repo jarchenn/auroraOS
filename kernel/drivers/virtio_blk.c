@@ -6,7 +6,9 @@
 #include "core/time.h"
 #include "core/log.h"
 #include "fs/pfs.h"
+#include "core/devpm.h"
 #include "lib.h"
+#include "core/trace.h"
 
 #define VIRTIO_BLK_T_IN 0
 #define VIRTIO_BLK_T_OUT 1
@@ -14,7 +16,7 @@
 #define VIRTIO_BLK_F_RO (1u << 5)
 #define VIRTIO_BLK_F_FLUSH (1u << 9)
 #define MAX_SECTORS 128 /* 64 KiB per request */
-#define TIMEOUT_MS 5000
+#define TIMEOUT_MS 30000 /* per command, as in nvme.c (a busy host delays QEMU's flushes) */
 
 struct PACKED req_hdr {
     uint32_t type;
@@ -27,14 +29,35 @@ static struct virtq vq;
 static bool present;
 static uint64_t sectors;
 static uint8_t *dma;           /* [0..15] header, [16] status, [4096..] data */
-static phys_addr_t dma_phys;
+static dma_addr_t dma_addr;  /* device address of `dma` */
 static uint64_t nreq, nerr;
+static int do_request(uint32_t type, uint64_t sector, uint32_t count, bool write_data);
 
 bool vblk_present(void) { return present; }
 uint64_t vblk_sectors(void) { return sectors; }
 bool vblk_readonly(void) { return (dev.features & VIRTIO_BLK_F_RO) != 0; }
 uint64_t vblk_requests(void) { return nreq; }
 uint64_t vblk_errors(void) { return nerr; }
+
+/* 1.4: requests are synchronous under the BKL, so none is in flight. */
+static int vblk_suspend(void)
+{
+    if (present && (dev.features & VIRTIO_BLK_F_FLUSH))
+        do_request(VIRTIO_BLK_T_FLUSH, 0, 0, false);
+    virtio_quiesce(&dev);
+    return 0;
+}
+
+static int vblk_resume(void)
+{
+    if (!virtio_restart(&dev) || !virtq_restart(&dev, &vq)) {
+        present = false;
+        outb(dev.io + VIRTIO_REG_STATUS, VIRTIO_STATUS_FAILED);
+        return AE_IO;
+    }
+    virtio_finish(&dev);
+    return 0;
+}
 
 bool vblk_init(void)
 {
@@ -50,7 +73,7 @@ bool vblk_init(void)
         outb(dev.io + VIRTIO_REG_STATUS, VIRTIO_STATUS_FAILED);
         return false;
     }
-    dma = dma_alloc(1 + MAX_SECTORS * 512 / 4096, &dma_phys);
+    dma = dma_alloc(p, 1 + MAX_SECTORS * 512 / 4096, &dma_addr);
     if (!dma) {
         outb(dev.io + VIRTIO_REG_STATUS, VIRTIO_STATUS_FAILED);
         return false;
@@ -58,6 +81,8 @@ bool vblk_init(void)
     sectors = (uint64_t)inl(dev.io + VIRTIO_REG_CONFIG) | (uint64_t)inl(dev.io + VIRTIO_REG_CONFIG + 4) << 32;
     virtio_finish(&dev);
     present = true;
+    static const struct devpm_ops pm = { "virtio-blk", 60, vblk_suspend, vblk_resume };
+    devpm_register(&pm);
     klog("vblk: %llu MiB disk, queue %u, flush %s%s", (unsigned long long)(sectors / 2048), vq.num,
          (dev.features & VIRTIO_BLK_F_FLUSH) ? "yes" : "no", vblk_readonly() ? ", read-only" : "");
     return true;
@@ -72,10 +97,10 @@ static int do_request(uint32_t type, uint64_t sector, uint32_t count, bool write
     dma[16] = 0xFF; /* status: device overwrites */
     struct virtio_buf bufs[3];
     int n = 0;
-    bufs[n++] = (struct virtio_buf){ dma_phys, sizeof *h, false };
+    bufs[n++] = (struct virtio_buf){ dma_addr, sizeof *h, false };
     if (count)
-        bufs[n++] = (struct virtio_buf){ dma_phys + 4096, count * 512u, !write_data };
-    bufs[n++] = (struct virtio_buf){ dma_phys + 16, 1, true };
+        bufs[n++] = (struct virtio_buf){ dma_addr + 4096, count * 512u, !write_data };
+    bufs[n++] = (struct virtio_buf){ dma_addr + 16, 1, true };
     nreq++;
     int head = virtq_submit(&vq, bufs, n);
     if (head < 0) {
@@ -109,6 +134,7 @@ int vblk_read(uint64_t sector, uint32_t count, void *buf)
 {
     if (!present || count == 0 || count > MAX_SECTORS || sector + count > sectors)
         return -1;
+    TRACE(AURORA_TRC_BLOCK, AURORA_TR_BLOCK_IO, sector, count);
     int r = do_request(VIRTIO_BLK_T_IN, sector, count, false);
     if (r == 0)
         memcpy(buf, dma + 4096, count * 512u);
@@ -120,6 +146,7 @@ int vblk_write(uint64_t sector, uint32_t count, const void *buf)
     if (!present || vblk_readonly() || count == 0 || count > MAX_SECTORS || sector + count > sectors)
         return -1;
     memcpy(dma + 4096, buf, count * 512u);
+    TRACE(AURORA_TRC_BLOCK, AURORA_TR_BLOCK_IO, sector, count | (1ull << 63));
     return do_request(VIRTIO_BLK_T_OUT, sector, count, true);
 }
 

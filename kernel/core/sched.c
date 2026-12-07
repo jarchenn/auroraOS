@@ -10,7 +10,11 @@
 #include "arch/percpu.h"
 #include "drivers/apic.h"
 #include "memory/virtual.h"
+#include "memory/heap.h"
+#include "drivers/cpuidle.h"
+#include "arch/smp.h"
 #include "lib.h"
+#include "core/trace.h"
 
 void context_switch(uint64_t *save_rsp, uint64_t new_rsp);
 void task_trampoline(void);
@@ -47,8 +51,17 @@ uint64_t sched_context_switches(void) { return __atomic_load_n(&total_switches, 
 static void idle_main(void *arg)
 {
     UNUSED(arg);
-    for (;;)
-        cpu_sti_hlt(); /* the timer or a reschedule IPI wakes the idle task */
+    uint64_t next_trim = 0;
+    for (;;) {
+        cpuidle_enter(); /* the timer or a reschedule IPI wakes the idle task */
+        /* 1.0a: once a second while idle, give the kernel heap's free top
+         * back (no spinlock is held here, as the TLB shootdown needs) */
+        uint64_t now = time_ms();
+        if (now >= next_trim) {
+            next_trim = now + 1000;
+            kheap_trim();
+        }
+    }
 }
 
 void sched_init(void)
@@ -181,7 +194,9 @@ void sched_init_ap(void)
 NORETURN void sched_ap_idle(void)
 {
     for (;;) {
-        cpu_sti_hlt();
+        if (this_cpu()->park_request)
+            smp_park_self(); /* 1.4: S3; returns only through a restart */
+        cpuidle_enter();
         if (this_cpu()->need_resched)
             schedule();
     }
@@ -197,6 +212,7 @@ static void reap_dead(void)
         c->to_reap = NULL;
         vmm_kstack_free(d->slot);
         __atomic_store_n(&d->state, TASK_UNUSED, __ATOMIC_RELEASE);
+        kheap_trim(); /* 1.0a: a finished task's buffers may have left a free heap top */
     }
 }
 
@@ -213,10 +229,13 @@ void task_start_c(void)
     task_exit();
 }
 
+static struct task *volatile freezer;
+
 static bool can_run_here(const struct task *t, const struct cpu *c)
 {
     return t->state == TASK_RUNNABLE && !t->idle && (t->on_cpu < 0 || t == c->current) &&
-           (t->pin_cpu < 0 || t->pin_cpu == (int)c->index);
+           (t->pin_cpu < 0 || t->pin_cpu == (int)c->index) && (!freezer || t == freezer || t->freeze_exempt) &&
+           bkl_may_run(t); /* 2.0c: the BKL gate holds kernel-side sleepers back */
 }
 
 /* sched_lock held. Round-robin over the global table: the first runnable
@@ -253,6 +272,22 @@ static void kick_idle_cpu(void)
 
 void sched_resched_ipi(void) { this_cpu()->need_resched = true; }
 
+/* 2.0c: every CPU picks again soon (the BKL gate opened). */
+void sched_reschedule_all(void)
+{
+    struct cpu *self = this_cpu();
+    for (uint32_t i = 0; i < g_ncpus; i++) {
+        struct cpu *c = &g_cpus[i];
+        if (!c->online)
+            continue;
+        c->need_resched = true;
+        if (c != self && c->current && c->current->idle) {
+            c->ipis++;
+            lapic_send_ipi(c->apic_id, IPI_RESCHED_VECTOR);
+        }
+    }
+}
+
 static void switch_to(struct cpu *c, struct task *prev, struct task *next)
 {
     c->slice_left = SCHED_SLICE_TICKS;
@@ -274,6 +309,8 @@ static void switch_to(struct cpu *c, struct task *prev, struct task *next)
         fpu_restore(next->fpu);
         wrmsr(MSR_FS_BASE, next->fs_base);
     }
+    if (__builtin_expect(__atomic_load_n(&g_trace_mask, __ATOMIC_RELAXED) & AURORA_TRC_SCHED, 0))
+        trace_sched_switch(prev, next);
     bkl_sched_out(prev);
     context_switch(&prev->rsp, next->rsp);
     /* Resumes here when `prev` runs again, possibly on another CPU; the CPU
@@ -355,6 +392,7 @@ void sched_sleep_ms(uint64_t ms)
 static void wake_locked(struct task *t)
 {
     if (t->state == TASK_BLOCKED) {
+        TRACE(AURORA_TRC_SCHED, AURORA_TR_SCHED_WAKE, trace_task_id(t), 0);
         t->state = TASK_RUNNABLE;
         t->wake_ms = 0;
         if (t->on_cpu < 0)
@@ -374,6 +412,59 @@ void sched_wake(struct task *t)
     uint64_t f = spin_lock_irqsave(&sched_lock);
     wake_locked(t);
     spin_unlock_irqrestore(&sched_lock, f);
+}
+
+void sched_set_wait(const void *obj)
+{
+    uint64_t f = spin_lock_irqsave(&sched_lock);
+    CURRENT->wait_obj = obj;
+    spin_unlock_irqrestore(&sched_lock, f);
+}
+
+/* 1.4 freezer (S3): while set, only `freezer` and the idle tasks run. */
+
+void sched_freeze(struct task *keep)
+{
+    uint64_t f = spin_lock_irqsave(&sched_lock);
+    freezer = keep;
+    for (uint32_t i = 0; i < g_ncpus; i++) {
+        struct cpu *c = &g_cpus[i];
+        if (!c->online)
+            continue;
+        c->need_resched = true;
+        if (c != this_cpu())
+            lapic_send_ipi(c->apic_id, IPI_RESCHED_VECTOR);
+    }
+    spin_unlock_irqrestore(&sched_lock, f);
+}
+
+void sched_thaw(void)
+{
+    uint64_t f = spin_lock_irqsave(&sched_lock);
+    freezer = NULL;
+    for (uint32_t i = 0; i < g_ncpus; i++) {
+        struct cpu *c = &g_cpus[i];
+        if (!c->online)
+            continue;
+        c->need_resched = true;
+        if (c != this_cpu())
+            lapic_send_ipi(c->apic_id, IPI_RESCHED_VECTOR);
+    }
+    spin_unlock_irqrestore(&sched_lock, f);
+}
+
+/* True when every other online CPU runs its idle task. */
+bool sched_frozen(void)
+{
+    uint64_t f = spin_lock_irqsave(&sched_lock);
+    bool ok = true;
+    for (uint32_t i = 0; i < g_ncpus; i++) {
+        struct cpu *c = &g_cpus[i];
+        if (c->online && c != this_cpu() && c->current && !c->current->idle)
+            ok = false;
+    }
+    spin_unlock_irqrestore(&sched_lock, f);
+    return ok;
 }
 
 bool sched_wait_on(const void *obj, uint64_t timeout_ms)
@@ -468,6 +559,8 @@ void sched_tick(void)
     if (cur && cur->idle) {
         if (woke_any || pick_next(c) != c->idle)
             c->need_resched = true;
+    } else if (cur && freezer && cur != freezer && !cur->freeze_exempt) {
+        c->need_resched = true; /* frozen: leave the CPU at the next chance */
     } else if (cur && cur->proc) {
         if (--c->slice_left <= 0 || woke_any)
             c->need_resched = true;

@@ -1,0 +1,21 @@
+# Expat: the stream-oriented XML parser as libexpat.so, and xmlwf (checks
+# documents for well-formedness; reads files with read(), not mmap).
+# License: MIT
+NAME := expat
+VERSION := 2.6.4
+DISTFILE := expat-2.6.4.tar.gz
+URL := https://github.com/libexpat/libexpat/releases/download/R_2_6_4/expat-2.6.4.tar.gz
+# no SHA-256 published upstream (the release has a GPG .asc only); digest of
+# the archive downloaded twice on 2026-11-30
+SHA256 := fd03b7172b3bd7427a3e7a812063f74754f24542429b634e0db6511b53fb2278
+WRKSRC := expat-2.6.4
+# files/expat_config.h replaces configure's
+CFLAGS_PORT = -std=gnu99 -D_GNU_SOURCE -I $(SRC)/lib
+SHLIBS := expat
+expat_SRCS := lib/xmlparse.c lib/xmlrole.c lib/xmltok.c
+PROGRAMS := xmlwf
+xmlwf_SRCS := xmlwf/xmlwf.c xmlwf/xmlfile.c xmlwf/codepage.c xmlwf/readfilemap.c
+xmlwf_LIBS := expat
+# run on Aurora by tools/ports_test.py: output must contain TEST_EXPECT
+TEST_CMD := echo "<a><b>x</a>" > /tmp/xmlwf.xml && xmlwf /tmp/xmlwf.xml
+TEST_EXPECT := 1:9: mismatched tag

@@ -4,8 +4,8 @@
 #include "lib.h"
 #include <time.h>
 
-const char *const app_names[APP_COUNT] = { "Terminal", "Files", "Notes", "Settings", "Welcome", "App" };
-const char *const app_programs[APP_COUNT] = { "terminal", "files", "notes", "settings", "welcome", "" };
+const char *const app_names[APP_COUNT] = { "Terminal", "Files", "Notes", "Settings", "Welcome", "Images", "App" };
+const char *const app_programs[APP_COUNT] = { "terminal", "files", "notes", "settings", "welcome", "viewer", "" };
 
 int app_from_name(const char *name)
 {
@@ -23,7 +23,7 @@ uint64_t gui_now_ms(void)
 }
 
 static const struct theme light = {
-    .dark = false,
+    .dark = false, .mode = THEME_LIGHT, .focus_ring = RGB(0x3D, 0x6B, 0xF2),
     .win_bg = RGB(0xF7, 0xF7, 0xF9), .win_border = RGB(0, 0, 0),
     .title_active = RGB(0xEC, 0xEC, 0xF0), .title_inactive = RGB(0xF4, 0xF4, 0xF6),
     .title_text = RGB(0x2A, 0x2A, 0x30), .title_text_inactive = RGB(0x9A, 0x9A, 0xA2),
@@ -44,7 +44,7 @@ static const struct theme light = {
 };
 
 static const struct theme dark = {
-    .dark = true,
+    .dark = true, .mode = THEME_DARK, .focus_ring = RGB(0x6E, 0x93, 0xFF),
     .win_bg = RGB(0x24, 0x25, 0x2B), .win_border = RGB(0, 0, 0),
     .title_active = RGB(0x30, 0x31, 0x38), .title_inactive = RGB(0x2A, 0x2B, 0x31),
     .title_text = RGB(0xE6, 0xE6, 0xEC), .title_text_inactive = RGB(0x80, 0x80, 0x8A),
@@ -64,9 +64,41 @@ static const struct theme dark = {
     .menubar_alpha = 200, .dock_alpha = 170, .border_alpha = 120,
 };
 
+/* 1.6: high contrast. Pure black and white with yellow for focus and
+ * selection, opaque chrome (no translucent menu bar or dock), solid
+ * borders; contrast ratios are at least 7:1 (WCAG AAA) for text: white on
+ * black 21:1, black on yellow 19.6:1, black on cyan (accent) 16.7:1. */
+static const struct theme contrast = {
+    .dark = true, .mode = THEME_CONTRAST, .focus_ring = RGB(0xFF, 0xFF, 0x00),
+    .win_bg = RGB(0, 0, 0), .win_border = RGB(0xFF, 0xFF, 0xFF),
+    .title_active = RGB(0, 0, 0), .title_inactive = RGB(0, 0, 0),
+    .title_text = RGB(0xFF, 0xFF, 0xFF), .title_text_inactive = RGB(0xC0, 0xC0, 0xC0),
+    .text = RGB(0xFF, 0xFF, 0xFF), .text_dim = RGB(0xE0, 0xE0, 0xE0),
+    .accent = RGB(0x00, 0xFF, 0xFF), .accent_text = RGB(0, 0, 0),
+    .selection = RGB(0xFF, 0xFF, 0x00), .sel_text = RGB(0, 0, 0),
+    .field_bg = RGB(0, 0, 0), .field_border = RGB(0xFF, 0xFF, 0xFF),
+    .button_bg = RGB(0, 0, 0), .button_border = RGB(0xFF, 0xFF, 0xFF),
+    .button_text = RGB(0xFF, 0xFF, 0xFF), .button_hover = RGB(0x30, 0x30, 0x30),
+    .menubar_bg = RGB(0, 0, 0), .menubar_text = RGB(0xFF, 0xFF, 0xFF),
+    .dock_bg = RGB(0, 0, 0), .dock_border = RGB(0xFF, 0xFF, 0xFF),
+    .term_bg = RGB(0, 0, 0), .term_text = RGB(0xFF, 0xFF, 0xFF),
+    .term_prompt = RGB(0x00, 0xFF, 0x00), .term_error = RGB(0xFF, 0x80, 0x80),
+    .separator = RGB(0xFF, 0xFF, 0xFF), .sidebar_bg = RGB(0, 0, 0),
+    .warning_bg = RGB(0xFF, 0xFF, 0x00), .warning_text = RGB(0, 0, 0),
+    .danger = RGB(0xFF, 0x80, 0x80), .ctrl_inactive = RGB(0xC0, 0xC0, 0xC0),
+    .menubar_alpha = 255, .dock_alpha = 255, .border_alpha = 255,
+};
+
 const struct theme *g_theme = &light;
 
 void theme_set(bool d) { g_theme = d ? &dark : &light; }
+
+void theme_set_mode(int mode) { g_theme = mode == THEME_CONTRAST ? &contrast : mode == THEME_DARK ? &dark : &light; }
+
+const char *theme_mode_name(int mode)
+{
+    return mode == THEME_CONTRAST ? "contrast" : mode == THEME_DARK ? "dark" : "light";
+}
 
 /* ---- Wallpaper ------------------------------------------------------------ */
 
@@ -92,6 +124,11 @@ struct ribbon {
 void wallpaper_generate(struct surface *s)
 {
     int32_t w = s->w, h = s->h;
+    if (g_theme->mode == THEME_CONTRAST) { /* 1.6: a plain black desktop */
+        for (int32_t y = 0; y < h; y++)
+            memset32(s->px + (size_t)y * (size_t)s->stride, RGB(0, 0, 0), (size_t)w);
+        return;
+    }
     /* Sky: deep navy -> indigo -> violet. */
     for (int32_t y = 0; y < h; y++) {
         uint32_t t = (uint32_t)((int64_t)y * 512 / h);

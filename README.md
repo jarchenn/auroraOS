@@ -3,7 +3,7 @@
 Aurora is an original, experimental x86-64 operating system with a calm,
 software-rendered desktop. It has its own kernel (memory management,
 interrupts, an SMP scheduler for up to 16 CPUs, isolated user processes,
-ACPI and APIC support, drivers), a
+ACPI with an AML interpreter and suspend-to-RAM, APIC support, drivers), a
 persistent filesystem on a VirtIO disk, an IPv4/TCP network stack, a
 POSIX-ish userland, and a desktop that runs in user space: a display server
 (compositor and window manager) and four apps as separate processes,
@@ -23,6 +23,13 @@ macOS (or any other) programs, and all of its artwork is original.
 
 All screenshots are QEMU `screendump` captures of the guest framebuffer
 taken by the automated tests, not mockups.
+
+**Documentation:** [user guide](docs/user-guide.md) (install, upgrade,
+desktop, shell), [developer guide](docs/developer-guide.md) (build, tests,
+writing an app, [system calls](docs/syscalls.md)),
+[architecture](docs/architecture.md),
+[supported hardware](docs/supported-hardware.md) (QEMU device models only
+so far), [security policy](SECURITY.md).
 
 ## Quick start
 
@@ -105,6 +112,23 @@ In QEMU's default GTK window, click inside it to give the guest the mouse.
 * **Settings**: theme, screen resolution, keyboard layout (US or
   US-International with dead keys: `'` then `e` gives é) and key repeat;
   About shows the running system.
+* **Bluetooth** (a USB Bluetooth adapter; Settings > Bluetooth or the `bt`
+  command): keyboards and mice (2.1) and **headphones and speakers** (2.2).
+  To pair headphones, put them in pairing mode (usually: hold the power or
+  Bluetooth button until a light blinks), then Settings > Bluetooth >
+  Scan, select them, Pair; or in the Terminal `bt pair "Name of the
+  headphones"`. No code is needed. From then on all sound goes to the
+  headphones while they are connected and back to the computer's speakers
+  when they are switched off or out of range; they reconnect by themselves
+  when they come back (`bt disconnect ADDR` keeps them off, `bt connect
+  ADDR` brings them back).
+* **Volume**: the headphones' own volume buttons change the system
+  volume, and the system volume changes theirs. Settings > Bluetooth shows
+  the sound output and has Quieter / Louder; in the Terminal `play -m 40`
+  sets the volume and `play -q` shows the output and volume. Play/pause
+  and next/previous on the headphones pause the sound and skip in `play`.
+  Only sound output works over Bluetooth: headset microphones are not
+  supported yet. (Tested only with a simulated adapter and headset.)
 * **Clipboard**: kept by the display server, so text copied in one app can
   be pasted after that app has quit.
 
@@ -163,6 +187,9 @@ See [STATUS.md](STATUS.md) for the acceptance matrix with evidence and
 | `make check` | ELF/image consistency checks (non-PIE, higher half, W^X segments, Limine markers, no undefined symbols) |
 | `make dist` | `build/dist/aurora-os-0.7.0.zip` with source, image, kernel and docs |
 | `make clean` | removes `build/` only |
+| `make toolchain` | 1.1: LLVM 23.1.5 from the pinned source for the host, and clang/ld.lld/llvm-ar built for Aurora (about an hour) |
+| `make selfhost` | 1.1: Aurora builds its own kernel and image in QEMU; every output is compared with the host build |
+| `make selfhost-host` / `make selfhost-compiler` / `make vcs` | the Python-free build on the host; the compiler rebuild on Aurora; the git client against a git server |
 
 Build variants: `release`, `test` (adds `@@` serial markers used by the
 integration tests, plus the `testfill`, `pfsstress` and `pfscheck` Terminal
@@ -172,7 +199,7 @@ commands), and `panic`
 Documentation: [architecture](docs/architecture.md), [boot](docs/boot.md),
 [memory](docs/memory.md), [processes](docs/processes.md), [SMP](docs/smp.md),
 [input](docs/input.md), [filesystem](docs/filesystem.md),
-[networking](docs/networking.md), [testing](docs/testing.md),
+[networking](docs/networking.md), [self-hosting](docs/self-hosting.md), [testing](docs/testing.md),
 [roadmap](docs/roadmap.md), [decisions](docs/decisions.md), [dependencies](DEPENDENCIES.md).
 
 License: MIT for Aurora's own code. Limine is BSD-2-Clause, `limine.h` is

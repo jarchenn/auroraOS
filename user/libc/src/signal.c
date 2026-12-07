@@ -7,13 +7,38 @@
 
 extern void __aurora_sigreturn(void);
 
+/* 1.1: SA_SIGINFO. The kernel calls every handler as handler(sig, 0,
+ * frame); a three-argument handler is registered through this trampoline,
+ * which passes a siginfo_t (signal number, SI_USER; the sender is not
+ * known) and the signal frame as the context. */
+typedef void (*siginfo_fn)(int, siginfo_t *, void *);
+static siginfo_fn info_handlers[65];
+
+static void siginfo_trampoline(int sig, void *unused, void *frame)
+{
+    (void)unused;
+    siginfo_t info;
+    memset(&info, 0, sizeof info);
+    info.si_signo = sig;
+    info.si_code = SI_USER;
+    siginfo_fn fn = sig > 0 && sig < 65 ? info_handlers[sig] : NULL;
+    if (fn)
+        fn(sig, &info, frame);
+}
+
 int sigaction(int sig, const struct sigaction *act, struct sigaction *old)
 {
     struct aurora_sigaction a, o;
     struct aurora_sigaction *ap = NULL;
+    siginfo_fn prev = sig > 0 && sig < 65 ? info_handlers[sig] : NULL;
     if (act) {
         memset(&a, 0, sizeof a);
         a.handler = (uint64_t)(uintptr_t)act->sa_handler;
+        if ((act->sa_flags & SA_SIGINFO) && sig > 0 && sig < 65 && act->sa_handler != SIG_DFL &&
+            act->sa_handler != SIG_IGN) {
+            info_handlers[sig] = act->sa_sigaction;
+            a.handler = (uint64_t)(uintptr_t)(void (*)(int, void *, void *))siginfo_trampoline;
+        }
         a.restorer = (uint64_t)(uintptr_t)__aurora_sigreturn;
         a.mask = (uint64_t)act->sa_mask;
         a.flags = (uint32_t)act->sa_flags;
@@ -25,6 +50,8 @@ int sigaction(int sig, const struct sigaction *act, struct sigaction *old)
     if (old) {
         memset(old, 0, sizeof *old);
         old->sa_handler = (_sig_func_ptr)(uintptr_t)o.handler;
+        if (o.handler == (uint64_t)(uintptr_t)(void (*)(int, void *, void *))siginfo_trampoline)
+            old->sa_sigaction = prev;
         old->sa_mask = (sigset_t)o.mask;
         old->sa_flags = (int)o.flags;
     }

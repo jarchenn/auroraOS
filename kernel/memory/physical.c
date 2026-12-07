@@ -211,9 +211,23 @@ void pmm_init(void)
         panic("pmm: cannot allocate the %zu-byte page share table", sbytes);
     share = phys_to_virt(sp);
     memset(share, 0, sbytes);
-    klog("pmm: %llu pages tracked, %llu usable (%llu MiB), bitmap %zu KiB at phys %llx",
+    klog_serial("pmm: %llu pages tracked, %llu usable (%llu MiB), bitmap %zu KiB at phys %llx",
          (unsigned long long)g_pmm.page_count, (unsigned long long)g_pmm.free_pages,
          (unsigned long long)(g_pmm.free_pages * PAGE_SIZE >> 20), bytes / 1024, (unsigned long long)home);
+}
+
+bool pmm_claim_range(phys_addr_t pa, size_t pages)
+{
+    uint64_t f = spin_lock_irqsave(&pmm_lock);
+    bool ok = !(pa & (PAGE_SIZE - 1)) && pa / PAGE_SIZE + pages <= g_pmm.page_count;
+    for (size_t i = 0; ok && i < pages; i++)
+        ok = !bit_get(&g_pmm, pa / PAGE_SIZE + i);
+    for (size_t i = 0; ok && i < pages; i++)
+        bit_set(&g_pmm, pa / PAGE_SIZE + i);
+    if (ok)
+        g_pmm.free_pages -= pages;
+    spin_unlock_irqrestore(&pmm_lock, f);
+    return ok;
 }
 
 phys_addr_t pmm_alloc_page(void)

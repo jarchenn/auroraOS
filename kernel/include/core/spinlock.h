@@ -47,6 +47,7 @@ uint32_t lockdep_classes(void);
 uint32_t lockdep_long_holds(void);
 
 #define LOCK_HOLD_WARN_MS 200
+#define LOCK_HOLD_FAIL_MS 2000 /* D-1.0-31: a LOCKDEP report (tests fail on it) */
 
 /* ---- Big kernel lock --------------------------------------------------------
  * Transitional (0.5): kernel code that predates SMP (VFS, drivers, network,
@@ -60,5 +61,16 @@ bool bkl_held(void);           /* by the current task */
 int bkl_release_all(void);     /* returns the depth released */
 void bkl_reacquire(int depth);
 uint64_t bkl_contended(void);  /* acquisitions that had to spin */
+
+/* 2.0c (D-2.0c-2): while a task waits for a user-space driver with its
+ * caller mid-operation under the BKL, it closes the gate: only it and
+ * drv_gate processes take the BKL until bkl_gate_end. begin returns false
+ * (and changes nothing) if the gate is already closed. */
+struct task;
+bool bkl_gate_begin(void);
+void bkl_gate_end(void);
+bool bkl_gate_closed(void);
+bool bkl_may_run(const struct task *t); /* scheduler filter */
+extern uint64_t g_bkl_gate_waits;
 
 #endif

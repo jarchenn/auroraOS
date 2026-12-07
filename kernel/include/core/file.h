@@ -33,6 +33,10 @@ enum file_kind {
     FK_INPUT,   /* /dev/input (0.7) */
     FK_PTM,     /* pseudo-terminal master from /dev/ptmx (0.7) */
     FK_CONSOLE, /* /dev/console: writes go to the kernel log (0.7) */
+    FK_DEV8,    /* registered device node (0.8, core/devnode.h) */
+    FK_AIO,     /* asynchronous I/O ring (2.0d, core/aio.h) */
+    FK_DEVICE,  /* device handle (2.0b, core/hdev.h) */
+    FK_IRQ,     /* interrupt handle (2.0b, core/hdev.h) */
 };
 
 struct pipe {
@@ -46,6 +50,9 @@ struct process;
 struct shm_obj;
 struct local_end;
 struct local_listener;
+struct aio_ring;
+struct hdev;
+struct hirq;
 
 struct file {
     int refs;
@@ -58,6 +65,13 @@ struct file {
     struct local_end *lend;        /* FK_LOCAL */
     struct local_listener *llisten;/* FK_LISTEN */
     uint32_t dir_index;
+    int dev8;     /* FK_DEV8: node index */
+    uint64_t pos; /* FK_DEV8: byte position */
+    void *dev8_priv; /* FK_DEV8: per-open state of the driver */
+    struct aio_ring *aio; /* FK_AIO (2.0d) */
+    struct hdev *hdev;    /* FK_DEVICE (2.0b) */
+    struct hirq *hirq;    /* FK_IRQ (2.0b) */
+    bool bound;           /* 2.0c: derived from a device bound to this process: never leaves it */
     uint64_t ino;
     char path[VFS_PATH_MAX + 1]; /* directory path (FK_DIR) / file path */
 };
@@ -73,6 +87,17 @@ bool file_is_device_path(const char *path, struct aurora_stat *st);
 
 long file_read(struct process *p, struct file *f, uint64_t ubuf, uint64_t len);
 long file_write(struct process *p, struct file *f, uint64_t ubuf, uint64_t len);
+/* 2.0d: positional read/write at `off` without moving the descriptor's
+ * offset (regular files only; AE_SPIPE otherwise). */
+long file_pread(struct process *p, struct file *f, uint64_t ubuf, uint64_t len, uint64_t off);
+long file_pwrite(struct process *p, struct file *f, uint64_t ubuf, uint64_t len, uint64_t off);
+/* 2.0d: a blocking point must not sleep: the description is O_NONBLOCK, or
+ * the current task runs a ring operation (task->aio_nowait), which parks
+ * instead of sleeping. Every "would block" check uses this. */
+bool file_nonblock(const struct file *f);
+/* 2.0d: whether a descriptor may leave the process (fork, spawn,
+ * descriptor passing): rings may not. */
+bool file_inheritable(const struct file *f);
 long file_lseek(struct file *f, int64_t off, int whence);
 int file_stat(struct file *f, struct aurora_stat *st);
 long file_getdents(struct process *p, struct file *f, uint64_t ubuf, uint64_t len);
@@ -88,5 +113,9 @@ extern int g_poll_wq;
 void file_poll_wake(void);
 
 uint64_t file_random64(void);
+/* 2.0b: the rights a new handle to f starts with (core/handle.h). */
+uint32_t file_default_rights(const struct file *f);
+/* 2.0b: AURORA_HK_* for SYS_HANDLE_INFO, and an object identifier. */
+uint32_t file_handle_kind(const struct file *f);
 
 #endif

@@ -8,6 +8,8 @@
 #include "core/spinlock.h"
 #include "core/log.h"
 #include "core/time.h"
+#include "core/oom.h"
+#include "core/crashlog.h"
 #include "arch/cpu.h"
 #include "arch/x86_64/io.h"
 #include "lib.h"
@@ -232,6 +234,8 @@ void signal_return_to_user(struct interrupt_frame *f)
         if (sig == AURORA_SIGKILL || h == AURORA_SIG_DFL) {
             if (sig != AURORA_SIGKILL && default_ignores(sig))
                 continue;
+            if (crashlog_signal(sig))
+                crashlog_record(p, f, sig); /* 2.4: for the crash reporter */
             kill_by_signal(p, sig);
         }
         if (h == AURORA_SIG_IGN)
@@ -289,20 +293,34 @@ void process_user_exception(struct interrupt_frame *f)
     if (!p)
         return;
     uint64_t v = f->vector;
-    char reason[96];
+    char reason[128];
     int sig;
     if (v == 14) {
         uint64_t cr2 = read_cr2();
         cpu_sti();
         bkl_lock();
         int r = mm_fault(&p->mm, cr2, (f->error_code & 2) != 0, (f->error_code & 16) != 0);
+        if (r == MM_FAULT_NOMEM) {
+            /* 0.9h: out of physical memory. Kill the largest process (maybe
+             * this one) instead of failing here; the access is retried once
+             * the victim's pages are free. */
+            int victim = oom_kill("page fault");
+            bkl_unlock();
+            if (victim && victim != p->pid)
+                sched_sleep_ms(10);
+            return;
+        }
         bkl_unlock();
         if (r == 0)
             return; /* demand page or copy-on-write: retry the instruction */
-        k_snprintf(reason, sizeof reason, "segmentation fault: %s %s at %llx (rip %llx)",
-                   (f->error_code & 2) ? "write" : ((f->error_code & 16) ? "exec" : "read"),
-                   (f->error_code & 1) ? "denied" : "unmapped", (unsigned long long)cr2,
-                   (unsigned long long)f->rip);
+        if (r == MM_FAULT_LIMIT)
+            k_snprintf(reason, sizeof reason, "memory limit (RLIMIT_AS) reached at %llx (rip %llx)",
+                       (unsigned long long)cr2, (unsigned long long)f->rip);
+        else
+            k_snprintf(reason, sizeof reason, "segmentation fault: %s %s at %llx (rip %llx, image+%llx)",
+                       (f->error_code & 2) ? "write" : ((f->error_code & 16) ? "exec" : "read"),
+                       (f->error_code & 1) ? "denied" : "unmapped", (unsigned long long)cr2,
+                       (unsigned long long)f->rip, (unsigned long long)(f->rip - p->load_bias));
         sig = AURORA_SIGSEGV;
     } else {
         static const char *names[20] = { "divide error", "debug", "NMI", "breakpoint", "overflow",

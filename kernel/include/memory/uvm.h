@@ -11,7 +11,9 @@
  * Functions that change existing translations issue TLB shootdowns for the
  * address space themselves and free pages only afterwards. */
 
-#define UVM_MAX_VMAS 64
+/* 1.1: the region list grows on demand (toolchains map many files and
+ * thread stacks); 64 fixed slots until 1.0. */
+#define UVM_MAX_VMAS 8192
 
 enum vma_prot { VMA_R = 1, VMA_W = 2, VMA_X = 4 };
 enum vma_kind { VMA_ANON = 0, VMA_IMAGE = 1, VMA_STACK = 2, VMA_HEAP = 3, VMA_SHARED = 4 };
@@ -23,6 +25,13 @@ struct shm_obj {
     int refs;            /* descriptors + regions */
     uint64_t npages;
     phys_addr_t *pages;
+    bool nofork;         /* 2.0d: ring memory: fork leaves its regions out of the child */
+    bool devmem;         /* 2.0c: pages are device memory (a BAR): never freed, mapped uncached */
+    /* 2.0b: device memory and DMA buffers (core/hdev.c) */
+    uint32_t hflags;     /* AURORA_HINFO_* */
+    uint64_t dma_addr;   /* AURORA_HINFO_DMA: device address of byte 0 */
+    void (*release)(struct shm_obj *o); /* called before the pages are freed */
+    void *priv;
 };
 
 struct vma {
@@ -31,16 +40,25 @@ struct vma {
     uint8_t kind;
     struct shm_obj *shm; /* VMA_SHARED: the object, one reference per region */
     uint64_t pgoff;      /* VMA_SHARED: object page mapped at `start` */
+    uint8_t deny;        /* 2.0b: VMA_* bits mprotect may never add (the handle lacked the right) */
 };
 
 struct mm {
     uint64_t *pml4;
     phys_addr_t pml4_phys;
-    struct vma vma[UVM_MAX_VMAS];
-    int nvma;
+    struct vma *vma; /* kmalloc'd, vcap entries */
+    int nvma, vcap;
     uint64_t brk_base, brk; /* heap: [brk_base, ALIGN_UP(brk)) */
     uint64_t faults, cow_copies;
+    /* 0.9 */
+    uint64_t page_limit;       /* RLIMIT_AS in pages, 0 = none */
+    uint64_t charged, recheck_at;
+    uint64_t mmap_base;        /* randomized mmap search base (ASLR) */
 };
+
+/* mm_fault results besides 0 (retry) and -1 (bad access). */
+#define MM_FAULT_NOMEM (-2) /* no physical page: the OOM killer runs */
+#define MM_FAULT_LIMIT (-3) /* the process is at its memory limit */
 
 int mm_create(struct mm *m);  /* empty space; 0 or AE_NOMEM */
 void mm_destroy(struct mm *m); /* must not be the loaded CR3 */
@@ -69,6 +87,10 @@ void *mm_kptr(struct mm *m, uint64_t va, bool write);
  * built (not shared, maybe not loaded), allocating the page regardless of
  * the region's protection. */
 void *mm_populate(struct mm *m, uint64_t va);
+/* 1.1 loader: maps the existing physical page `pa` at va inside a region,
+ * read-only, as one more owner of the page (pmm_page_share); it is
+ * released like any other page. For read-only segments of /work files. */
+bool mm_share_page(struct mm *m, uint64_t va, phys_addr_t pa);
 
 #define SHM_MAX (64ull << 20)
 struct shm_obj *shm_create(uint64_t bytes); /* zeroed; NULL on OOM or > SHM_MAX */
@@ -79,6 +101,8 @@ void *shm_kptr(struct shm_obj *o, uint64_t off);
 /* Maps pages [pgoff, pgoff + len/PAGE) of `o` at start (replacing what was
  * there); the region takes a reference. */
 int mm_map_shared(struct mm *m, uint64_t start, uint64_t len, uint8_t prot, struct shm_obj *o, uint64_t pgoff);
+/* 2.0b: the region at start may never get the VMA_* bits in deny. */
+void mm_deny_prot(struct mm *m, uint64_t start, uint8_t deny);
 
 /* brk: returns the new break (the old one on failure). */
 uint64_t mm_brk(struct mm *m, uint64_t want);

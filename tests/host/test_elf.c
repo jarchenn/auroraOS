@@ -84,7 +84,11 @@ TEST(header_rejections)
     img[4] = 1; /* ELF32 */
     CHECK_EQ(elf_validate(img, sz, B, L, &out), ELF_E_CLASS);
     build(0x400000, ok, 1);
-    img[16] = 3; /* ET_DYN (PIE / shared object) */
+    img[16] = 3; /* ET_DYN: accepted since 0.9b (static PIE) */
+    CHECK_EQ(elf_validate(img, sz, B, L, &out), ELF_OK);
+    CHECK(out.pie);
+    build(0x400000, ok, 1);
+    img[16] = 1; /* ET_REL */
     CHECK_EQ(elf_validate(img, sz, B, L, &out), ELF_E_TYPE);
     build(0x400000, ok, 1);
     img[18] = 183; /* aarch64 */
@@ -115,10 +119,10 @@ TEST(segment_rejections)
     CHECK_EQ(check(0x400000, wx, 1), ELF_E_WX);
     struct seg overlap[] = { { 1, 5, 4096, 0x400000, 100, 5000 }, { 1, 6, 4096, 0x401000, 10, 10 } };
     CHECK_EQ(check(0x400000, overlap, 2), ELF_E_OVERLAP);
-    struct seg big[] = { { 1, 6, 4096, 0x400000, 10, 32ull << 20 } };
+    struct seg big[] = { { 1, 6, 4096, 0x400000, 10, 2ull << 30 } }; /* 1.1: the limit is 1 GiB */
     CHECK_EQ(check(0x400000, big, 1), ELF_E_TOOBIG);
     struct seg interp[] = { { 3, 4, 4096, 0x400000, 10, 10 }, { 1, 5, 4096, 0x400000, 10, 10 } };
-    CHECK_EQ(check(0x400000, interp, 2), ELF_E_NOLOAD);
+    CHECK_EQ(check(0x400000, interp, 2), ELF_E_NOLOAD); /* 1.2: PT_INTERP only in a PIE */
     struct seg none[] = { { 4, 4, 4096, 0x400000, 10, 10 } }; /* PT_NOTE only */
     CHECK_EQ(check(0x400000, none, 1), ELF_E_NOLOAD);
 }
@@ -133,8 +137,145 @@ TEST(entry_must_be_executable)
     CHECK(strcmp(elf_strerror(ELF_E_WX), "segment both writable and executable") == 0);
 }
 
+/* ---- 0.9b: static PIE ------------------------------------------------------ */
+
+/* PIE at 0: text RX [0,4096), data RW [4096, 8192) holding the dynamic
+ * table at file 4096 and the RELA table at file 4096+64. */
+static size_t build_pie(uint64_t rtype, uint64_t where, bool textrel, bool execstack)
+{
+    struct seg s[] = {
+        { 1, 5, 0, 0, 4096, 4096 },
+        { 1, 6, 4096, 4096, 4096, 4096 },
+        { 2, 6, 4096, 4096, 64, 64 },             /* PT_DYNAMIC */
+        { 0x6474E551u, execstack ? 7u : 6u, 0, 0, 0, 0 }, /* PT_GNU_STACK */
+    };
+    size_t sz = build(0x10, s, 4);
+    put16(img + 16, 3);
+    uint8_t *dyn = img + 4096;
+    uint64_t tags[][2] = { { 7, 4096 + 64 }, { 8, 48 }, { 9, 24 }, { textrel ? 22 : 0, 0 } };
+    for (int i = 0; i < 4; i++) {
+        put64(dyn + 16 * i, tags[i][0]);
+        put64(dyn + 16 * i + 8, tags[i][1]);
+    }
+    uint8_t *rela = img + 4096 + 64;
+    put64(rela, where);
+    put64(rela + 8, rtype);
+    put64(rela + 16, 0x123);
+    put64(rela + 24, 4096 + 200);
+    put64(rela + 32, 8);
+    put64(rela + 40, 0x10);
+    return sz;
+}
+
+struct puts {
+    int n;
+    uint64_t va[4], val[4];
+};
+
+static bool put_cb(void *ctx, uint64_t va, uint64_t v)
+{
+    struct puts *p = ctx;
+    if (p->n < 4) {
+        p->va[p->n] = va;
+        p->val[p->n] = v;
+    }
+    p->n++;
+    return true;
+}
+
+TEST(pie_relocations)
+{
+    struct elf_image out;
+    size_t sz = build_pie(8, 4096 + 128, false, false);
+    CHECK_EQ(elf_validate(img, sz, B, L, &out), ELF_OK);
+    CHECK(out.pie && out.dyn_size == 64);
+    struct puts p = { 0 };
+    uint32_t n = 0;
+    CHECK_EQ(elf_relocate(img, sz, &out, 0x1000000000ull, put_cb, &p, &n), ELF_OK);
+    CHECK_EQ(n, 2);
+    CHECK_EQ(p.va[0], 4096 + 128);
+    CHECK_EQ(p.val[0], 0x1000000000ull + 0x123);
+    CHECK_EQ(p.val[1], 0x1000000000ull + 0x10);
+    /* Rejections: a non-RELATIVE type, a target in the text segment, a
+     * target past the segment, text relocations, an executable stack. */
+    sz = build_pie(1 /* R_X86_64_64 */, 4096 + 128, false, false);
+    elf_validate(img, sz, B, L, &out);
+    CHECK_EQ(elf_relocate(img, sz, &out, 0, put_cb, &p, &n), ELF_E_RELOC);
+    sz = build_pie(8, 0x20, false, false);
+    elf_validate(img, sz, B, L, &out);
+    CHECK_EQ(elf_relocate(img, sz, &out, 0, put_cb, &p, &n), ELF_E_TEXTREL);
+    sz = build_pie(8, 8192 - 4, false, false);
+    elf_validate(img, sz, B, L, &out);
+    CHECK_EQ(elf_relocate(img, sz, &out, 0, put_cb, &p, &n), ELF_E_TEXTREL);
+    sz = build_pie(8, 4096 + 128, true, false);
+    elf_validate(img, sz, B, L, &out);
+    CHECK_EQ(elf_relocate(img, sz, &out, 0, put_cb, &p, &n), ELF_E_TEXTREL);
+    sz = build_pie(8, 4096 + 128, false, true);
+    CHECK_EQ(elf_validate(img, sz, B, L, &out), ELF_E_EXECSTACK);
+    /* A fixed-address image may not carry PT_DYNAMIC. */
+    struct seg fixed[] = { { 1, 5, 4096, 0x400000, 100, 100 }, { 2, 6, 4096, 0x400000, 16, 16 } };
+    sz = build(0x400000, fixed, 2);
+    CHECK_EQ(elf_validate(img, sz, B, L, &out), ELF_E_NOLOAD);
+    /* RELA table outside the file */
+    sz = build_pie(8, 4096 + 128, false, false);
+    put64(img + 4096 + 8, 1u << 30);
+    elf_validate(img, sz, B, L, &out);
+    CHECK_EQ(elf_relocate(img, sz, &out, 0, put_cb, &p, &n), ELF_E_DYNAMIC);
+}
+
+/* ---- 1.2: dynamically linked PIE (PT_INTERP) ------------------------------- */
+
+static size_t build_dyn(const char *path, uint64_t len)
+{
+    struct seg s[] = { { 3, 4, 512, 512, len, len }, { 1, 5, 0, 0, 4096, 4096 } };
+    size_t sz = build(0x10, s, 2);
+    put16(img + 16, 3);
+    memcpy(img + 512, path, strlen(path) + 1);
+    return sz;
+}
+
+TEST(pie_interp)
+{
+    struct elf_image out;
+    const char *ld = "/system/lib/ld.so";
+    size_t sz = build_dyn(ld, strlen(ld) + 1);
+    CHECK_EQ(elf_validate(img, sz, B, L, &out), ELF_OK);
+    CHECK_EQ(out.interp_off, 512);
+    CHECK_EQ(out.interp_len, strlen(ld));
+    struct puts p = { 0 };
+    uint32_t n = 7;
+    CHECK_EQ(elf_relocate(img, sz, &out, 0x1000000000ull, put_cb, &p, &n), ELF_OK); /* left to ld.so */
+    CHECK_EQ(n, 0);
+    CHECK_EQ(p.n, 0);
+    /* Rejections: no NUL at the end, a NUL inside, relative, too short or
+     * too long, past the file, two of them, in a fixed-address image. */
+    sz = build_dyn(ld, strlen(ld));
+    CHECK_EQ(elf_validate(img, sz, B, L, &out), ELF_E_NOLOAD);
+    sz = build_dyn("/a?b", 5);
+    img[514] = 0;
+    CHECK_EQ(elf_validate(img, sz, B, L, &out), ELF_E_NOLOAD);
+    sz = build_dyn("ld.so", 6);
+    CHECK_EQ(elf_validate(img, sz, B, L, &out), ELF_E_NOLOAD);
+    sz = build_dyn("", 1);
+    CHECK_EQ(elf_validate(img, sz, B, L, &out), ELF_E_NOLOAD);
+    sz = build_dyn("/x", 300);
+    CHECK_EQ(elf_validate(img, sz, B, L, &out), ELF_E_NOLOAD);
+    sz = build_dyn("/x", 1u << 20);
+    CHECK_EQ(elf_validate(img, sz, B, L, &out), ELF_E_NOLOAD);
+    struct seg two[] = { { 3, 4, 512, 512, 3, 3 }, { 3, 4, 512, 512, 3, 3 }, { 1, 5, 0, 0, 4096, 4096 } };
+    sz = build(0x10, two, 3);
+    put16(img + 16, 3);
+    memcpy(img + 512, "/x", 3);
+    CHECK_EQ(elf_validate(img, sz, B, L, &out), ELF_E_NOLOAD);
+    sz = build_dyn(ld, strlen(ld) + 1);
+    put16(img + 16, 2);
+    CHECK_EQ(elf_validate(img, sz, B, L, &out), ELF_E_NOLOAD);
+}
+
 void run_tests(void)
 {
+    RUN(pie_interp);
+    RUN(pie_relocations);
     RUN(valid_three_segments);
     RUN(header_rejections);
     RUN(segment_rejections);

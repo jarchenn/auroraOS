@@ -4,6 +4,28 @@
 #include "lib.h"
 #include <aurora.h>
 #include <string.h>
+#include <strings.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+const char *app_for_path(const char *path)
+{
+    struct vfs_stat st;
+    if (vfs_stat(path, &st) == VFS_OK && st.type == VFS_DIR)
+        return "files";
+    const char *dot = strrchr(path, '.');
+    if (!dot || strchr(dot, '/'))
+        return "notes";
+    static const struct { const char *ext, *app; } kinds[] = {
+        { ".png", "viewer" }, { ".jpg", "viewer" }, { ".jpeg", "viewer" }, { ".wav", "music" },
+        { ".c", "code" }, { ".h", "code" }, { ".py", "code" }, { ".lua", "code" }, { ".sh", "code" },
+        { ".js", "code" }, { ".json", "code" }, { ".md", "code" },
+    };
+    for (size_t i = 0; i < ARRAY_LEN(kinds); i++)
+        if (!strcasecmp(dot, kinds[i].ext))
+            return kinds[i].app;
+    return "notes";
+}
 
 const char *app_firmware_name(void)
 {
@@ -16,6 +38,19 @@ const char *app_firmware_name(void)
     case 3: return "UEFI (32-bit)";
     default: return "unknown";
     }
+}
+
+const char *app_home(void)
+{
+    const char *h = getenv("HOME");
+    return h && h[0] == '/' && strlen(h) < 64 ? h : "/home";
+}
+
+const char *app_notes_dir(void)
+{
+    static char dir[80];
+    snprintf(dir, sizeof dir, "%s/notes", strcmp(app_home(), "/") ? app_home() : "");
+    return dir;
 }
 
 const char *app_storage_note(void)

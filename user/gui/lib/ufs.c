@@ -33,7 +33,8 @@ static int verr(int e)
     case EBUSY: return VFS_EBUSY;
     case ENOTEMPTY: return VFS_ENOTEMPTY;
     case EXDEV: return VFS_EXDEV;
-    case EACCES: case EPERM: return VFS_EROFS; /* closest 0.1 message for /system */
+    case EACCES: return VFS_EACCES; /* 1.3: other users' files (writes to /system give EROFS) */
+    case EPERM: return VFS_EPERM;
     default: return VFS_EIO;
     }
 }
@@ -59,6 +60,8 @@ const char *vfs_strerror(int err)
     case VFS_ENOTEMPTY: return "directory not empty";
     case VFS_EIO: return "disk I/O error";
     case VFS_EXDEV: return "cannot move between file systems";
+    case VFS_EACCES: return "permission denied";
+    case VFS_EPERM: return "operation not permitted";
     default: return "unknown error";
     }
 }

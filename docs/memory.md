@@ -45,6 +45,38 @@ NX is set only if CPUID reports it and Limine enabled `EFER.NXE`; otherwise
 the bit would be a reserved-bit fault. CR0.WP (set by Limine) makes RO kernel
 pages read-only for the kernel too.
 
+## 0.9 protections
+
+Right after the kernel's page tables are installed, `cpu_enable_protections`
+sets CR0.WP and, when the CPU supports them, CR4.SMEP, CR4.SMAP and CR4.UMIP
+(APs copy CR0/CR4 from the boot CPU). With SMAP, a supervisor access to a
+user page faults unless RFLAGS.AC is set, and `stac`/`clac` appear only in
+`kernel/arch/x86_64/uaccess.S` — the three helpers (`uaccess_copy_to`,
+`uaccess_copy_from`, `uaccess_strnlen`) that every `copy_to/from_user` goes
+through; `make check` disassembles the kernel and fails on any `stac`/`clac`
+elsewhere. Every interrupt entry clears AC first. The kernel is built with
+`-fstack-protector-strong` and a global guard randomised at boot.
+
+Every kernel and IST stack sits above an unmapped guard page: the boot and
+per-task kernel stacks (`0xffffd0…`), and each CPU's #DF and NMI/#MC IST
+stacks (`vmm_ist_alloc`, above the task-stack slots). A stack overflow faults
+on the guard page instead of corrupting the neighbour.
+
+User address spaces are randomised per `exec` (ASLR): a position-independent
+executable's image base, and the stack top, heap start and mmap search base.
+Non-executable stacks and W^X hold for every user mapping; `MAP_JIT` is a
+reserved opt-in that is refused. Per-process `RLIMIT_AS` caps resident user
+pages; when a page cannot be allocated the out-of-memory killer logs and
+kills the largest non-init process instead of panicking.
+
+In test and fuzz builds the kernel heap runs in debug mode (redzone after
+each allocation, `0xBE` fresh / `0xDD` freed poison, a quarantine that
+detects writes to freed blocks, and double-free detection; blocks over
+64 KiB keep their redzone but skip poison and quarantine, so the heap lock is
+never held for long); most of the
+kernel is compiled with a minimal UBSan runtime. See `docs/decisions.md`
+(D-0.9-1, D-0.9-3, D-0.9-4, D-0.9-5, D-0.9-10) and `docs/threat-model.md`.
+
 ## Cache policy
 
 Limine documents its PAT layout (PAT0 = WB … PAT5 = WC). Aurora does **not**

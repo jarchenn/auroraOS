@@ -145,8 +145,10 @@ static bool tokenize(const char *p)
 {
     ntok = 0;
     for (;;) {
-        while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')
-            p++;
+        /* 1.1: backslash-newline is a line continuation (POSIX); make
+         * passes it on in long recipe lines */
+        while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n' || (*p == '\\' && p[1] == '\n'))
+            p += *p == '\\' ? 2 : 1;
         if (!*p || *p == '#')
             break;
         if (p[0] == '2' && p[1] == '>' && p[2] == '&' && p[3] == '1') {
@@ -183,7 +185,9 @@ static bool tokenize(const char *p)
         bool g = false, any = false;
         while (*p && !strchr(" \t\r\n|&;<>", *p)) {
             any = true;
-            if (*p == '\\' && p[1]) {
+            if (*p == '\\' && p[1] == '\n') {
+                p += 2; /* line continuation inside a word */
+            } else if (*p == '\\' && p[1]) {
                 bput(&b, p[1]);
                 p += 2;
             } else if (*p == '\'') {

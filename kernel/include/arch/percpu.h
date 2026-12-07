@@ -30,6 +30,10 @@ struct cpu {
     /* statistics */
     uint64_t ticks, user_ticks, idle_ticks, kernel_ticks;
     uint64_t irqs, ipis, switches, tlb_shootdowns;
+    /* 1.4 idle accounting (drivers/cpuidle.c) */
+    uint64_t idle_entries, idle_tsc;
+    volatile bool parked;       /* stopped for S3 (core/suspend.c) */
+    volatile bool park_request; /* set by the boot CPU before S3 */
     /* per-CPU descriptor tables (gdt.c) */
     uint64_t gdt[7] __attribute__((aligned(16)));
     uint8_t tss[104] __attribute__((aligned(16)));
@@ -54,5 +58,8 @@ static inline struct cpu *this_cpu(void)
 void percpu_install(uint32_t index);
 /* Per-CPU GDT + TSS (gdt.c). */
 void gdt_init_cpu(struct cpu *c);
+/* 0.9a: boot CPU's IST stacks onto guarded vmm stacks; APs get them in
+ * gdt_init_cpu from then on. */
+bool gdt_guard_ist(void);
 
 #endif

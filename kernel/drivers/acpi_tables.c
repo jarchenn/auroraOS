@@ -194,8 +194,11 @@ int acpi_parse(const uint8_t *rsdp, acpi_map_fn map, void *ctx, struct acpi_info
     o->revision = rsdp[15];
     uint64_t root_phys = rd32(rsdp + 16);
     if (o->revision >= 2) {
+        /* 1.4 (fuzzer finding F-1.4-1): the extended checksum covers the
+         * 36 bytes of the ACPI 2.0 RSDP, never the firmware's Length
+         * field's idea of it (the caller maps 36 bytes). */
         uint32_t xlen = rd32(rsdp + 20);
-        if (xlen >= 36 && acpi_checksum_ok(rsdp, xlen > 64 ? 64 : xlen) && rd64(rsdp + 24)) {
+        if (xlen >= 36 && acpi_checksum_ok(rsdp, 36) && rd64(rsdp + 24)) {
             root_phys = rd64(rsdp + 24);
             o->xsdt = true;
         }
@@ -218,6 +221,10 @@ int acpi_parse(const uint8_t *rsdp, acpi_map_fn map, void *ctx, struct acpi_info
         else if (!memcmp(t, "HPET", 4) && len >= 56 && !o->have_hpet) {
             o->have_hpet = t[40] == 0; /* memory space */
             o->hpet_address = rd64(t + 44);
+        } else if (!memcmp(t, "DMAR", 4) && !o->have_dmar) {
+            o->have_dmar = true; /* checksummed by map_sdt; contents parsed by dmar_parse */
+            o->dmar_phys = p;
+            o->dmar_len = len;
         }
     }
     return o->have_fadt ? ACPI_OK : ACPI_E_NOFADT;

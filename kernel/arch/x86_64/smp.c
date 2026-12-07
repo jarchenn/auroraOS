@@ -15,6 +15,8 @@
 #include "core/log.h"
 #include "core/time.h"
 #include "core/boot.h"
+#include "drivers/cpuidle.h"
+#include "core/cpustate.h"
 #include "lib.h"
 
 extern const uint8_t ap_trampoline_start[], ap_trampoline_end[];
@@ -127,6 +129,7 @@ uint32_t smp_init(void)
     bsp_efer = rdmsr(0xC0000080u);
     if (g_cpu.pat)
         bsp_pat = rdmsr(MSR_PAT);
+    cpustate_capture_boot();
 
     uint8_t *page = phys_to_virt(g_low_page);
     size_t code = (size_t)(ap_trampoline_end - ap_trampoline_start);
@@ -199,4 +202,164 @@ uint32_t smp_init(void)
     klog("smp: %u CPU(s) online (%u listed in the MADT, %u failed to start)", g_ncpus_online, a->ncpus, failed);
     TEST_EVENT("SMP cpus=%u listed=%d failed=%u", g_ncpus_online, a->ncpus, failed);
     return g_ncpus_online;
+}
+
+/* ---- 1.4: S3 ------------------------------------------------------------------ */
+
+/* Trampoline page tables kept for the whole uptime (S3 needs them on every
+ * wake): identity map of the first 2 MiB plus the kernel half, refreshed
+ * before each use because the kernel half can gain PML4 entries. */
+static phys_addr_t wake_tables[3];
+
+static phys_addr_t wake_cr3(void)
+{
+    if (!wake_tables[0]) {
+        for (int i = 0; i < 3; i++) {
+            wake_tables[i] = pmm_alloc_page();
+            if (!wake_tables[i] || wake_tables[i] >= (1ull << 32))
+                return 0;
+        }
+    }
+    uint64_t *pml4 = phys_to_virt(wake_tables[0]), *pdpt = phys_to_virt(wake_tables[1]),
+             *pd = phys_to_virt(wake_tables[2]);
+    const uint64_t *kp = phys_to_virt(vmm_kernel_space());
+    memset(pml4, 0, 4096);
+    memset(pdpt, 0, 4096);
+    memset(pd, 0, 4096);
+    for (int i = 256; i < 512; i++)
+        pml4[i] = kp[i];
+    pml4[0] = wake_tables[1] | PTE_P | PTE_W;
+    pdpt[0] = wake_tables[2] | PTE_P | PTE_W;
+    pd[0] = 0 | PTE_P | PTE_W | PTE_PS;
+    return wake_tables[0];
+}
+
+/* Writes the trampoline and its data block for one start through it. */
+bool smp_prepare_trampoline(void (*entry)(uint64_t), uint64_t stack, uint64_t arg)
+{
+    if (!g_low_page)
+        return false;
+    phys_addr_t cr3 = wake_cr3();
+    if (!cr3)
+        return false;
+    const struct cpu_state *bs = cpustate_boot();
+    uint8_t *page = phys_to_virt(g_low_page);
+    size_t code = (size_t)(ap_trampoline_end - ap_trampoline_start);
+    memset(page, 0, 4096);
+    memcpy(page, ap_trampoline_start, code);
+    struct tr_data *d = (struct tr_data *)(page + TR_DATA);
+    d->cr3 = (uint32_t)cr3;
+    d->efer = (1u << 8) | (uint32_t)(bs->efer & (1u << 11));
+    d->entry = (uint64_t)(uintptr_t)entry;
+    d->stack = stack;
+    d->arg = arg;
+    d->gdt[0] = 0;
+    d->gdt[1] = 0x00CF9A000000FFFFull;
+    d->gdt[2] = 0x00CF92000000FFFFull;
+    d->gdt[3] = 0x00AF9A000000FFFFull;
+    d->gdtr_limit = sizeof d->gdt - 1;
+    d->gdtr_base = (uint32_t)(g_low_page + TR_DATA + __builtin_offsetof(struct tr_data, gdt));
+    d->pm_off = (uint32_t)g_low_page + ap_tr_pm32_off;
+    d->pm_sel = 0x08;
+    d->lm_off = (uint32_t)g_low_page + ap_tr_lm64_off;
+    d->lm_sel = 0x18;
+    d->started = 0;
+    __asm__ volatile("wbinvd" ::: "memory");
+    return true;
+}
+
+NORETURN void smp_park_self(void)
+{
+    struct cpu *c = this_cpu();
+    cpu_cli();
+    lapic_write(0x320, 1u << 16); /* LVT timer masked */
+    c->park_request = false;
+    c->online = false;
+    __atomic_sub_fetch(&g_ncpus_online, 1, __ATOMIC_ACQ_REL);
+    __asm__ volatile("wbinvd" ::: "memory");
+    __atomic_store_n(&c->parked, true, __ATOMIC_RELEASE);
+    for (;;)
+        cpu_hlt(); /* interrupts off: only INIT (the restart) or NMI leave this */
+}
+
+bool smp_park_aps(uint32_t timeout_ms)
+{
+    struct cpu *self = this_cpu();
+    uint64_t asked = 0;
+    for (uint32_t i = 0; i < g_ncpus; i++) {
+        struct cpu *c = &g_cpus[i];
+        if (c == self || !c->online)
+            continue;
+        c->park_request = true;
+        asked |= 1ull << i;
+        lapic_send_ipi(c->apic_id, IPI_RESCHED_VECTOR);
+    }
+    uint64_t deadline = time_ms() + timeout_ms;
+    for (;;) {
+        /* 1.0-rc1 matrix (power s3-100-cycles-devices at -smp 4, cycle 77:
+         * "2 AP(s) parked" of 3): an AP clears park_request before its
+         * cache flush and sets `parked` after it, so waiting for the request
+         * to clear let S3 begin while an AP was still in WBINVD. Wait for
+         * `parked` itself. */
+        bool all = true;
+        for (uint32_t i = 0; i < g_ncpus; i++)
+            if (((asked >> i) & 1) && (g_cpus[i].park_request || !__atomic_load_n(&g_cpus[i].parked, __ATOMIC_ACQUIRE)))
+                all = false;
+        if (all)
+            return true;
+        if (time_ms() > deadline)
+            return false;
+        cpu_pause();
+    }
+}
+
+NORETURN void ap_resume64(uint64_t index);
+NORETURN void ap_resume64(uint64_t index)
+{
+    write_cr3(vmm_kernel_space());
+    cpustate_restore(cpustate_boot());
+    struct cpu *c = &g_cpus[index];
+    gdt_init_cpu(c);
+    idt_load();
+    apic_resume_ap();
+    sched_init_ap();
+    cpuidle_init_ap();
+    c->parked = false;
+    c->online = true;
+    __atomic_add_fetch(&g_ncpus_online, 1, __ATOMIC_ACQ_REL);
+    __atomic_store_n(&ap_ready_index, (uint32_t)index, __ATOMIC_RELEASE);
+    sched_ap_idle();
+}
+
+uint32_t smp_resume_aps(void)
+{
+    uint32_t started = 0;
+    for (uint32_t i = 1; i < g_ncpus; i++) {
+        struct cpu *c = &g_cpus[i];
+        if (!c->parked || !c->idle)
+            continue;
+        if (!smp_prepare_trampoline(ap_resume64, c->idle->stack_top, i)) {
+            klog("smp: no trampoline for cpu %u after resume", i);
+            break;
+        }
+        __atomic_store_n(&ap_ready_index, 0, __ATOMIC_RELEASE);
+        struct tr_data *d = (struct tr_data *)((uint8_t *)phys_to_virt(g_low_page) + TR_DATA);
+        uint8_t vec = (uint8_t)(g_low_page >> 12);
+        bool ok = lapic_send_init(c->apic_id);
+        time_sleep_ms(10);
+        for (int sipi = 0; ok && sipi < 2 && !ap_started(d); sipi++) {
+            ok = lapic_send_sipi(c->apic_id, vec);
+            delay_us(200);
+        }
+        uint64_t deadline = time_ms() + 2000;
+        while (ok && __atomic_load_n(&ap_ready_index, __ATOMIC_ACQUIRE) != i && time_ms() < deadline)
+            cpu_pause();
+        if (__atomic_load_n(&ap_ready_index, __ATOMIC_ACQUIRE) != i) {
+            klog("smp: cpu %u (apic id %u) did not restart after resume (%s)", i, c->apic_id,
+                 !ok ? "IPI not delivered" : ap_started(d) ? "stalled after real mode" : "no response");
+            continue;
+        }
+        started++;
+    }
+    return started;
 }

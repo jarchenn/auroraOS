@@ -3,8 +3,12 @@
 /* Text rendering (0.7b): TrueType outlines rasterized by stb_truetype into
  * a glyph cache per font and size, grayscale anti-aliasing blended in
  * linear light (gamma-correct), pair kerning, UTF-8 input. If a font file
- * cannot be loaded the 0.1 bitmap fonts (Spleen) stand in. Latin scripts
- * only: no shaping, no right-to-left. */
+ * cannot be loaded the 0.1 bitmap fonts (Spleen) stand in.
+ * 1.6: code points a face lacks come from DejaVu Sans or Noto Sans CJK JP
+ * (font fallback); text with right-to-left, joining or combining
+ * characters is reordered with the bidi algorithm (gui/bidi.h) and shaped
+ * with HarfBuzz. Measuring, caret placement and hit-testing follow the
+ * visual layout. */
 #include "types.h"
 #include "graphics/surface.h"
 
@@ -62,6 +66,16 @@ uint32_t utf8_decode(const char *s, size_t n, size_t *len); /* U+FFFD on error, 
 size_t utf8_encode(uint32_t cp, char out[4]);
 size_t utf8_prev(const char *s, size_t i); /* start of the code point before i */
 size_t utf8_next(const char *s, size_t n, size_t i);
+
+/* 1.6: display cells of a code point in a monospaced grid (2 for East
+ * Asian wide characters); true if the text's first strong character is
+ * right-to-left (for alignment). */
+int text_cp_cells(uint32_t cp);
+bool text_is_rtl(const char *utf8, size_t n);
+/* True if the text needs the bidi/shaping path (right-to-left, joining,
+ * Indic or Thai characters, combining marks). */
+bool text_needs_shaping(const char *utf8, size_t n);
+void text_shape_stats(uint64_t *shaped_runs);
 
 /* Statistics for tests: glyph cache hits/misses and rasterized glyphs. */
 void text_stats(uint64_t *hits, uint64_t *misses, uint64_t *glyphs);

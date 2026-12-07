@@ -131,7 +131,7 @@ static uint32_t corner_cov(int32_t i, int32_t j, int32_t cx, int32_t rad)
 }
 
 #define COV_CACHE 4
-static struct {
+static struct coverage_cache_entry { /* named: see D-1.1-12 */
     int32_t radius;
     uint8_t cov[32][32];
 } cov_cache[COV_CACHE];

@@ -28,11 +28,15 @@ int local_listen(const char *name, int backlog, struct file **out);
 int local_connect(const char *name, struct file **out);
 int local_accept(struct file *lf, bool nonblock, struct file **out);
 
-/* User-facing send/receive. fds/nfds: descriptors of the caller. */
-long local_send(struct process *p, struct file *f, uint64_t ubuf, uint64_t len, const int32_t *fds, uint32_t nfds,
-                bool nonblock);
-long local_recv(struct process *p, struct file *f, uint64_t ubuf, uint64_t len, uint64_t ufds, uint32_t *nfds,
-                uint32_t *flags, bool nonblock);
+/* User-facing send/receive. fds/nfds: handles of the caller; each needs
+ * AURORA_RIGHT_TRANSFER and travels with its rights & masks[i] (masks may
+ * be NULL). Received handles get exactly those rights; ufds receives
+ * descriptor numbers, or handle values with as_handles, and urights (if
+ * not 0) their rights (2.0b). */
+long local_send(struct process *p, struct file *f, uint64_t ubuf, uint64_t len, const int32_t *fds,
+                const uint32_t *masks, uint32_t nfds, bool nonblock);
+long local_recv(struct process *p, struct file *f, uint64_t ubuf, uint64_t len, uint64_t ufds, uint64_t urights,
+                bool as_handles, uint32_t *nfds, uint32_t *flags, bool nonblock);
 
 void local_end_close(struct local_end *e);
 void local_listener_close(struct local_listener *l);
